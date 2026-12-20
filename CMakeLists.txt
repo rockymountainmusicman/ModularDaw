@@ -87,6 +87,7 @@ target_sources(ModularDAW PRIVATE
     Source/app/InsertRack.h
     Source/app/StripView.h
     Source/app/ReelView.h
+    Source/app/Session.h
     Source/engine/GraphiteE.h
     Source/engine/Handoff.h
     Source/engine/Resampler.h
@@ -138,6 +139,16 @@ juce_generate_juce_header(InsertTest)
 target_link_libraries(InsertTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME InsertTest COMMAND InsertTest)
+
+# Sessions: save and reopen a console
+juce_add_console_app(SessionTest PRODUCT_NAME "SessionTest")
+target_sources(SessionTest PRIVATE tests/SessionTest.cpp)
+target_include_directories(SessionTest PRIVATE Source)
+target_compile_definitions(SessionTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
+juce_generate_juce_header(SessionTest)
+target_link_libraries(SessionTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics
+    PUBLIC juce::juce_recommended_config_flags)
+add_test(NAME SessionTest COMMAND SessionTest)
 
 # Optional ASIO (Windows), set up as in The Workshop: put the Steinberg ASIO SDK's "common" folder anywhere in this
 # repo. Without it the app uses the Windows drivers (WASAPI, with exclusive mode for low latency).

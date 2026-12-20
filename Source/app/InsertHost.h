@@ -45,6 +45,78 @@ public:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
     }
 
+    // ---- sessions ----
+    // NAM and IR files are copied into the session's Assets folder, so a session folder can move to another PC.
+    std::unique_ptr<juce::XmlElement> saveUnit (const InsertUnit& u, const juce::File& sessionDir)
+    {
+        auto x = std::make_unique<juce::XmlElement> ("Insert");
+        x->setAttribute ("kind", u.kind());
+        x->setAttribute ("bypassed", u.bypassed.load());
+        x->setAttribute ("inDb", u.inDb.load()); x->setAttribute ("outDb", u.outDb.load()); x->setAttribute ("mix", u.mix.load());
+        if (auto* v = dynamic_cast<const Vst3Unit*> (&u))
+        {
+            x->addChildElement (v->plugin->getPluginDescription().createXml().release());
+            juce::MemoryBlock state;
+            v->plugin->getStateInformation (state);
+            x->setAttribute ("state", state.toBase64Encoding());
+        }
+        else
+        {
+            const auto assets = sessionDir.getChildFile ("Assets");
+            assets.createDirectory();
+            auto copy = assets.getChildFile (u.file().getFileName());
+            if (u.file() != copy && ! copy.existsAsFile()) u.file().copyFileTo (copy);
+            x->setAttribute ("file", (copy.existsAsFile() ? copy : u.file()).getRelativePathFrom (sessionDir));
+        }
+        return x;
+    }
+
+    // returns an empty string, or what could not be restored
+    juce::String restoreUnit (InsertRack& rack, int slot, const juce::XmlElement& x, const juce::File& sessionDir)
+    {
+        const auto kind = x.getStringAttribute ("kind");
+        std::shared_ptr<InsertUnit> unit;
+        if (kind == "VST3")
+        {
+            juce::PluginDescription d;
+            if (auto* dx = x.getChildByName ("PLUGIN")) d.loadFromXml (*dx);
+            juce::String err;
+            auto inst = formats.createPluginInstance (d, rack.sampleRate(), rack.blockSize(), err);
+            if (inst == nullptr) return d.name + " (VST3): " + err;
+            juce::MemoryBlock state;
+            if (state.fromBase64Encoding (x.getStringAttribute ("state"))) inst->setStateInformation (state.getData(), (int) state.getSize());
+            unit = std::make_shared<Vst3Unit> (std::move (inst));
+        }
+        else
+        {
+            const auto f = sessionDir.getChildFile (x.getStringAttribute ("file"));
+            if (! f.existsAsFile()) return f.getFileName() + " (" + kind + "): file not found";
+            if (kind == "IR") unit = std::make_shared<IrUnit> (f);
+            else
+            {
+                std::unique_ptr<nam::DSP> m;
+                try
+                {
+                   #if JUCE_WINDOWS
+                    m = nam::get_dsp (std::filesystem::path (f.getFullPathName().toWideCharPointer()));
+                   #else
+                    m = nam::get_dsp (std::filesystem::path (f.getFullPathName().toStdString()));
+                   #endif
+                }
+                catch (const std::exception& e) { return f.getFileName() + " (NAM): " + e.what(); }
+                if (m == nullptr) return f.getFileName() + " (NAM): could not load";
+                unit = std::make_shared<NamUnit> (std::move (m), f);
+            }
+        }
+        unit->bypassed = x.getBoolAttribute ("bypassed");
+        unit->inDb = (float) x.getDoubleAttribute ("inDb"); unit->outDb = (float) x.getDoubleAttribute ("outDb");
+        unit->mix = (float) x.getDoubleAttribute ("mix", 1.0);
+        rack.set (slot, unit);
+        return {};
+    }
+
+    void closeAll() { windows.clear(); }
+
     // closes windows of units that are no longer in any slot (called when channels are removed)
     void forget (const InsertRack& rack)
     {

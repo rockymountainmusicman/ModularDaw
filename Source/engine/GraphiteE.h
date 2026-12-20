@@ -138,6 +138,17 @@ namespace mdaw
         // meters
         std::atomic<float> compGrDb { 0.0f }, gateGrDb { 0.0f };
 
+        // every control by name, for sessions: v (name, atomic) for float, bool and int controls
+        template <typename V> void visit (V&& v)
+        {
+            v ("input", inputDb); v ("phase", phase); v ("hpf", hpfHz); v ("lpf", lpfHz);
+            v ("dyn", dynIn); v ("compThresh", compThreshDb); v ("compRatio", compRatio); v ("compRelease", compReleaseS);
+            v ("compFast", compFast); v ("gateThresh", gateThreshDb); v ("gateRange", gateRangeDb); v ("gateRelease", gateReleaseS);
+            v ("expander", expander); v ("eq", eqIn); v ("voicing", voicing); v ("dynPreEq", dynPreEq);
+            v ("lfDb", lfDb); v ("lfHz", lfHz); v ("lfBell", lfBell); v ("lmfDb", lmfDb); v ("lmfHz", lmfHz); v ("lmfQ", lmfQ);
+            v ("hmfDb", hmfDb); v ("hmfHz", hmfHz); v ("hmfQ", hmfQ); v ("hfDb", hfDb); v ("hfHz", hfHz); v ("hfBell", hfBell);
+        }
+
         void prepare (double sampleRate, int) override
         {
             sr = sampleRate;
@@ -304,6 +315,11 @@ namespace mdaw
         std::atomic<int>   release { 4 };        // index into kReleaseS
         std::atomic<float> makeupDb { 0.0f };    // 0 .. +15
         std::atomic<float> grDb { 0.0f };        // meter
+
+        template <typename V> void visit (V&& v)
+        {
+            v ("in", in); v ("thresh", threshDb); v ("ratio", ratio); v ("attack", attack); v ("release", release); v ("makeup", makeupDb);
+        }
 
         void prepare (double sampleRate, int) override { sr = sampleRate; env = slow = 0; gain = 1; }
 

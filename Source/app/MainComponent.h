@@ -8,6 +8,7 @@
 #include "StripView.h"
 #include "InsertHost.h"
 #include "ReelView.h"
+#include "Session.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 class SectionView final : public juce::Component
@@ -147,6 +148,11 @@ public:
         bayB.setToggleState (true, juce::dontSendNotification);
         bayB.setTooltip ("Show or hide the patchbay (hiding it gives the strips more room)");
         bayB.onClick = [this] { bayViewport.setVisible (bayB.getToggleState()); resized(); };
+        saveB.setTooltip ("Save the session (Ctrl S): strips, inserts, patchbay and every take");
+        saveB.onClick = [this] { saveSession(); };
+        openB.setTooltip ("Open a saved session (Ctrl O)");
+        openB.onClick = [this] { openSession(); };
+        for (auto* b : { &saveB, &openB }) addAndMakeVisible (*b);
         reelB.setTooltip ("Open the reel: every take on a timeline, to move, trim, split and fade");
         reelB.onClick = [this] { showReel(); };
         for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB }) addAndMakeVisible (*b);
@@ -215,6 +221,8 @@ public:
     {
         if (k.getModifiers().isCommandDown())
         {
+            if (k.getKeyCode() == 'S') { saveSession(); return true; }
+            if (k.getKeyCode() == 'O') { openSession(); return true; }
             const auto c = k.getTextCharacter();
             if (c == '+' || c == '=' || k.getKeyCode() == juce::KeyPress::numberPadAdd)      { setZoom (zoom + 0.1f); return true; }
             if (c == '-' || c == '_' || k.getKeyCode() == juce::KeyPress::numberPadSubtract) { setZoom (zoom - 0.1f); return true; }
@@ -253,6 +261,10 @@ public:
         brand.setBounds (head.removeFromLeft (230));
         settings.setBounds (head.removeFromLeft (120));
         head.removeFromLeft (8);
+        openB.setBounds (head.removeFromLeft (60));
+        head.removeFromLeft (4);
+        saveB.setBounds (head.removeFromLeft (60));
+        head.removeFromLeft (8);
         addSection.setBounds (head.removeFromLeft (110));
         head.removeFromLeft (12);
         zoomOut.setBounds (head.removeFromLeft (38));
@@ -283,7 +295,42 @@ private:
     juce::Viewport frameViewport, bayViewport;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, saveB { "Save" }, openB { "Open" };
+    juce::File sessionFile;
+    std::unique_ptr<juce::FileChooser> sessionChooser;
+
+    void saveSession()
+    {
+        if (console.deck.isRecording()) { info ("Save", "Stop recording before saving."); return; }
+        if (sessionFile == juce::File()) sessionFile = session::folderFor (console).getChildFile (session::kFileName);
+        juce::String err;
+        if (! session::save (console, inserts, sessionFile, err)) { info ("Save", err); return; }
+        status.setText ("Saved " + sessionFile.getParentDirectory().getFileName(), juce::dontSendNotification);
+        if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + sessionFile.getParentDirectory().getFileName());
+    }
+
+    void openSession()
+    {
+        if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
+        const auto start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Modular DAW/Sessions");
+        sessionChooser = std::make_unique<juce::FileChooser> ("Open a session", start, "*.mdaw");
+        sessionChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            juce::String err; juce::StringArray warnings;
+            if (! session::load (console, inserts, f, err, warnings)) { info ("Open", err); return; }
+            sessionFile = f;
+            structureChanged();
+            if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + f.getParentDirectory().getFileName());
+            if (! warnings.isEmpty()) info ("Opened with problems", warnings.joinIntoString ("\n"));
+        });
+    }
+
+    static void info (const juce::String& title, const juce::String& msg)
+    {
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, title, msg);
+    }
     juce::Label clock;
     int blink = 0;
 

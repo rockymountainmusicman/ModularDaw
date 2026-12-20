@@ -362,6 +362,8 @@ private:
     std::map<TapeTrack*, juce::File> files;
     juce::File folder;
 
+public:
+    // the session folder's "Reel 1", made on first use
     void ensureFolder()
     {
         if (folder != juce::File()) return;
@@ -369,6 +371,8 @@ private:
         folder = root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S")).getChildFile ("Reel 1");
         folder.createDirectory();
     }
+
+private:
 
     juce::File nextTakeFile (const std::string& name) const
     {

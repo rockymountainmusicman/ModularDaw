@@ -136,6 +136,55 @@ struct Console
 
     void commit() { engine.commit(); }
 
+    // removes every section (sessions rebuild the console from scratch)
+    void clear()
+    {
+        while (! sections.empty()) removeSection ((int) sections.size() - 1);
+        for (auto c : bay.cords()) bay.unpatch (c.from, c.to);
+    }
+
+    std::vector<Channel*> allChannels()
+    {
+        std::vector<Channel*> v;
+        for (auto& s : sections) for (auto& c : s.channels) v.push_back (&c);
+        return v;
+    }
+
+    // patchbay jacks by role, so saved cords survive pair numbering: "in:3", "tape:3", "ins:3", "out:3", "mixins", "mult:1"
+    std::string jackName (const mdaw::Jack& j)
+    {
+        if (j.kind == mdaw::Jack::mult) return "mult:" + std::to_string (j.index);
+        if (j.index == insertPair) return "mixins";
+        int n = 0;
+        for (auto* c : allChannels())
+        {
+            if (j.index == c->inPair)   return "in:" + std::to_string (n);
+            if (j.index == c->tapePair) return "tape:" + std::to_string (n);
+            if (j.index == c->insPair)  return "ins:" + std::to_string (n);
+            if (j.index == c->outPair)  return "out:" + std::to_string (n);
+            ++n;
+        }
+        return {};
+    }
+
+    bool jackFromName (const std::string& name, bool top, mdaw::Jack& out)
+    {
+        using J = mdaw::Jack;
+        const auto colon = name.find (':');
+        const std::string role = name.substr (0, colon);
+        const int n = colon == std::string::npos ? 0 : std::atoi (name.c_str() + colon + 1);
+        if (role == "mult") { if (n < 0 || n >= mults) return false; out = { J::mult, n }; return true; }
+        const auto kind = top ? J::top : J::bottom;
+        if (role == "mixins") { out = { kind, insertPair }; return true; }
+        auto chans = allChannels();
+        if (n < 0 || n >= (int) chans.size()) return false;
+        const auto* c = chans[(size_t) n];
+        const int pair = role == "in" ? c->inPair : role == "tape" ? c->tapePair : role == "ins" ? c->insPair : role == "out" ? c->outPair : -1;
+        if (pair < 0) return false;
+        out = { kind, pair };
+        return true;
+    }
+
     // message thread, from a timer: frees insert units the audio thread has let go of
     void collect() { for (auto& s : sections) for (auto& c : s.channels) c.rack->collect(); }
 
