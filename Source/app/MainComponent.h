@@ -140,6 +140,77 @@ private:
     }
 };
 
+// Instrument tracks: each strip's source is a VST3 instrument played from MIDI. Click the name at the top of a strip to
+// load an instrument, open its window, or stop it taking notes from the keyboard.
+class InstrumentSectionView final : public juce::Component
+{
+public:
+    std::function<void()> onChange;
+
+    InstrumentSectionView (Console& c, InsertHost& h) : console (c), host (h)
+    {
+        title.setText ("Instruments", juce::dontSendNotification);
+        title.setColour (juce::Label::textColourId, juce::Colour (0xff8fd6a0));
+        title.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        addAndMakeVisible (title);
+        add.setTooltip ("Add an instrument track");
+        add.onClick = [this] { if (console.addInstrument()) changed(); };
+        less.setTooltip ("Remove the last instrument track");
+        less.onClick = [this]
+        {
+            if (console.instruments.empty()) return;
+            auto& t = console.instruments.back();
+            host.forget (*t.src); host.forget (*t.rack);
+            console.removeInstrument ((int) console.instruments.size() - 1);
+            changed();
+        };
+        for (auto* b : { &add, &less }) addAndMakeVisible (*b);
+        for (size_t k = 0; k < console.instruments.size(); ++k)
+        {
+            auto& t = console.instruments[k];
+            auto unit = t.src->unit();
+            const auto label = unit != nullptr ? unit->name().substring (0, 9) : "Inst " + juce::String ((int) k + 1);
+            strips.push_back (std::make_unique<StripView> (label, *t.strip, *t.rack, *t.dsp, nullptr, t.sends.get()));
+            strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
+            strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { host.showInstrumentMenu (*console.instruments[k].src, anchor); };
+            strips.back()->setTitleColour (unit == nullptr ? juce::Colour (0xff8e959c) : t.src->listening.load() ? juce::Colour (0xff8fd6a0) : juce::Colour (0xffe8ebef));
+            strips.back()->setTitleTooltip (unit == nullptr ? juce::String ("Click to load a VST3 instrument")
+                                                            : unit->name() + (t.src->listening.load() ? " (playing from the keyboard)" : " (not taking notes)") + ". Click for its menu.");
+            addAndMakeVisible (*strips.back());
+        }
+    }
+
+    int idealWidth() const { return std::max (130, StripView::kWidth * (int) strips.size()); }
+    void tick() { for (auto& st : strips) st->tick(); }
+    void refreshInserts() { for (auto& st : strips) st->refreshInserts(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (juce::Colour (0xff27362b));
+        g.fillRoundedRectangle (getLocalBounds().removeFromTop (26).toFloat(), 4);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto head = r.removeFromTop (26).reduced (4, 3);
+        less.setBounds (head.removeFromRight (22));
+        add.setBounds (head.removeFromRight (22));
+        title.setBounds (head);
+        r.removeFromTop (4);
+        for (auto& st : strips) st->setBounds (r.removeFromLeft (StripView::kWidth));
+    }
+
+private:
+    Console& console;
+    InsertHost& host;
+    juce::Label title;
+    juce::TextButton add { "+" }, less { "-" };
+    std::vector<std::unique_ptr<StripView>> strips;
+
+    void changed() { if (onChange) juce::MessageManager::callAsync ([cb = onChange] { cb(); }); }
+};
+
 // The aux buses: each sums the matching AUX send of every channel, runs it through a Graphite E strip with inserts,
 // and feeds the mix. + adds a bus, - removes the last one.
 class BusSectionView final : public juce::Component
@@ -255,24 +326,29 @@ public:
             sections.back()->onChange = [this] { if (onChange) onChange(); };
             addAndMakeVisible (*sections.back());
         }
+        instrumentsView = std::make_unique<InstrumentSectionView> (console, host);
+        instrumentsView->onChange = [this] { if (onChange) onChange(); };
+        addAndMakeVisible (*instrumentsView);
         auxes = std::make_unique<BusSectionView> (console, host);
         auxes->onChange = [this] { if (onChange) onChange(); };
         auxes->onFreeze = [this] (int b) { if (onFreeze) onFreeze (b); };
         addAndMakeVisible (*auxes);
         int w = 8;
         for (auto& s : sections) w += s->idealWidth() + 12;
+        w += instrumentsView->idealWidth() + 12;
         w += auxes->idealWidth() + 12;
         setSize (std::max (w, 200), std::max (getHeight(), StripView::kIdealHeight));
         resized();
     }
 
-    void tick() { for (auto& s : sections) s->tick(); if (auxes) auxes->tick(); }
-    void refreshInserts() { for (auto& s : sections) s->refreshInserts(); if (auxes) auxes->refreshInserts(); }
+    void tick() { for (auto& s : sections) s->tick(); if (instrumentsView) instrumentsView->tick(); if (auxes) auxes->tick(); }
+    void refreshInserts() { for (auto& s : sections) s->refreshInserts(); if (instrumentsView) instrumentsView->refreshInserts(); if (auxes) auxes->refreshInserts(); }
 
     void resized() override
     {
         auto r = getLocalBounds().reduced (8, 4);
         for (auto& s : sections) { s->setBounds (r.removeFromLeft (s->idealWidth())); r.removeFromLeft (12); }
+        if (instrumentsView) { instrumentsView->setBounds (r.removeFromLeft (instrumentsView->idealWidth())); r.removeFromLeft (12); }
         if (auxes) auxes->setBounds (r.removeFromLeft (auxes->idealWidth()));
     }
 
@@ -280,10 +356,12 @@ private:
     Console& console;
     InsertHost& host;
     std::vector<std::unique_ptr<SectionView>> sections;
+    std::unique_ptr<InstrumentSectionView> instrumentsView;
     std::unique_ptr<BusSectionView> auxes;
 };
 
-class MainComponent final : public juce::Component, private juce::AudioIODeviceCallback, private juce::Timer
+class MainComponent final : public juce::Component, private juce::AudioIODeviceCallback, private juce::Timer,
+                            private juce::MidiInputCallback, private juce::MidiKeyboardState::Listener
 {
 public:
     MainComponent()
@@ -309,16 +387,48 @@ public:
         for (auto* b : { &saveB, &openB }) addAndMakeVisible (*b);
         reelB.setTooltip ("Open the reel: every take on a timeline, to move, trim, split and fade");
         reelB.onClick = [this] { showReel(); };
+        keysB.setTooltip ("On-screen keys: play the instrument tracks without a MIDI keyboard (the computer keys A to K work too)");
+        keysB.onClick = [this] { showKeys(); };
+        addAndMakeVisible (keysB);
         rackB.setTooltip ("Open the outboard rack (its own window)");
         rackB.onClick = [this] { showRack(); };
         for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB, &rackB }) addAndMakeVisible (*b);
+        for (auto* l : { &tempo, &meter })
+        {
+            l->setEditable (false, true);
+            l->setJustificationType (juce::Justification::centred);
+            l->setFont (juce::FontOptions (15.0f, juce::Font::bold));
+            l->setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
+            l->setColour (juce::Label::outlineColourId, juce::Colour (0xff3a3f45));
+            addAndMakeVisible (*l);
+        }
+        tempo.setTooltip ("Tempo for plugins that follow the host (drum machines, synced delays). Double-click to type it.");
+        meter.setTooltip ("Time signature. Double-click to type it, for example 3/4 or 6/8.");
+        tempo.onTextChange = [this]
+        {
+            const double v = tempo.getText().retainCharacters ("0123456789.").getDoubleValue();
+            if (v >= 20.0 && v <= 400.0) HostPlayHead::get().bpm = v;
+            showTempo();
+        };
+        meter.onTextChange = [this]
+        {
+            const auto t = meter.getText();
+            const int n = t.upToFirstOccurrenceOf ("/", false, false).getIntValue(), d = t.fromFirstOccurrenceOf ("/", false, false).getIntValue();
+            if (n >= 1 && n <= 32 && (d == 1 || d == 2 || d == 4 || d == 8 || d == 16 || d == 32))
+            {
+                HostPlayHead::get().numerator = n;
+                HostPlayHead::get().denominator = d;
+            }
+            showTempo();
+        };
+        showTempo();
         clock.setFont (juce::FontOptions (20.0f, juce::Font::bold));
         clock.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         clock.setJustificationType (juce::Justification::centred);
         addAndMakeVisible (clock);
         setWantsKeyboardFocus (true);
 
-        inserts.onChanged = [this] { console.commit(); frame->refreshInserts(); refreshRack(); updateStatus(); };
+        inserts.onChanged = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp) sp->structureChanged(); }); };
         frame = std::make_unique<FrameView> (console, inserts);
         frame->onChange = [this] { structureChanged(); };
         frame->onFreeze = [this] (int b) { freezeBus (b); };
@@ -362,6 +472,9 @@ public:
         auto saved = loadDeviceState();
         deviceManager.initialise (Console::kDeviceInputs, 2, saved.get(), true);
         deviceManager.addAudioCallback (this);
+        enableMidiInputs();
+        deviceManager.addMidiInputDeviceCallback ({}, this);   // every enabled MIDI input plays the instrument tracks
+        keyState.addListener (this);
         startTimerHz (30);
         setSize (1500, 980);
     }
@@ -369,6 +482,8 @@ public:
     ~MainComponent() override
     {
         saveDeviceState();
+        keyState.removeListener (this);
+        deviceManager.removeMidiInputDeviceCallback ({}, this);
         deviceManager.removeAudioCallback (this);
         deviceManager.closeAudioDevice();
         console.deck.stop();   // closes any take still being recorded
@@ -409,6 +524,9 @@ public:
         for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
         tbar.removeFromLeft (8);
         clock.setBounds (tbar.removeFromLeft (150));
+        tempo.setBounds (tbar.removeFromLeft (92).reduced (2, 3));
+        meter.setBounds (tbar.removeFromLeft (46).reduced (2, 3));
+        tbar.removeFromLeft (8);
         tbar.removeFromLeft (8);
         folderB.setBounds (tbar.removeFromLeft (110));
         tbar.removeFromLeft (8);
@@ -417,6 +535,8 @@ public:
         reelB.setBounds (tbar.removeFromLeft (70));
         tbar.removeFromLeft (8);
         rackB.setBounds (tbar.removeFromLeft (70));
+        tbar.removeFromLeft (8);
+        keysB.setBounds (tbar.removeFromLeft (70));
         brand.setBounds (head.removeFromLeft (230));
         settings.setBounds (head.removeFromLeft (120));
         head.removeFromLeft (8);
@@ -454,7 +574,7 @@ private:
     juce::Viewport frameViewport, bayViewport;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, saveB { "Save" }, openB { "Open" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, saveB { "Save" }, openB { "Open" };
     juce::File sessionFile;
     std::unique_ptr<juce::FileChooser> sessionChooser;
 
@@ -541,6 +661,52 @@ private:
 
     void refreshRack() { if (rackWindow != nullptr) rackWindow->view->rebuild(); }
 
+    // ---- MIDI ----
+    juce::MidiKeyboardState keyState;
+    int midiScan = 0;
+
+    struct KeysWindow final : juce::DocumentWindow
+    {
+        explicit KeysWindow (juce::MidiKeyboardState& st)
+            : juce::DocumentWindow ("Keys", juce::Colour (0xff17191c), juce::DocumentWindow::closeButton), keys (st, juce::MidiKeyboardComponent::horizontalKeyboard)
+        {
+            setUsingNativeTitleBar (true);
+            keys.setAvailableRange (24, 108);
+            keys.setLowestVisibleKey (48);
+            keys.setKeyWidth (22.0f);
+            keys.setWantsKeyboardFocus (true);
+            setContentNonOwned (&keys, false);
+            setResizable (true, false);
+            centreWithSize (900, 110);
+        }
+        void closeButtonPressed() override { setVisible (false); }
+        juce::MidiKeyboardComponent keys;
+    };
+    std::unique_ptr<KeysWindow> keysWindow;
+
+    void showKeys()
+    {
+        if (keysWindow == nullptr) keysWindow = std::make_unique<KeysWindow> (keyState);
+        keysWindow->setVisible (true);
+        keysWindow->toFront (true);
+        keysWindow->keys.grabKeyboardFocus();
+    }
+
+    void handleNoteOn (juce::MidiKeyboardState*, int ch, int note, float vel) override { console.midiIn (juce::MidiMessage::noteOn (ch, note, vel)); }
+    void handleNoteOff (juce::MidiKeyboardState*, int ch, int note, float vel) override { console.midiIn (juce::MidiMessage::noteOff (ch, note, vel)); }
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override { console.midiIn (m); }
+
+    // turns on every MIDI input (a keyboard plugged in later is picked up by the timer)
+    int midiDevices = -1;
+    void enableMidiInputs()
+    {
+        const auto devices = juce::MidiInput::getAvailableDevices();
+        if (devices.size() == midiDevices) return;
+        midiDevices = devices.size();
+        for (auto& d : devices)
+            if (! deviceManager.isMidiInputDeviceEnabled (d.identifier)) deviceManager.setMidiInputDeviceEnabled (d.identifier, true);
+    }
+
     void showReel()
     {
         if (reelWindow == nullptr)
@@ -565,8 +731,17 @@ private:
                                                     "Arm at least one track first: press R on its channel strip.");
     }
 
+    juce::Label tempo, meter;
+    void showTempo()
+    {
+        auto& ph = HostPlayHead::get();
+        if (! tempo.isBeingEdited()) tempo.setText (juce::String (ph.bpm.load(), 1) + " BPM", juce::dontSendNotification);
+        if (! meter.isBeingEdited()) meter.setText (juce::String (ph.numerator.load()) + "/" + juce::String (ph.denominator.load()), juce::dontSendNotification);
+    }
+
     void updateTransport()
     {
+        showTempo();
         auto& d = console.deck;
         const double t = d.seconds();
         const int mins = (int) (t / 60.0);
@@ -691,6 +866,7 @@ private:
 
     void timerCallback() override
     {
+        if (++midiScan % 60 == 0) enableMidiInputs();
         console.engine.collectGarbage();
         console.deck.collect();
         console.collect();

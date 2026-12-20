@@ -230,6 +230,62 @@ static void outboard (const juce::File& dir)
     std::printf ("outboard: rack units, patching and sessions checked\n");
 }
 
+// instrument tracks, with the tiny test synth: notes from the keyboard are heard, insert slots refuse an instrument,
+// and the track comes back from a session with its plugin
+static void instruments (const juce::File& dir)
+{
+    juce::AudioPluginFormatManager fm; fm.addDefaultFormats();
+    juce::OwnedArray<juce::PluginDescription> found;
+    for (auto* f : fm.getFormats()) f->findAllTypesForFile (found, MDAW_TEST_SYNTH);
+    CHECK (found.size() == 1, "test synth found at %s", MDAW_TEST_SYNTH);
+    if (found.isEmpty()) return;
+    const auto file = dir.getChildFile ("instrument.mdaw");
+    {
+        Console c; InsertHost host;
+        c.engine.prepare (48000.0, 256);
+        c.sections[0].channels[0].dsp->faderDb = -90.0f;
+        CHECK (c.addInstrument(), "add instrument track");
+        auto& t = c.instruments[0];
+        juce::String err;
+        auto inst = fm.createPluginInstance (*found[0], 48000.0, 256, err);
+        CHECK (inst != nullptr, "synth instance: %s", err.toRawUTF8());
+        if (inst == nullptr) return;
+        auto unit = std::make_shared<Vst3Unit> (std::move (inst), found[0]);
+        CHECK (unit->isInstrument() && found[0]->isInstrument, "seen as an instrument, so insert slots refuse it");
+        t.src->setUnit (unit);
+        t.sends->levelDb[0] = -6.0f;
+        const float silent = outLevel (c);
+        c.midiIn (juce::MidiMessage::noteOn (1, 60, 0.8f));
+        const float playing = outLevel (c);
+        c.midiIn (juce::MidiMessage::noteOff (1, 60));
+        const float released = outLevel (c);
+        CHECK (silent < 1e-6f && playing > 0.05f && released < 1e-6f, "note on / off heard (%g, %g, %g)", silent, playing, released);
+        // the plugin follows the tape: tempo and play state reach it
+        HostPlayHead::get().bpm = 140.0;
+        c.deck.transport.state = Transport::playing;
+        const float rolling = outLevel (c);
+        c.deck.transport.state = Transport::stopped;
+        CHECK (rolling > 0.1f, "the instrument sees the tape playing at 140 BPM (%g)", rolling);
+        HostPlayHead::get().bpm = 120.0;
+        t.src->listening = false;
+        c.midiIn (juce::MidiMessage::noteOn (1, 62, 0.8f));
+        CHECK (outLevel (c) < 1e-6f, "a track not taking notes stays silent");
+        mdaw::Jack from, to;
+        CHECK (c.jackFromName ("inst:0", true, from) && c.jackFromName ("in:3", false, to) && c.bay.patch ({ from, to }), "patch Inst 1 into In 4 to record it");
+        std::printf ("instrument: note on gives %.3f at the mix\n", playing);
+        CHECK (session::save (c, host, file, err), "save instrument: %s", err.toRawUTF8());
+    }
+    {
+        Console c; InsertHost host;
+        c.engine.prepare (48000.0, 256);
+        juce::String err; juce::StringArray warnings;
+        CHECK (session::load (c, host, file, err, warnings) && warnings.isEmpty(), "load instrument: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
+        CHECK (c.instruments.size() == 1 && c.instruments[0].src->unit() != nullptr && ! c.instruments[0].src->listening.load()
+               && std::abs (c.instruments[0].sends->levelDb[0].load() + 6.0f) < 1e-4f, "instrument track restored");
+        CHECK (c.bay.cords().size() == 1 && c.jackName (c.bay.cords()[0].from) == "inst:0", "instrument cord restored");
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -302,6 +358,7 @@ int main()
     trackCopy (ir);
     freezeBus (dir, take, ir);
     outboard (dir);
+    instruments (dir);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

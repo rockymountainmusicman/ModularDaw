@@ -16,6 +16,7 @@
 #include "engine/GraphiteE.h"
 #include "TapeDeck.h"
 #include "Freeze.h"
+#include "Instrument.h"
 #include "InsertRack.h"
 
 struct Console
@@ -56,6 +57,22 @@ struct Console
     };
     static constexpr int kMaxOutboard = 24;
     std::vector<Outboard> outboard;
+
+    // An instrument track: a VST3 instrument played from MIDI, then a full Graphite E strip, inserts, aux sends and a
+    // fader. Jacks: "Syn n" (the instrument's raw output, normalled into the strip) and "Inst n" (after the fader,
+    // normalled into the mix); patch Inst n or Syn n into a tape track's In to record it.
+    struct Instrument
+    {
+        std::string name;
+        std::shared_ptr<InstrumentNode> src;
+        std::shared_ptr<mdaw::GraphiteStrip> strip;
+        std::shared_ptr<InsertRack> rack;
+        std::shared_ptr<mdaw::PlainChannel> dsp;
+        std::shared_ptr<mdaw::SendNode> sends;
+        int srcNode = -1, stripNode = -1, rackNode = -1, node = -1, sendNode = -1, srcPair = -1, outPair = -1;
+    };
+    static constexpr int kMaxInstruments = 16;
+    std::vector<Instrument> instruments;
     struct Section { std::string name; std::vector<Channel> channels; };
 
     TapeDeck deck;
@@ -67,8 +84,16 @@ struct Console
     std::shared_ptr<mdaw::GraphiteBusComp> busComp = std::make_shared<mdaw::GraphiteBusComp>();
     int mixSum = -1, busCompNode = -1, masterNode = -1, insertPair = -1, mults = 2;
 
+    ~Console()
+    {
+        auto& ph = HostPlayHead::get();
+        if (ph.state.load() == &deck.transport.state) { ph.state = nullptr; ph.position = nullptr; ph.sampleRate = nullptr; }
+    }
+
     Console()
     {
+        auto& ph = HostPlayHead::get();   // plugins follow this console's tape
+        ph.state = &deck.transport.state; ph.position = &deck.transport.position; ph.sampleRate = &deck.transport.sampleRate;
         engine.setThreads (mdaw::Engine::suggestedThreads());   // independent channels and buses run on several cores
         auto& g = engine.graph();
         mixSum = engine.add (std::make_shared<mdaw::SumNode>(), "Mix");
@@ -163,6 +188,8 @@ struct Console
         for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.outPair);
         for (auto& b : buses) v.push_back (b.inPair);
         for (auto& b : buses) v.push_back (b.outPair);
+        for (auto& i : instruments) v.push_back (i.srcPair);
+        for (auto& i : instruments) v.push_back (i.outPair);
         for (auto& u : outboard) v.push_back (u.pair);
         v.push_back (insertPair);
         return v;
@@ -209,6 +236,49 @@ struct Console
         renumber();
     }
 
+    // ---- instrument tracks ----
+    bool addInstrument (const std::string& name = {})
+    {
+        if ((int) instruments.size() >= kMaxInstruments) return false;
+        Instrument t;
+        t.name = name.empty() ? "Inst " + std::to_string (instruments.size() + 1) : name;
+        t.src = std::make_shared<InstrumentNode>();
+        t.strip = std::make_shared<mdaw::GraphiteStrip>();
+        t.rack = std::make_shared<InsertRack>();
+        t.dsp = std::make_shared<mdaw::PlainChannel>();
+        t.sends = std::make_shared<mdaw::SendNode>();
+        t.sends->mute = &t.dsp->mute;
+        auto& g = engine.graph();
+        t.srcNode = engine.add (t.src, "Instrument");
+        t.stripNode = engine.add (t.strip, "Inst strip");
+        t.rackNode = engine.add (t.rack, "Inst inserts");
+        t.node = engine.add (t.dsp, "Inst fader");
+        t.sendNode = engine.add (t.sends, "Inst sends");
+        g.connect ({ { t.stripNode, 0 }, { t.rackNode, 0 } });
+        g.connect ({ { t.rackNode, 0 }, { t.node, 0 } });
+        g.connect ({ { t.rackNode, 0 }, { t.sendNode, 0 } });
+        g.connect ({ { t.node, 0 }, { t.sendNode, 1 } });
+        t.srcPair = bay.addPair ({ "", { t.srcNode, 0 }, { t.stripNode, 0 }, mdaw::Normal::normalled });
+        t.outPair = bay.addPair ({ "", { t.node, 0 }, { mixSum, 0 }, mdaw::Normal::normalled });
+        instruments.push_back (t);
+        renumber();
+        return true;
+    }
+
+    void removeInstrument (int i)
+    {
+        if (i < 0 || i >= (int) instruments.size()) return;
+        auto& t = instruments[(size_t) i];
+        bay.removePair (t.srcPair); bay.removePair (t.outPair);
+        for (int id : { t.srcNode, t.stripNode, t.rackNode, t.node, t.sendNode }) engine.graph().remove (id);
+        bay.dropDeadCords();
+        instruments.erase (instruments.begin() + i);
+        renumber();
+    }
+
+    // MIDI thread: notes go to every instrument track that is listening
+    void midiIn (const juce::MidiMessage& m) { for (auto& t : instruments) t.src->addMessage (m); }
+
     // ---- outboard rack ----
     bool addOutboard()
     {
@@ -245,6 +315,7 @@ struct Console
     void clear()
     {
         while (! outboard.empty()) removeOutboard ((int) outboard.size() - 1);
+        while (! instruments.empty()) removeInstrument ((int) instruments.size() - 1);
         while (! buses.empty()) removeBus ((int) buses.size() - 1);
         while (! sections.empty()) removeSection ((int) sections.size() - 1);
         for (auto c : bay.cords()) bay.unpatch (c.from, c.to);
@@ -269,6 +340,11 @@ struct Console
         }
         for (size_t u = 0; u < outboard.size(); ++u)
             if (j.index == outboard[u].pair) return "rack:" + std::to_string (u);
+        for (size_t t = 0; t < instruments.size(); ++t)
+        {
+            if (j.index == instruments[t].srcPair) return "syn:" + std::to_string (t);
+            if (j.index == instruments[t].outPair) return "inst:" + std::to_string (t);
+        }
         int n = 0;
         for (auto* c : allChannels())
         {
@@ -296,6 +372,12 @@ struct Console
             out = { kind, role == "bus" ? buses[(size_t) n].outPair : buses[(size_t) n].inPair };
             return true;
         }
+        if (role == "syn" || role == "inst")
+        {
+            if (n < 0 || n >= (int) instruments.size()) return false;
+            out = { kind, role == "syn" ? instruments[(size_t) n].srcPair : instruments[(size_t) n].outPair };
+            return true;
+        }
         if (role == "rack")
         {
             if (n < 0 || n >= (int) outboard.size()) return false;
@@ -317,6 +399,7 @@ struct Console
         for (auto& s : sections) for (auto& c : s.channels) c.rack->collect();
         for (auto& b : buses) { b.rack->collect(); b.freeze->collect(); }
         for (auto& u : outboard) u.rack->collect();
+        for (auto& t : instruments) { t.src->collect(); t.rack->collect(); }
     }
 
 private:
@@ -338,13 +421,15 @@ private:
     void rewireSends()
     {
         auto& g = engine.graph();
-        for (auto& s : sections)
-            for (auto& c : s.channels)
-                for (int k = 0; k < mdaw::SendNode::kSends; ++k)
-                {
-                    for (auto& b : buses) g.disconnect ({ c.sendNode, k }, { b.sumNode, 0 });
-                    if (k < (int) buses.size()) g.connect ({ { c.sendNode, k }, { buses[(size_t) k].sumNode, 0 } });
-                }
+        std::vector<int> senders;
+        for (auto& s : sections) for (auto& c : s.channels) senders.push_back (c.sendNode);
+        for (auto& t : instruments) senders.push_back (t.sendNode);
+        for (int node : senders)
+            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+            {
+                for (auto& b : buses) g.disconnect ({ node, k }, { b.sumNode, 0 });
+                if (k < (int) buses.size()) g.connect ({ { node, k }, { buses[(size_t) k].sumNode, 0 } });
+            }
     }
 
     static std::string shortName (const std::string& s)
@@ -375,6 +460,11 @@ private:
             bay.pair (buses[b].outPair).label = "Aux " + std::to_string (b + 1);
         }
         for (size_t u = 0; u < outboard.size(); ++u) bay.pair (outboard[u].pair).label = "Rack " + std::to_string (u + 1);
+        for (size_t t = 0; t < instruments.size(); ++t)
+        {
+            bay.pair (instruments[t].srcPair).label = "Syn " + std::to_string (t + 1);
+            bay.pair (instruments[t].outPair).label = "Inst " + std::to_string (t + 1);
+        }
         rewireSends();
         bay.apply();
     }

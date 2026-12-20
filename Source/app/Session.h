@@ -2,7 +2,7 @@
 
 // Sessions: one folder per session, with Session.mdaw (XML), Reel 1 (the takes) and Assets (copies of NAM and IR files).
 // A session holds the sections and every control on every strip, the inserts (VST3 with their state), the bus
-// compressor and master, the aux sends and buses (and their freezes), the outboard rack, the patchbay cords, and every take with its edits.
+// compressor and master, the aux sends and buses (and their freezes), the instrument tracks, the outboard rack, the patchbay cords, and every take with its edits.
 #include "Render.h"
 #include "InsertHost.h"
 
@@ -61,6 +61,8 @@ namespace session
         root.setAttribute ("version", 1);
         root.setAttribute ("sampleRate", c.deck.transport.sampleRate.load());
         root.setAttribute ("position", juce::String (c.deck.transport.position.load()));
+        root.setAttribute ("bpm", HostPlayHead::get().bpm.load());
+        root.setAttribute ("timeSig", juce::String (HostPlayHead::get().numerator.load()) + "/" + juce::String (HostPlayHead::get().denominator.load()));
         root.setAttribute ("reel", c.deck.reelFolder().getRelativePathFrom (dir));
 
         for (auto& s : c.sections)
@@ -101,6 +103,28 @@ namespace session
             saveInserts (*b.rack, host, dir, *bx);
             if (b.freeze->frozen()) bx->setAttribute ("frozen", b.freeze->file.getRelativePathFrom (dir));
         }
+        for (auto& t : c.instruments)
+        {
+            auto* ix = root.createNewChildElement ("Instrument");
+            ix->setAttribute ("name", juce::String (t.name));
+            ix->setAttribute ("listening", t.src->listening.load());
+            if (auto u = t.src->unit())
+            {
+                auto px = host.saveUnit (*u, dir);
+                px->setTagName ("Plugin");
+                ix->addChildElement (px.release());
+            }
+            t.strip->visit (Writer { *ix->createNewChildElement ("Strip") });
+            auto* fx = ix->createNewChildElement ("Fader");
+            fx->setAttribute ("db", t.dsp->faderDb.load()); fx->setAttribute ("pan", t.dsp->pan.load()); fx->setAttribute ("mute", t.dsp->mute.load());
+            saveInserts (*t.rack, host, dir, *ix);
+            auto* snx = ix->createNewChildElement ("Sends");
+            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+            {
+                snx->setAttribute ("level" + juce::String (k + 1), t.sends->levelDb[(size_t) k].load());
+                snx->setAttribute ("pre" + juce::String (k + 1), t.sends->pre[(size_t) k].load());
+            }
+        }
         auto* ox = root.createNewChildElement ("Outboard");
         for (auto& u : c.outboard) saveInserts (*u.rack, host, dir, *ox->createNewChildElement ("Unit"));
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
@@ -125,6 +149,12 @@ namespace session
         c.deck.stop();
         host.closeAll();
         c.clear();
+        HostPlayHead::get().bpm = root->getDoubleAttribute ("bpm", 120.0);
+        {
+            const auto sig = root->getStringAttribute ("timeSig", "4/4");
+            HostPlayHead::get().numerator = std::max (1, sig.upToFirstOccurrenceOf ("/", false, false).getIntValue());
+            HostPlayHead::get().denominator = std::max (1, sig.fromFirstOccurrenceOf ("/", false, false).getIntValue());
+        }
 
         for (auto* sx : root->getChildWithTagNameIterator ("Section"))
         {
@@ -181,6 +211,31 @@ namespace session
             }
         }
 
+        for (auto* ix : root->getChildWithTagNameIterator ("Instrument"))
+        {
+            if (! c.addInstrument (ix->getStringAttribute ("name").toStdString())) break;
+            auto& t = c.instruments.back();
+            t.src->listening = ix->getBoolAttribute ("listening", true);
+            if (auto* px = ix->getChildByName ("Plugin"))
+            {
+                juce::String e;
+                if (auto u = host.makeVst3 (*px, t.src->sampleRate(), t.src->blockSize(), e)) t.src->setUnit (u);
+                else warnings.add (e);
+            }
+            if (auto* x = ix->getChildByName ("Strip")) t.strip->visit (Reader { *x });
+            if (auto* x = ix->getChildByName ("Fader"))
+            {
+                t.dsp->faderDb = (float) x->getDoubleAttribute ("db"); t.dsp->pan = (float) x->getDoubleAttribute ("pan");
+                t.dsp->mute = x->getBoolAttribute ("mute");
+            }
+            restoreInserts (*t.rack, host, dir, *ix, warnings);
+            if (auto* x = ix->getChildByName ("Sends"))
+                for (int a = 0; a < mdaw::SendNode::kSends; ++a)
+                {
+                    t.sends->levelDb[(size_t) a] = (float) x->getDoubleAttribute ("level" + juce::String (a + 1), -90.0);
+                    t.sends->pre[(size_t) a] = x->getBoolAttribute ("pre" + juce::String (a + 1));
+                }
+        }
         if (auto* ox = root->getChildByName ("Outboard"))
             for (auto* ux : ox->getChildWithTagNameIterator ("Unit"))
             {

@@ -16,6 +16,43 @@
 
 #include <array>
 
+// What plugins see of the tape: tempo, time signature, play / record state and position, so a drum machine or a
+// delay synced to the tempo follows the transport. The console points it at its transport when it starts.
+struct HostPlayHead final : juce::AudioPlayHead
+{
+    std::atomic<double> bpm { 120.0 };
+    std::atomic<int> numerator { 4 }, denominator { 4 };
+    std::atomic<const std::atomic<int>*> state { nullptr };            // Transport::state (0 stopped, 1 playing, 2 recording)
+    std::atomic<const std::atomic<int64_t>*> position { nullptr };     // Transport::position, in samples
+    std::atomic<const std::atomic<double>*> sampleRate { nullptr };
+
+    static HostPlayHead& get() { static HostPlayHead h; return h; }
+
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        const auto* st = state.load(); const auto* pos = position.load(); const auto* rate = sampleRate.load();
+        const double sr = rate != nullptr ? std::max (1.0, rate->load()) : 48000.0;
+        const int64_t samples = pos != nullptr ? pos->load() : 0;
+        const double tempo = std::clamp (bpm.load(), 20.0, 400.0);
+        const int num = std::max (1, numerator.load()), den = std::max (1, denominator.load());
+        const double seconds = (double) samples / sr;
+        const double ppq = seconds * tempo / 60.0;
+        const double beatsPerBar = num * 4.0 / den;
+        info.setBpm (tempo);
+        info.setTimeSignature (juce::AudioPlayHead::TimeSignature { num, den });
+        info.setTimeInSamples (samples);
+        info.setTimeInSeconds (seconds);
+        info.setPpqPosition (ppq);
+        info.setPpqPositionOfLastBarStart (std::floor (ppq / beatsPerBar) * beatsPerBar);
+        info.setBarCount ((int64_t) std::floor (ppq / beatsPerBar));
+        info.setIsPlaying (st != nullptr && st->load() != 0);
+        info.setIsRecording (st != nullptr && st->load() == 2);
+        info.setIsLooping (false);
+        return info;
+    }
+};
+
 // a control a unit shows on its settings window and its rack faceplate
 struct UnitParam
 {
@@ -52,8 +89,12 @@ struct InsertUnit
 // ---------------------------------------------------------------------------------------------------------------- VST3
 struct Vst3Unit final : InsertUnit
 {
-    explicit Vst3Unit (std::unique_ptr<juce::AudioPluginInstance> p) : plugin (std::move (p))
+    // d: the description the plugin was created from (it names the plugin's file as the host found it, which is
+    // what a session needs to load it again)
+    explicit Vst3Unit (std::unique_ptr<juce::AudioPluginInstance> p, const juce::PluginDescription* d = nullptr) : plugin (std::move (p))
     {
+        desc = d != nullptr ? *d : plugin->getPluginDescription();
+        plugin->setPlayHead (&HostPlayHead::get());
         // ask for stereo in and out on the main buses; a plugin that refuses keeps its own layout
         juce::AudioProcessor::BusesLayout st;
         if (plugin->getBusCount (true) > 0) st.inputBuses.add (juce::AudioChannelSet::stereo());
@@ -79,20 +120,30 @@ struct Vst3Unit final : InsertUnit
 
     void process (float* l, float* r, int n) override
     {
+        midi.clear();
+        process (l, r, n, midi);
+    }
+
+    // instruments: notes in, audio out (l and r are replaced)
+    void process (float* l, float* r, int n, juce::MidiBuffer& events)
+    {
         if (n > scratch.getNumSamples()) return;
         scratch.clear (0, n);
         scratch.copyFrom (0, 0, l, n);
         scratch.copyFrom (1, 0, r, n);
         juce::AudioBuffer<float> view (scratch.getArrayOfWritePointers(), channels, n);
-        midi.clear();
-        plugin->processBlock (view, midi);
+        plugin->processBlock (view, events);
         std::memcpy (l, view.getReadPointer (0), sizeof (float) * (size_t) n);
         std::memcpy (r, view.getReadPointer (plugin->getTotalNumOutputChannels() > 1 ? 1 : 0), sizeof (float) * (size_t) n);
     }
 
     int latency() const override { return lat.load(); }
 
+    // a plugin with no audio input that takes notes: it belongs on an instrument track, not in an insert slot
+    bool isInstrument() const { return desc.isInstrument || plugin->getPluginDescription().isInstrument || (plugin->getTotalNumInputChannels() == 0 && plugin->acceptsMidi()); }
+
     std::unique_ptr<juce::AudioPluginInstance> plugin;
+    juce::PluginDescription desc;
 
 private:
     juce::AudioBuffer<float> scratch;

@@ -18,6 +18,7 @@ This is an independent design. It is not affiliated with or endorsed by any cons
 | Graphite E (`Source/engine/GraphiteE.h`, `Source/app/StripView.h`) | Channel strip: input and phase, HPF 18 dB/oct, LPF 12 dB/oct, compressor and gate / expander, 4-band EQ with Soft and Hard voicings, light console drive. Mix-bus compressor. `tests/StripTest.cpp` measures each section |
 | Insert slots (`Source/app/InsertRack.h`, `InsertHost.h`) | Two per channel, each a VST3, NAM capture or IR, with latency compensation. `tests/InsertTest.cpp` checks IR and NAM |
 | Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Four sends per channel, each pre or post fader, feeding up to 8 aux buses with their own Graphite E strip, inserts and fader. A bus can be frozen (rendered faster than real time) to save CPU. `tests/SessionTest.cpp` checks the routing |
+| Instrument tracks (`Source/app/Instrument.h`) | Up to 16 tracks, each a VST3 instrument played from MIDI (every keyboard plugged in, or the on-screen Keys), into a Graphite E strip, inserts, sends and a fader. `tests/SessionTest.cpp` plays a small test instrument (`tests/TestSynth`) |
 | Outboard rack (`Source/app/RackView.h`, `Utilities.h`) | A 19-inch rack of up to 24 units (VST3, NAM, IR, tone generator, phase / align), each with open jacks of its own on the patchbay. `tests/SessionTest.cpp` checks patching and sessions |
 | App shell (`Source/app`) | Sections you size yourself (up to 64 channels in all), master, a patchbay that grows and shrinks with them, 2 mults, audio settings (WASAPI, ASIO if the SDK is in the repo) |
 
@@ -117,6 +118,20 @@ output, after its strip and inserts, is written to *Aux 1 freeze 1.wav* in the r
 after the last take. From then on the bus plays that file while its strip and inserts are bypassed; its fader, pan and
 mute still work, and the name turns blue. Changes to the sends or the bus's plugins are not heard until you **Unfreeze**
 (or **Freeze again** to render anew). A frozen bus stays frozen when the session is saved and opened.
+
+## Instrument tracks
+
+**+** on the *Instruments* header (between the sections and the aux buses) adds an instrument track. Click its name
+at the top of the strip and choose **VST3 instrument...** (or one from *Recent instruments*); its window opens. Play it
+from any MIDI keyboard (every MIDI input is turned on, and one plugged in later is picked up within a few seconds), or
+from **Keys** in the transport row (click the keys, or use the computer keys). Every instrument track takes notes
+from the keyboard; untick **Take notes from the keyboard** in a track's menu to stop one (its name turns from green to
+white). The rest of the strip works like a channel: EQ, dynamics, inserts, aux sends, pan and fader.
+
+On the patchbay, **Syn n** is the instrument's own output (normalled into its strip) and **Inst n** is the track after
+its fader (normalled into the mix). To record an instrument, patch **Inst n** (or **Syn n**) into a tape track's **In**,
+arm that track and press Rec. Instruments are refused in insert slots and the rack, with a message saying where they go.
+MIDI is not recorded yet.
 
 ## Outboard rack
 

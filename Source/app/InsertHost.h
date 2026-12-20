@@ -5,6 +5,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "InsertRack.h"
 #include "Utilities.h"
+#include "Instrument.h"
 #include "StripView.h"
 
 #include <map>
@@ -28,7 +29,8 @@ public:
         juce::PopupMenu m, recent;
         auto types = known.getTypes();
         for (int i = 0; i < types.size(); ++i)
-            recent.addItem (types[i].name + "  (" + types[i].manufacturerName + ")", [this, &rack, slot, d = types[i]] { loadPlugin (rack, slot, d); });
+            if (! types[i].isInstrument)
+                recent.addItem (types[i].name + "  (" + types[i].manufacturerName + ")", [this, &rack, slot, d = types[i]] { loadPlugin (rack, slot, d); });
 
         if (unit != nullptr)
         {
@@ -50,6 +52,60 @@ public:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
     }
 
+    // ---- instrument tracks ----
+    void showInstrumentMenu (InstrumentNode& node, juce::Component& anchor)
+    {
+        auto unit = node.unit();
+        juce::PopupMenu m, recent;
+        auto types = known.getTypes();
+        for (int i = 0; i < types.size(); ++i)
+            if (types[i].isInstrument)
+                recent.addItem (types[i].name + "  (" + types[i].manufacturerName + ")", [this, &node, d = types[i]] { loadInstrument (node, d); });
+        if (unit != nullptr)
+        {
+            m.addSectionHeader (unit->name());
+            m.addItem ("Open instrument window", [this, unit] { openWindow (unit); });
+            m.addItem ("Take notes from the keyboard", true, node.listening.load(), [this, &node] { node.listening = ! node.listening.load(); changed(); });
+            m.addItem ("Remove instrument", [this, &node] { setInstrument (node, nullptr); });
+            m.addSeparator();
+            m.addSectionHeader ("Replace with");
+        }
+        m.addItem ("VST3 instrument...", [this, &node] { chooseVst3File ([this, &node] (const juce::PluginDescription& d) { loadInstrument (node, d); }); });
+        if (recent.getNumItems() > 0) m.addSubMenu ("Recent instruments", recent);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
+    }
+
+    void loadInstrument (InstrumentNode& node, const juce::PluginDescription& d)
+    {
+        juce::String err;
+        auto inst = formats.createPluginInstance (d, node.sampleRate(), node.blockSize(), err);
+        if (inst == nullptr) { fail ("VST3", "Could not load " + d.name + ": " + err); return; }
+        auto unit = std::make_shared<Vst3Unit> (std::move (inst), &d);
+        setInstrument (node, unit);
+        openWindow (unit);
+    }
+
+    void setInstrument (InstrumentNode& node, std::shared_ptr<Vst3Unit> u)
+    {
+        if (auto old = node.unit()) windows.erase (old.get());   // the editor goes before its plugin
+        node.setUnit (std::move (u));
+        changed();
+    }
+
+    void forget (const InstrumentNode& node) { if (auto u = node.unit()) windows.erase (u.get()); }
+
+    // a VST3 plugin from a session's <Insert kind="VST3"> element
+    std::shared_ptr<Vst3Unit> makeVst3 (const juce::XmlElement& x, double sr, int block, juce::String& err)
+    {
+        juce::PluginDescription d;
+        if (auto* dx = x.getChildByName ("PLUGIN")) d.loadFromXml (*dx);
+        auto inst = formats.createPluginInstance (d, sr, block, err);
+        if (inst == nullptr) { err = d.name + " (VST3): " + err; return nullptr; }
+        juce::MemoryBlock state;
+        if (state.fromBase64Encoding (x.getStringAttribute ("state"))) inst->setStateInformation (state.getData(), (int) state.getSize());
+        return std::make_shared<Vst3Unit> (std::move (inst), &d);
+    }
+
     // ---- sessions ----
     // NAM and IR files are copied into the session's Assets folder, so a session folder can move to another PC.
     // sessionDir empty: keep the file where it is (track copy / paste) instead of copying it into the session's Assets
@@ -61,7 +117,7 @@ public:
         x->setAttribute ("inDb", u.inDb.load()); x->setAttribute ("outDb", u.outDb.load()); x->setAttribute ("mix", u.mix.load());
         if (auto* v = dynamic_cast<const Vst3Unit*> (&u))
         {
-            x->addChildElement (v->plugin->getPluginDescription().createXml().release());
+            x->addChildElement (v->desc.createXml().release());
             juce::MemoryBlock state;
             v->plugin->getStateInformation (state);
             x->setAttribute ("state", state.toBase64Encoding());
@@ -92,14 +148,9 @@ public:
         std::shared_ptr<InsertUnit> unit;
         if (kind == "VST3")
         {
-            juce::PluginDescription d;
-            if (auto* dx = x.getChildByName ("PLUGIN")) d.loadFromXml (*dx);
             juce::String err;
-            auto inst = formats.createPluginInstance (d, rack.sampleRate(), rack.blockSize(), err);
-            if (inst == nullptr) return d.name + " (VST3): " + err;
-            juce::MemoryBlock state;
-            if (state.fromBase64Encoding (x.getStringAttribute ("state"))) inst->setStateInformation (state.getData(), (int) state.getSize());
-            unit = std::make_shared<Vst3Unit> (std::move (inst));
+            unit = makeVst3 (x, rack.sampleRate(), rack.blockSize(), err);
+            if (unit == nullptr) return err;
         }
         else if ((unit = makeUtility (kind)) != nullptr)
         {
@@ -169,14 +220,16 @@ private:
         changed();
     }
 
-    void chooseVst3 (InsertRack& rack, int slot)
+    void chooseVst3 (InsertRack& rack, int slot) { chooseVst3File ([this, &rack, slot] (const juce::PluginDescription& d) { loadPlugin (rack, slot, d); }); }
+
+    void chooseVst3File (std::function<void (const juce::PluginDescription&)> then)
     {
         auto start = lastFolder.count ("vst3") ? lastFolder["vst3"]
                                                : juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory).getChildFile ("Common Files/VST3");
         chooser = std::make_unique<juce::FileChooser> ("Choose a VST3 plugin", start, "*.vst3");
         const int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                         | juce::FileBrowserComponent::canSelectDirectories;
-        chooser->launchAsync (flags, [this, &rack, slot] (const juce::FileChooser& fc)
+        chooser->launchAsync (flags, [this, then] (const juce::FileChooser& fc)
         {
             const auto f = fc.getResult();
             if (f == juce::File()) return;
@@ -188,16 +241,26 @@ private:
             known.addType (d);
             dataFolder().createDirectory();
             if (auto xml = known.createXml()) xml->writeTo (knownFile());
-            loadPlugin (rack, slot, d);
+            then (d);
         });
     }
 
     void loadPlugin (InsertRack& rack, int slot, const juce::PluginDescription& d)
     {
+        if (d.isInstrument)
+        {
+            fail ("VST3", d.name + " is an instrument. Add an instrument track (+ on the Instruments header) and load it there.");
+            return;
+        }
         juce::String err;
         auto inst = formats.createPluginInstance (d, rack.sampleRate(), rack.blockSize(), err);
         if (inst == nullptr) { fail ("VST3", "Could not load " + d.name + ": " + err); return; }
-        auto unit = std::make_shared<Vst3Unit> (std::move (inst));
+        auto unit = std::make_shared<Vst3Unit> (std::move (inst), &d);
+        if (unit->isInstrument())
+        {
+            fail ("VST3", d.name + " is an instrument. Add an instrument track (+ on the Instruments header) and load it there.");
+            return;
+        }
         replace (rack, slot, unit);
         openWindow (unit);
     }

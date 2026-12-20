@@ -93,6 +93,7 @@ target_sources(ModularDAW PRIVATE
     Source/app/Render.h
     Source/app/RackView.h
     Source/app/Utilities.h
+    Source/app/Instrument.h
     Source/engine/GraphiteE.h
     Source/engine/Handoff.h
     Source/engine/Resampler.h
@@ -151,9 +152,18 @@ target_sources(SessionTest PRIVATE tests/SessionTest.cpp)
 target_include_directories(SessionTest PRIVATE Source)
 target_compile_definitions(SessionTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
 juce_generate_juce_header(SessionTest)
-target_link_libraries(SessionTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics
+target_link_libraries(SessionTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME SessionTest COMMAND SessionTest)
+
+# a tiny VST3 instrument, so SessionTest can check instrument tracks end to end
+juce_add_plugin(TestSynth IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE FORMATS VST3 PRODUCT_NAME "TestSynth"
+    PLUGIN_MANUFACTURER_CODE Ufxa PLUGIN_CODE Tsy1 COPY_PLUGIN_AFTER_BUILD FALSE)
+target_sources(TestSynth PRIVATE tests/TestSynth/TestSynth.cpp)
+target_compile_definitions(TestSynth PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(TestSynth PRIVATE juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
+add_dependencies(SessionTest TestSynth_VST3)
+target_compile_definitions(SessionTest PRIVATE MDAW_TEST_SYNTH="$<GENEX_EVAL:$<TARGET_PROPERTY:TestSynth_VST3,JUCE_PLUGIN_ARTEFACT_FILE>>")
 
 # Optional ASIO (Windows), set up as in The Workshop: put the Steinberg ASIO SDK's "common" folder anywhere in this
 # repo. Without it the app uses the Windows drivers (WASAPI, with exclusive mode for low latency).
