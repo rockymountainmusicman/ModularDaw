@@ -108,6 +108,14 @@ On the patchbay, **A*n* in** feeds a bus from any top jack (a channel's direct o
 is the bus's output, normalled into the mix; patch it elsewhere to take the bus out of the mix (for example to a
 channel's In to print the reverb to tape).
 
+## Copy track settings
+
+Click a track's number at the top of its strip for **Copy settings** and the paste choices. **Paste all** brings over the
+input and filters, dynamics, EQ and pan, the inserts (VST3 plugins with their settings, NAM, IR), the aux sends and the
+routing (cords from the track's *Track n* jack, for example into a bus). Each part can also be pasted alone, and
+**Paste all to every track** (in the section, or in the whole console) sets up many tracks at once. The fader, mute,
+record arm and takes stay as they are.
+
 ## Sessions
 
 **Save** (Ctrl S) writes *Session.mdaw* into the session folder (*Documents/Modular DAW/Sessions/<date time>*), next to

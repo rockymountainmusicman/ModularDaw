@@ -9,6 +9,7 @@
 #include "InsertHost.h"
 #include "ReelView.h"
 #include "Session.h"
+#include "TrackClipboard.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 class SectionView final : public juce::Component
@@ -41,6 +42,8 @@ public:
             auto& ch = s.channels[k];
             strips.push_back (std::make_unique<StripView> (juce::String ((int) k + 1), *ch.strip, *ch.rack, *ch.dsp, ch.tape.get(), ch.sends.get()));
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
+            strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { trackMenu ((int) k, anchor); };
+            strips.back()->setTitleTooltip ("Click to copy this track's settings, or paste them here");
             addAndMakeVisible (*strips.back());
         }
     }
@@ -74,6 +77,49 @@ private:
     juce::Label name;
     juce::TextButton add { "+" }, less { "-" }, close { "x" };
     std::vector<std::unique_ptr<StripView>> strips;
+
+    // the copied track settings, shared by every section
+    static std::unique_ptr<juce::XmlElement>& clipboard() { static std::unique_ptr<juce::XmlElement> c; return c; }
+
+    void trackMenu (int k, juce::Component& anchor)
+    {
+        using namespace trackcopy;
+        const bool have = clipboard() != nullptr;
+        juce::PopupMenu m;
+        m.addSectionHeader ("Track " + juce::String (k + 1));
+        m.addItem (1, "Copy settings");
+        m.addSeparator();
+        m.addItem (2, "Paste all", have);
+        m.addItem (3, "Paste filters and input", have);
+        m.addItem (4, "Paste dynamics", have);
+        m.addItem (5, "Paste EQ and pan", have);
+        m.addItem (6, "Paste inserts", have);
+        m.addItem (7, "Paste sends", have);
+        m.addItem (8, "Paste routing (cords from Track out)", have);
+        m.addSeparator();
+        m.addItem (9, "Paste all to every track in " + juce::String (console.sections[(size_t) section].name), have);
+        m.addItem (10, "Paste all to every track", have);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [this, k] (int r)
+        {
+            if (r <= 0) return;
+            auto& chans = console.sections[(size_t) section].channels;
+            if (k >= (int) chans.size()) return;
+            if (r == 1) { clipboard() = copy (console, chans[(size_t) k], host); return; }
+            if (clipboard() == nullptr) return;
+            const auto src = std::make_unique<juce::XmlElement> (*clipboard());   // the paste may rebuild this view
+            static constexpr int parts[] = { 0, 0, all, filters, dynamics, eq, inserts, sends, routing, all, all };
+            std::vector<Console::Channel*> targets;
+            if (r == 9) for (auto& c : chans) targets.push_back (&c);
+            else if (r == 10) targets = console.allChannels();
+            else targets.push_back (&chans[(size_t) k]);
+            juce::StringArray problems;
+            for (auto* t : targets) problems.addArray (paste (console, *t, host, *src, parts[r]));
+            problems.removeDuplicates (false);
+            if (! problems.isEmpty())
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Paste", problems.joinIntoString ("\n"));
+            changed();
+        });
+    }
 
     void forgetFrom (int first)
     {

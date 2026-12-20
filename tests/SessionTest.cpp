@@ -2,6 +2,7 @@
 // fresh console, and check everything came back. Then route a channel through the aux sends and buses.
 #include <JuceHeader.h>
 #include "app/Session.h"
+#include "app/TrackClipboard.h"
 #include <cstdio>
 
 static int fails = 0;
@@ -61,6 +62,43 @@ static void routing()
     const float afterRemove = outLevel (c);
     CHECK (afterRemove < 1e-6f, "sends follow the bus numbers after a removal (%g)", afterRemove);
     std::printf ("routing: pre-fader send level %.4f\n", pre);
+}
+
+// copy one track's settings and paste them onto others, in parts and whole
+static void trackCopy (const juce::File& ir)
+{
+    Console c; InsertHost host;
+    c.engine.prepare (48000.0, 256);
+    c.addBus(); c.addBus();
+    auto& a = c.sections[0].channels[0];
+    a.strip->hpfHz = 120.0f; a.strip->compRatio = 6.0f; a.strip->hmfDb = 4.0f; a.dsp->pan = -0.5f; a.dsp->faderDb = -10.0f;
+    a.rack->set (0, std::make_shared<IrUnit> (ir));
+    a.sends->levelDb[1] = -3.0f; a.sends->pre[1] = true;
+    mdaw::Jack from, to;
+    c.jackFromName ("out:0", true, from); c.jackFromName ("busin:0", false, to);
+    c.bay.patch ({ from, to });
+    const auto clip = trackcopy::copy (c, a, host);
+
+    auto& b = c.sections[0].channels[1];
+    auto problems = trackcopy::paste (c, b, host, *clip, trackcopy::eq);
+    CHECK (problems.isEmpty(), "eq paste problems: %s", problems.joinIntoString ("; ").toRawUTF8());
+    CHECK (std::abs (b.strip->hmfDb.load() - 4.0f) < 1e-4f && std::abs (b.dsp->pan.load() + 0.5f) < 1e-4f, "EQ and pan pasted");
+    CHECK (std::abs (b.strip->hpfHz.load() - 120.0f) > 1.0f && std::abs (b.strip->compRatio.load() - 6.0f) > 0.1f, "EQ paste leaves filters and dynamics");
+    CHECK (b.rack->units()[0] == nullptr && b.sends->levelDb[1].load() <= -90.0f, "EQ paste leaves inserts and sends");
+
+    for (auto* t : c.allChannels()) { problems = trackcopy::paste (c, *t, host, *clip, trackcopy::all); CHECK (problems.isEmpty(), "paste all"); }
+    for (auto* t : c.allChannels())
+    {
+        CHECK (std::abs (t->strip->hpfHz.load() - 120.0f) < 1e-3f && std::abs (t->strip->compRatio.load() - 6.0f) < 1e-4f, "filters and dynamics");
+        CHECK (t->rack->units()[0] != nullptr && t->rack->units()[0]->kind() == "IR" && t->rack->units()[0].get() != a.rack->units()[0].get()
+               || t == &a, "insert pasted as its own unit");
+        CHECK (std::abs (t->sends->levelDb[1].load() + 3.0f) < 1e-4f && t->sends->pre[1].load(), "sends pasted");
+        CHECK (std::abs (t->dsp->faderDb.load() - (t == &a ? -10.0f : 0.0f)) < 1e-4f, "faders stay as they were");
+    }
+    int toBus = 0;
+    for (auto& cord : c.bay.cords()) if (c.jackName (cord.to) == "busin:0") ++toBus;
+    CHECK (toBus == (int) c.allChannels().size(), "every track routed to Aux 1 (%d)", toBus);
+    std::printf ("track copy: pasted onto %d tracks\n", (int) c.allChannels().size());
 }
 
 int main()
@@ -132,6 +170,7 @@ int main()
         }
         CHECK (c.deck.reelFolder() == dir.getChildFile ("Reel 1"), "new takes go to the session's reel");
     }
+    trackCopy (ir);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

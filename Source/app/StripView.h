@@ -121,6 +121,14 @@ public:
     // the shortest a channel strip (with sends) can be before its fader gets squeezed; the console scrolls below this
     static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + kMinFader + 15 * kMinRow;
     std::function<void (InsertRack&, int slot, juce::Component& anchor)> onInsert;
+    std::function<void (juce::Component& anchor)> onTrackMenu;   // right-click (or click) on the track name: copy / paste settings
+
+    void setTitleTooltip (const juce::String& t) { title.setTooltip (t); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent == &title && onTrackMenu) onTrackMenu (title);
+    }
     std::function<void()> onLatencyChange;
 
     // tp and sn are null on an aux bus strip (no tape track, no sends)
@@ -134,6 +142,7 @@ public:
         title.setJustificationType (juce::Justification::centred);
         title.setFont (juce::FontOptions (13.0f, juce::Font::bold));
         title.setColour (juce::Label::textColourId, text);
+        title.addMouseListener (this, false);
         addAndMakeVisible (title);
 
         auto knob = [this] (std::atomic<float>& v, juce::Colour c, double lo, double hi, double def, const juce::String& tip,

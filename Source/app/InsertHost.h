@@ -47,6 +47,7 @@ public:
 
     // ---- sessions ----
     // NAM and IR files are copied into the session's Assets folder, so a session folder can move to another PC.
+    // sessionDir empty: keep the file where it is (track copy / paste) instead of copying it into the session's Assets
     std::unique_ptr<juce::XmlElement> saveUnit (const InsertUnit& u, const juce::File& sessionDir)
     {
         auto x = std::make_unique<juce::XmlElement> ("Insert");
@@ -59,6 +60,10 @@ public:
             juce::MemoryBlock state;
             v->plugin->getStateInformation (state);
             x->setAttribute ("state", state.toBase64Encoding());
+        }
+        else if (sessionDir == juce::File())
+        {
+            x->setAttribute ("file", u.file().getFullPathName());   // copy / paste between tracks: point at the file itself
         }
         else
         {
