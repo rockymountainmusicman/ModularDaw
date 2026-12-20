@@ -14,6 +14,7 @@ class InsertHost
 {
 public:
     std::function<void()> onChanged;   // a slot changed: recompile (latency) and refresh the strips
+    std::function<InstrumentNode* (const InsertRack&)> instrumentFor;   // the instrument track this insert rack belongs to, if any
 
     InsertHost()
     {
@@ -28,6 +29,19 @@ public:
         auto unit = rack.units()[(size_t) slot];
         juce::PopupMenu m, recent;
         auto types = known.getTypes();
+        if (auto* node = instrumentFor ? instrumentFor (rack) : nullptr)
+        {
+            // on an instrument track the instrument itself lives on the track name, not in a slot; offer it here too
+            juce::PopupMenu insts;
+            for (int i = 0; i < types.size(); ++i)
+                if (types[i].isInstrument)
+                    insts.addItem (types[i].name + "  (" + types[i].manufacturerName + ")", [this, node, d = types[i]] { loadInstrument (*node, d); });
+            m.addSectionHeader ("This track's instrument");
+            m.addItem ("Load VST3 instrument...", [this, node] { chooseVst3File ([this, node] (const juce::PluginDescription& d) { loadInstrument (*node, d); }); });
+            if (insts.getNumItems() > 0) m.addSubMenu ("Recent instruments", insts);
+            m.addSeparator();
+            m.addSectionHeader ("Insert " + juce::String (slot + 1) + " (effects)");
+        }
         for (int i = 0; i < types.size(); ++i)
             if (! types[i].isInstrument)
                 recent.addItem (types[i].name + "  (" + types[i].manufacturerName + ")", [this, &rack, slot, d = types[i]] { loadPlugin (rack, slot, d); });
@@ -78,6 +92,7 @@ public:
     void loadInstrument (InstrumentNode& node, const juce::PluginDescription& d)
     {
         juce::String err;
+        crashlog::step (d.name + ": creating the instrument (" + d.fileOrIdentifier + ")");
         auto inst = formats.createPluginInstance (d, node.sampleRate(), node.blockSize(), err);
         if (inst == nullptr) { fail ("VST3", "Could not load " + d.name + ": " + err); return; }
         auto unit = std::make_shared<Vst3Unit> (std::move (inst), &d);
@@ -247,18 +262,25 @@ private:
 
     void loadPlugin (InsertRack& rack, int slot, const juce::PluginDescription& d)
     {
+        if (auto* node = instrumentFor ? instrumentFor (rack) : nullptr; node != nullptr && d.isInstrument)
+        {
+            loadInstrument (*node, d);   // picked in an instrument track's insert slot: it is meant as the track's instrument
+            return;
+        }
         if (d.isInstrument)
         {
-            fail ("VST3", d.name + " is an instrument. Add an instrument track (+ on the Instruments header) and load it there.");
+            fail ("VST3", d.name + " is an instrument. Add an instrument track (+ on the Instruments header), then click the track's name (Inst 1, Inst 2...) to load it.");
             return;
         }
         juce::String err;
+        crashlog::step (d.name + ": creating the plugin (" + d.fileOrIdentifier + ")");
         auto inst = formats.createPluginInstance (d, rack.sampleRate(), rack.blockSize(), err);
         if (inst == nullptr) { fail ("VST3", "Could not load " + d.name + ": " + err); return; }
         auto unit = std::make_shared<Vst3Unit> (std::move (inst), &d);
         if (unit->isInstrument())
         {
-            fail ("VST3", d.name + " is an instrument. Add an instrument track (+ on the Instruments header) and load it there.");
+            if (auto* node = instrumentFor ? instrumentFor (rack) : nullptr) { unit.reset(); loadInstrument (*node, d); return; }
+            fail ("VST3", d.name + " is an instrument. Add an instrument track (+ on the Instruments header), then click the track's name (Inst 1, Inst 2...) to load it.");
             return;
         }
         replace (rack, slot, unit);
@@ -369,6 +391,7 @@ public:
         std::unique_ptr<juce::Component> content;
         if (auto* v = dynamic_cast<Vst3Unit*> (key))
         {
+            crashlog::step (v->name() + ": opening its window");
             juce::AudioProcessorEditor* ed = v->plugin->hasEditor() ? v->plugin->createEditorIfNeeded() : nullptr;
             if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*v->plugin);
             content.reset (ed);
@@ -381,5 +404,6 @@ public:
         w->centreWithSize (w->getWidth(), w->getHeight());
         w->setVisible (true);
         windows[key] = std::move (w);
+        if (dynamic_cast<Vst3Unit*> (key) != nullptr) crashlog::step (unit->name() + ": window open");
     }
 };

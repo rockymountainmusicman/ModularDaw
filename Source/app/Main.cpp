@@ -1,5 +1,6 @@
 // Modular DAW by uFx Audio: standalone app (phase 1 shell).
 #include "MainComponent.h"
+#include "CrashLog.h"
 
 class ModularDawApp final : public juce::JUCEApplication
 {
@@ -8,7 +9,15 @@ public:
     const juce::String getApplicationVersion() override { return MDAW_VERSION; }
     bool moreThanOneInstanceAllowed() override          { return false; }
 
-    void initialise (const juce::String&) override { window = std::make_unique<Window>(); }
+    void initialise (const juce::String&) override
+    {
+        crashlog::install();
+        const auto last = crashlog::takeLastReport();
+        window = std::make_unique<Window>();
+        if (last.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Last session crashed",
+                last + "\nThe full report is crash-previous.txt in " + crashlog::folder().getFullPathName() + ".");
+    }
     void shutdown() override { window.reset(); }
     void systemRequestedQuit() override { quit(); }
 

@@ -432,6 +432,11 @@ public:
         addAndMakeVisible (clock);
         setWantsKeyboardFocus (true);
 
+        inserts.instrumentFor = [this] (const InsertRack& r) -> InstrumentNode*
+        {
+            for (auto& t : console.instruments) if (t.rack.get() == &r) return t.src.get();
+            return nullptr;
+        };
         inserts.onChanged = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp) sp->structureChanged(); }); };
         frame = std::make_unique<FrameView> (console, inserts);
         frame->onChange = [this] { structureChanged(); };

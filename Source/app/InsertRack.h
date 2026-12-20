@@ -1,4 +1,5 @@
 #pragma once
+#include "CrashLog.h"
 
 // Insert slots. Every channel has an insert point after its EQ and dynamics with two slots, and each slot holds one of:
 //   VST3   a plugin, run in the console's process (its editor opens in its own window)
@@ -94,6 +95,7 @@ struct Vst3Unit final : InsertUnit
     explicit Vst3Unit (std::unique_ptr<juce::AudioPluginInstance> p, const juce::PluginDescription* d = nullptr) : plugin (std::move (p))
     {
         desc = d != nullptr ? *d : plugin->getPluginDescription();
+        crashlog::step (plugin->getName() + ": setting the play head and buses");
         plugin->setPlayHead (&HostPlayHead::get());
         // ask for stereo in and out on the main buses; a plugin that refuses keeps its own layout
         juce::AudioProcessor::BusesLayout st;
@@ -110,12 +112,16 @@ struct Vst3Unit final : InsertUnit
 
     void prepare (double sr, int block) override
     {
+        crashlog::step (name() + ": preparing to play (" + juce::String (sr) + " Hz, " + juce::String (block) + " samples)");
         plugin->releaseResources();
         plugin->setRateAndBufferSizeDetails (sr, block);
         plugin->prepareToPlay (sr, block);
         channels = std::max (2, std::max (plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()));
         scratch.setSize (channels, block, false, true, false);
         lat.store (plugin->getLatencySamples());
+        crashlog::step (name() + ": first audio block (" + juce::String (plugin->getTotalNumInputChannels()) + " in, "
+                        + juce::String (plugin->getTotalNumOutputChannels()) + " out)");
+        firstBlock = true;
     }
 
     void process (float* l, float* r, int n) override
@@ -133,6 +139,7 @@ struct Vst3Unit final : InsertUnit
         scratch.copyFrom (1, 0, r, n);
         juce::AudioBuffer<float> view (scratch.getArrayOfWritePointers(), channels, n);
         plugin->processBlock (view, events);
+        if (firstBlock) { firstBlock = false; crashlogPassedFirstBlock(); }
         std::memcpy (l, view.getReadPointer (0), sizeof (float) * (size_t) n);
         std::memcpy (r, view.getReadPointer (plugin->getTotalNumOutputChannels() > 1 ? 1 : 0), sizeof (float) * (size_t) n);
     }
@@ -150,6 +157,8 @@ private:
     juce::MidiBuffer midi;
     int channels = 2;
     std::atomic<int> lat { 0 };
+    std::atomic<bool> firstBlock { false };
+    void crashlogPassedFirstBlock() { std::strcat (crashlog::stepText, ": passed"); }   // audio thread, once
 };
 
 // ----------------------------------------------------------------------------------------------------------------- NAM

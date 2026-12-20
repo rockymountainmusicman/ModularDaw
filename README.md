@@ -130,7 +130,9 @@ white). The rest of the strip works like a channel: EQ, dynamics, inserts, aux s
 
 On the patchbay, **Syn n** is the instrument's own output (normalled into its strip) and **Inst n** is the track after
 its fader (normalled into the mix). To record an instrument, patch **Inst n** (or **Syn n**) into a tape track's **In**,
-arm that track and press Rec. Instruments are refused in insert slots and the rack, with a message saying where they go.
+arm that track and press Rec. An instrument picked from an instrument track's insert slot loads as that track's instrument (the slot menu also has
+**Load VST3 instrument...** at the top). Instruments are refused in channel and bus insert slots and in the rack, with a
+message saying where they go.
 MIDI is not recorded yet.
 
 **Tempo.** The transport row shows the session tempo (**120.0 BPM**) and time signature (**4/4**); double-click either to

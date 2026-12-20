@@ -94,6 +94,7 @@ target_sources(ModularDAW PRIVATE
     Source/app/RackView.h
     Source/app/Utilities.h
     Source/app/Instrument.h
+    Source/app/CrashLog.h
     Source/engine/GraphiteE.h
     Source/engine/Handoff.h
     Source/engine/Resampler.h
