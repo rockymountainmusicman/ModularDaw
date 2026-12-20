@@ -28,8 +28,22 @@ struct Console
         std::shared_ptr<InsertRack> rack;             // insert slots
         std::shared_ptr<mdaw::PlainChannel> dsp;      // pan, fader, mute, meter
         std::shared_ptr<TapeTrack> tape;
-        int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
+        std::shared_ptr<mdaw::SendNode> sends;       // aux sends 1-4, to aux buses 1-4
+        int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, sendNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
     };
+
+    // An aux bus: sums its sends and its "in" jack, then a full Graphite E strip, inserts and a fader, normalled to the mix.
+    struct Bus
+    {
+        std::string name;
+        std::shared_ptr<mdaw::SumNode> sum;
+        std::shared_ptr<mdaw::GraphiteStrip> strip;
+        std::shared_ptr<InsertRack> rack;
+        std::shared_ptr<mdaw::PlainChannel> dsp;
+        int sumNode = -1, stripNode = -1, rackNode = -1, node = -1, inPair = -1, outPair = -1;
+    };
+    static constexpr int kMaxBuses = 8;
+    std::vector<Bus> buses;
     struct Section { std::string name; std::vector<Channel> channels; };
 
     TapeDeck deck;
@@ -86,7 +100,12 @@ struct Console
             ch.rackNode = engine.add (ch.rack, "Inserts");
             ch.node = engine.add (ch.dsp, "Fader");
             ch.tapeNode = engine.add (ch.tape, "Tape");
+            ch.sends = std::make_shared<mdaw::SendNode>();
+            ch.sends->mute = &ch.dsp->mute;
+            ch.sendNode = engine.add (ch.sends, "Sends");
             engine.graph().connect ({ { ch.rackNode, 0 }, { ch.node, 0 } });
+            engine.graph().connect ({ { ch.rackNode, 0 }, { ch.sendNode, 0 } });   // pre-fader
+            engine.graph().connect ({ { ch.node, 0 }, { ch.sendNode, 1 } });       // post-fader
             ch.inPair = bay.addPair ({ "", { -1, 0 }, { ch.tapeNode, 0 }, mdaw::Normal::normalled });
             ch.tapePair = bay.addPair ({ "", { ch.tapeNode, 0 }, { ch.stripNode, 0 }, mdaw::Normal::normalled });
             ch.insPair = bay.addPair ({ "", { ch.stripNode, 0 }, { ch.rackNode, 0 }, mdaw::Normal::normalled });
@@ -130,15 +149,54 @@ struct Console
         for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.tapePair);
         for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.insPair);
         for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.outPair);
+        for (auto& b : buses) v.push_back (b.inPair);
+        for (auto& b : buses) v.push_back (b.outPair);
         v.push_back (insertPair);
         return v;
     }
 
     void commit() { engine.commit(); }
 
-    // removes every section (sessions rebuild the console from scratch)
+    // ---- aux buses ----
+    bool addBus (const std::string& name = {})
+    {
+        if ((int) buses.size() >= kMaxBuses) return false;
+        Bus b;
+        b.name = name.empty() ? "Aux " + std::to_string (buses.size() + 1) : name;
+        b.sum = std::make_shared<mdaw::SumNode>();
+        b.strip = std::make_shared<mdaw::GraphiteStrip>();
+        b.rack = std::make_shared<InsertRack>();
+        b.dsp = std::make_shared<mdaw::PlainChannel>();
+        auto& g = engine.graph();
+        b.sumNode = engine.add (b.sum, "Bus in");
+        b.stripNode = engine.add (b.strip, "Bus strip");
+        b.rackNode = engine.add (b.rack, "Bus inserts");
+        b.node = engine.add (b.dsp, "Bus fader");
+        g.connect ({ { b.sumNode, 0 }, { b.stripNode, 0 } });
+        g.connect ({ { b.stripNode, 0 }, { b.rackNode, 0 } });
+        g.connect ({ { b.rackNode, 0 }, { b.node, 0 } });
+        b.inPair = bay.addPair ({ "", { -1, 0 }, { b.sumNode, 0 }, mdaw::Normal::open });
+        b.outPair = bay.addPair ({ "", { b.node, 0 }, { mixSum, 0 }, mdaw::Normal::normalled });
+        buses.push_back (b);
+        renumber();
+        return true;
+    }
+
+    void removeBus (int i)
+    {
+        if (i < 0 || i >= (int) buses.size()) return;
+        auto& b = buses[(size_t) i];
+        bay.removePair (b.inPair); bay.removePair (b.outPair);
+        for (int id : { b.sumNode, b.stripNode, b.rackNode, b.node }) engine.graph().remove (id);
+        bay.dropDeadCords();
+        buses.erase (buses.begin() + i);
+        renumber();
+    }
+
+    // removes every section and bus (sessions rebuild the console from scratch)
     void clear()
     {
+        while (! buses.empty()) removeBus ((int) buses.size() - 1);
         while (! sections.empty()) removeSection ((int) sections.size() - 1);
         for (auto c : bay.cords()) bay.unpatch (c.from, c.to);
     }
@@ -155,6 +213,11 @@ struct Console
     {
         if (j.kind == mdaw::Jack::mult) return "mult:" + std::to_string (j.index);
         if (j.index == insertPair) return "mixins";
+        for (size_t b = 0; b < buses.size(); ++b)
+        {
+            if (j.index == buses[b].inPair)  return "busin:" + std::to_string (b);
+            if (j.index == buses[b].outPair) return "bus:" + std::to_string (b);
+        }
         int n = 0;
         for (auto* c : allChannels())
         {
@@ -176,6 +239,12 @@ struct Console
         if (role == "mult") { if (n < 0 || n >= mults) return false; out = { J::mult, n }; return true; }
         const auto kind = top ? J::top : J::bottom;
         if (role == "mixins") { out = { kind, insertPair }; return true; }
+        if (role == "busin" || role == "bus")
+        {
+            if (n < 0 || n >= (int) buses.size()) return false;
+            out = { kind, role == "bus" ? buses[(size_t) n].outPair : buses[(size_t) n].inPair };
+            return true;
+        }
         auto chans = allChannels();
         if (n < 0 || n >= (int) chans.size()) return false;
         const auto* c = chans[(size_t) n];
@@ -186,7 +255,11 @@ struct Console
     }
 
     // message thread, from a timer: frees insert units the audio thread has let go of
-    void collect() { for (auto& s : sections) for (auto& c : s.channels) c.rack->collect(); }
+    void collect()
+    {
+        for (auto& s : sections) for (auto& c : s.channels) c.rack->collect();
+        for (auto& b : buses) b.rack->collect();
+    }
 
 private:
     void drop (const Channel& ch)
@@ -198,8 +271,22 @@ private:
         engine.graph().remove (ch.node);
         engine.graph().remove (ch.stripNode);
         engine.graph().remove (ch.rackNode);
+        engine.graph().remove (ch.sendNode);
         engine.graph().remove (ch.tapeNode);
         bay.dropDeadCords();
+    }
+
+    // send k of every channel feeds aux bus k
+    void rewireSends()
+    {
+        auto& g = engine.graph();
+        for (auto& s : sections)
+            for (auto& c : s.channels)
+                for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+                {
+                    for (auto& b : buses) g.disconnect ({ c.sendNode, k }, { b.sumNode, 0 });
+                    if (k < (int) buses.size()) g.connect ({ { c.sendNode, k }, { buses[(size_t) k].sumNode, 0 } });
+                }
     }
 
     static std::string shortName (const std::string& s)
@@ -224,6 +311,12 @@ private:
                 refs.push_back ({ s.channels[k].tape.get(), s.name + " " + std::to_string (k + 1) });
             }
         deck.setTracks (refs);
+        for (size_t b = 0; b < buses.size(); ++b)
+        {
+            bay.pair (buses[b].inPair).label = "A" + std::to_string (b + 1) + " in";
+            bay.pair (buses[b].outPair).label = "Aux " + std::to_string (b + 1);
+        }
+        rewireSends();
         bay.apply();
     }
 };

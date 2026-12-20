@@ -2,7 +2,7 @@
 
 // Sessions: one folder per session, with Session.mdaw (XML), Reel 1 (the takes) and Assets (copies of NAM and IR files).
 // A session holds the sections and every control on every strip, the inserts (VST3 with their state), the bus
-// compressor and master, the patchbay cords, and every take with its edits.
+// compressor and master, the aux sends and buses, the patchbay cords, and every take with its edits.
 #include "Console.h"
 #include "InsertHost.h"
 
@@ -32,6 +32,27 @@ namespace session
         return c.deck.reelFolder().getParentDirectory();
     }
 
+    inline void saveInserts (InsertRack& rack, InsertHost& host, const juce::File& dir, juce::XmlElement& parent)
+    {
+        const auto& units = rack.units();
+        for (int i = 0; i < InsertRack::kSlots; ++i)
+            if (auto& u = units[(size_t) i])
+            {
+                auto ix = host.saveUnit (*u, dir);
+                ix->setAttribute ("slot", i);
+                parent.addChildElement (ix.release());
+            }
+    }
+
+    inline void restoreInserts (InsertRack& rack, InsertHost& host, const juce::File& dir, const juce::XmlElement& parent, juce::StringArray& warnings)
+    {
+        for (auto* ix : parent.getChildWithTagNameIterator ("Insert"))
+        {
+            const auto w = host.restoreUnit (rack, ix->getIntAttribute ("slot"), *ix, dir);
+            if (w.isNotEmpty()) warnings.add (w);
+        }
+    }
+
     inline bool save (Console& c, InsertHost& host, const juce::File& file, juce::String& err)
     {
         const auto dir = file.getParentDirectory();
@@ -52,14 +73,13 @@ namespace session
                 ch.strip->visit (Writer { *cx->createNewChildElement ("Strip") });
                 auto* fx = cx->createNewChildElement ("Fader");
                 fx->setAttribute ("db", ch.dsp->faderDb.load()); fx->setAttribute ("pan", ch.dsp->pan.load()); fx->setAttribute ("mute", ch.dsp->mute.load());
-                const auto& units = ch.rack->units();
-                for (int i = 0; i < InsertRack::kSlots; ++i)
-                    if (auto& u = units[(size_t) i])
-                    {
-                        auto ix = host.saveUnit (*u, dir);
-                        ix->setAttribute ("slot", i);
-                        cx->addChildElement (ix.release());
-                    }
+                saveInserts (*ch.rack, host, dir, *cx);
+                auto* snx = cx->createNewChildElement ("Sends");
+                for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+                {
+                    snx->setAttribute ("level" + juce::String (k + 1), ch.sends->levelDb[(size_t) k].load());
+                    snx->setAttribute ("pre" + juce::String (k + 1), ch.sends->pre[(size_t) k].load());
+                }
                 for (auto& t : ch.tape->takes->takes)
                 {
                     auto* tx = cx->createNewChildElement ("Take");
@@ -70,6 +90,15 @@ namespace session
                     tx->setAttribute ("muted", t->muted.load());
                 }
             }
+        }
+        for (auto& b : c.buses)
+        {
+            auto* bx = root.createNewChildElement ("Bus");
+            bx->setAttribute ("name", juce::String (b.name));
+            b.strip->visit (Writer { *bx->createNewChildElement ("Strip") });
+            auto* fx = bx->createNewChildElement ("Fader");
+            fx->setAttribute ("db", b.dsp->faderDb.load()); fx->setAttribute ("pan", b.dsp->pan.load()); fx->setAttribute ("mute", b.dsp->mute.load());
+            saveInserts (*b.rack, host, dir, *bx);
         }
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
         root.createNewChildElement ("Master")->setAttribute ("db", c.master->faderDb.load());
@@ -109,11 +138,13 @@ namespace session
                     ch.dsp->faderDb = (float) x->getDoubleAttribute ("db"); ch.dsp->pan = (float) x->getDoubleAttribute ("pan");
                     ch.dsp->mute = x->getBoolAttribute ("mute");
                 }
-                for (auto* ix : cx->getChildWithTagNameIterator ("Insert"))
-                {
-                    const auto w = host.restoreUnit (*ch.rack, ix->getIntAttribute ("slot"), *ix, dir);
-                    if (w.isNotEmpty()) warnings.add (w);
-                }
+                restoreInserts (*ch.rack, host, dir, *cx, warnings);
+                if (auto* x = cx->getChildByName ("Sends"))
+                    for (int a = 0; a < mdaw::SendNode::kSends; ++a)
+                    {
+                        ch.sends->levelDb[(size_t) a] = (float) x->getDoubleAttribute ("level" + juce::String (a + 1), -90.0);
+                        ch.sends->pre[(size_t) a] = x->getBoolAttribute ("pre" + juce::String (a + 1));
+                    }
                 auto list = std::make_shared<TakeList>();
                 for (auto* tx : cx->getChildWithTagNameIterator ("Take"))
                 {
@@ -128,6 +159,19 @@ namespace session
             }
         }
         if (c.sections.empty()) c.addSection ("Tracks", 8);
+
+        for (auto* bx : root->getChildWithTagNameIterator ("Bus"))
+        {
+            if (! c.addBus (bx->getStringAttribute ("name").toStdString())) break;
+            auto& b = c.buses.back();
+            if (auto* x = bx->getChildByName ("Strip")) b.strip->visit (Reader { *x });
+            if (auto* x = bx->getChildByName ("Fader"))
+            {
+                b.dsp->faderDb = (float) x->getDoubleAttribute ("db"); b.dsp->pan = (float) x->getDoubleAttribute ("pan");
+                b.dsp->mute = x->getBoolAttribute ("mute");
+            }
+            restoreInserts (*b.rack, host, dir, *bx, warnings);
+        }
 
         if (auto* x = root->getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
         if (auto* x = root->getChildByName ("Master")) c.master->faderDb = (float) x->getDoubleAttribute ("db");

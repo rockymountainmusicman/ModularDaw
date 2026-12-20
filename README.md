@@ -17,10 +17,10 @@ This is an independent design. It is not affiliated with or endorsed by any cons
 | Tape machine (`Source/app/TapeDeck.h`) | Clean multitrack (no tape sound yet): arm, record, play, punch-in takes as 32-bit WAV. `tests/TapeTest.cpp` checks record, playback and punch-in |
 | Graphite E (`Source/engine/GraphiteE.h`, `Source/app/StripView.h`) | Channel strip: input and phase, HPF 18 dB/oct, LPF 12 dB/oct, compressor and gate / expander, 4-band EQ with Soft and Hard voicings, light console drive. Mix-bus compressor. `tests/StripTest.cpp` measures each section |
 | Insert slots (`Source/app/InsertRack.h`, `InsertHost.h`) | Two per channel, each a VST3, NAM capture or IR, with latency compensation. `tests/InsertTest.cpp` checks IR and NAM |
+| Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Four sends per channel, each pre or post fader, feeding up to 8 aux buses with their own Graphite E strip, inserts and fader. `tests/SessionTest.cpp` checks the routing |
 | App shell (`Source/app`) | Sections you size yourself (up to 64 channels in all), master, a patchbay that grows and shrinks with them, 2 mults, audio settings (WASAPI, ASIO if the SDK is in the repo) |
 
-Not yet: the 19-inch outboard rack, the other five themes, the tape machine models and tape stocks (phase 3), aux sends and
-bus tracks.
+Not yet: the 19-inch outboard rack, the other five themes, the tape machine models and tape stocks (phase 3), group routing buttons.
 
 **Multi-core:** channels and buses that do not depend on each other run on several cores at once (half the PC's cores,
 up to 8). The result is the same sample for sample as on one core. ConsoleBench prints both figures.
@@ -95,10 +95,23 @@ right edge to trim; drag the small square at a top corner to set that fade. Doub
 of its stack. Right-click for split at the playhead, mute, remove and show the file. Keys: S split, M mute, Delete
 remove, Space play / stop. Ctrl + wheel zooms. Edits never change the WAV files.
 
+## Aux sends and buses
+
+**+** on the *Aux buses* header (to the right of the sections) adds a bus; **-** removes the last one. Each bus is a
+Graphite E strip with two insert slots and a fader, and it plays into the mix like a channel. On every channel the
+**SENDS** knobs **AUX 1** to **AUX 4** feed Aux buses 1 to 4 (fully left is off). The **1** to **4** switches under them
+take that send from before the fader (lit = pre-fader), so a cue or reverb send keeps its level when you pull the fader
+down. A channel's mute cuts its sends too. Typical use: put a reverb VST3 or an IR in Aux 1's insert, turn AUX 1 up on
+the channels you want in the room. Sends 5 to 8 have no knobs yet, so buses 5 to 8 are fed only from the patchbay.
+
+On the patchbay, **A*n* in** feeds a bus from any top jack (a channel's direct out, a tape return, a mult) and **Aux *n***
+is the bus's output, normalled into the mix; patch it elsewhere to take the bus out of the mix (for example to a
+channel's In to print the reverb to tape).
+
 ## Sessions
 
 **Save** (Ctrl S) writes *Session.mdaw* into the session folder (*Documents/Modular DAW/Sessions/<date time>*), next to
 *Reel 1* with the takes. It holds the sections, every strip control, the inserts (VST3 plugins with their settings; NAM
-and IR files are copied into the session's *Assets* folder), the bus compressor and master, the patchbay cords, and
-every take with its edits. **Open** (Ctrl O) rebuilds the console from a session and records new takes into its reel.
+and IR files are copied into the session's *Assets* folder), the bus compressor and master, the aux sends and buses,
+the patchbay cords, and every take with its edits. **Open** (Ctrl O) rebuilds the console from a session and records new takes into its reel.
 A missing plugin or file is listed when the session opens; the rest still loads.

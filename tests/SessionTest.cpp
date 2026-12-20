@@ -1,5 +1,5 @@
 // Sessions: save a console with sections, strip settings, an IR insert, an edited take and a cord, open it into a
-// fresh console, and check everything came back.
+// fresh console, and check everything came back. Then route a channel through the aux sends and buses.
 #include <JuceHeader.h>
 #include "app/Session.h"
 #include <cstdio>
@@ -16,6 +16,51 @@ static juce::File writeWav (const juce::File& f, int samples, float value)
     for (int i = 0; i < samples; ++i) b.setSample (0, i, value);
     w->writeFromAudioSampleBuffer (b, 0, samples);
     return f;
+}
+
+// level at the main outs after a few blocks of a 0.5 DC signal on device input 1
+static float outLevel (Console& c)
+{
+    constexpr int N = 256;
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::fill (ins[0].begin(), ins[0].end(), 0.5f);
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    c.commit();
+    for (int k = 0; k < 40; ++k) { c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); }
+    return std::abs (l[N - 1]) + std::abs (r[N - 1]);
+}
+
+// a channel's aux send reaches its bus, pre-fader sends ignore the fader, and the bus fader and mute work
+static void routing()
+{
+    Console c;
+    c.engine.prepare (48000.0, 256);
+    auto& ch = c.sections[0].channels[0];
+    ch.dsp->faderDb = -90.0f;
+    const float silent = outLevel (c);
+    CHECK (silent < 1e-6f, "fader down, no sends: silent (%g)", silent);
+    CHECK (c.addBus() && c.addBus(), "two buses");
+    ch.sends->levelDb[1] = 0.0f;                  // AUX 2, post-fader: fader is down, so nothing
+    const float post = outLevel (c);
+    CHECK (post < 1e-6f, "post-fader send with the fader down is silent (%g)", post);
+    ch.sends->pre[1] = true;                      // pre-fader: the bus hears it
+    const float pre = outLevel (c);
+    CHECK (pre > 0.1f, "pre-fader send reaches the mix through Aux 2 (%g)", pre);
+    c.buses[1].dsp->mute = true;
+    const float busMuted = outLevel (c);
+    CHECK (busMuted < 1e-6f, "muting Aux 2 silences it (%g)", busMuted);
+    c.buses[1].dsp->mute = false;
+    ch.dsp->mute = true;
+    const float chMuted = outLevel (c);
+    CHECK (chMuted < 1e-6f, "the channel mute also cuts its sends (%g)", chMuted);
+    ch.dsp->mute = false;
+    c.buses[0].dsp->mute = true;                  // only Aux 2 carries the send
+    CHECK (std::abs (outLevel (c) - pre) < 1e-4f, "AUX 2 feeds only Aux 2");
+    c.removeBus (0);                              // the old Aux 2 is now Aux 1: send 1 feeds it, send 2 feeds nothing
+    const float afterRemove = outLevel (c);
+    CHECK (afterRemove < 1e-6f, "sends follow the bus numbers after a removal (%g)", afterRemove);
+    std::printf ("routing: pre-fader send level %.4f\n", pre);
 }
 
 int main()
@@ -43,9 +88,15 @@ int main()
         c.deck.split (*ch.tape, t.get(), 21000);
         c.deck.setFades (*ch.tape, ch.tape->takes->takes[1].get(), 0, 2400);
         c.busComp->in = true; c.busComp->ratio = 2; c.master->faderDb = -2.0f;
+        ch.sends->levelDb[2] = -6.0f; ch.sends->pre[2] = true;
+        c.addBus ("Verb"); c.addBus();
+        c.buses[0].strip->lfDb = 3.0f; c.buses[0].dsp->faderDb = -8.0f; c.buses[0].dsp->mute = true;
+        c.buses[1].rack->set (0, std::make_shared<IrUnit> (ir));
         mdaw::Jack from, to;
         c.jackFromName ("tape:9", true, from); c.jackFromName ("in:2", false, to);
         CHECK (c.bay.patch ({ from, to }), "test cord should patch");
+        c.jackFromName ("out:4", true, from); c.jackFromName ("busin:1", false, to);
+        CHECK (c.bay.patch ({ from, to }), "cord into a bus");
         juce::String err;
         CHECK (session::save (c, host, file, err), "save: %s", err.toRawUTF8());
     }
@@ -69,10 +120,20 @@ int main()
             CHECK (takes[1]->start == 21000 && takes[1]->offset == 20000 && takes[1]->length == 28000 && takes[1]->fadeOut == 2400, "right half");
         }
         CHECK (c.busComp->in.load() && c.busComp->ratio.load() == 2 && std::abs (c.master->faderDb.load() + 2.0f) < 1e-4f, "bus comp and master");
-        CHECK (c.bay.cords().size() == 1 && c.jackName (c.bay.cords()[0].from) == "tape:9" && c.jackName (c.bay.cords()[0].to) == "in:2", "cord");
+        CHECK (c.bay.cords().size() == 2 && c.jackName (c.bay.cords()[0].from) == "tape:9" && c.jackName (c.bay.cords()[0].to) == "in:2", "cord");
+        CHECK (c.bay.cords().size() == 2 && c.jackName (c.bay.cords()[1].from) == "out:4" && c.jackName (c.bay.cords()[1].to) == "busin:1", "bus cord");
+        CHECK (std::abs (ch.sends->levelDb[2].load() + 6.0f) < 1e-4f && ch.sends->pre[2].load() && ch.sends->levelDb[0].load() <= -90.0f, "sends");
+        CHECK (c.buses.size() == 2 && c.buses[0].name == "Verb", "buses");
+        if (c.buses.size() == 2)
+        {
+            CHECK (std::abs (c.buses[0].strip->lfDb.load() - 3.0f) < 1e-4f && std::abs (c.buses[0].dsp->faderDb.load() + 8.0f) < 1e-4f
+                   && c.buses[0].dsp->mute.load(), "bus strip and fader");
+            CHECK (c.buses[1].rack->units()[0] != nullptr && c.buses[1].rack->units()[0]->kind() == "IR", "bus insert");
+        }
         CHECK (c.deck.reelFolder() == dir.getChildFile ("Reel 1"), "new takes go to the session's reel");
     }
     dir.deleteRecursively();
+    routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
     return fails ? 1 : 0;
 }

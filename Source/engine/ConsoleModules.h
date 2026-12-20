@@ -6,6 +6,8 @@
 #include "Graph.h"
 
 #include <cmath>
+#include <array>
+#include <algorithm>
 
 namespace mdaw
 {
@@ -61,6 +63,51 @@ namespace mdaw
 
     private:
         float gain = 1.0f;
+    };
+
+    // A channel's aux sends. Input 0 is the signal before the fader, input 1 after it; each send picks one, applies its
+    // level (ramped), and feeds its own output, which the console wires to an aux bus.
+    class SendNode final : public Processor
+    {
+    public:
+        static constexpr int kSends = 4;
+        std::array<std::atomic<float>, kSends> levelDb;     // -90 (off) .. +6
+        std::array<std::atomic<bool>, kSends> pre;          // true = before the fader
+        std::atomic<bool>* mute = nullptr;                  // the channel's mute cuts every send
+
+        SendNode()
+        {
+            for (auto& l : levelDb) l = -90.0f;
+            for (auto& p : pre) p = false;
+        }
+
+        int numInputs() const override { return 2; }
+        int numOutputs() const override { return kSends; }
+
+        void process (const StereoBuf* in, StereoBuf* out, int n) override
+        {
+            const bool muted = mute != nullptr && mute->load();
+            for (int k = 0; k < kSends; ++k)
+            {
+                const float t = muted ? 0.0f : dbToGain (levelDb[(size_t) k].load());
+                const StereoBuf& src = in[pre[(size_t) k].load() ? 0 : 1];
+                float& g = gain[(size_t) k];
+                if (t <= 0.0f && g <= 0.0f)
+                {
+                    std::fill (out[k].l, out[k].l + n, 0.0f); std::fill (out[k].r, out[k].r + n, 0.0f);
+                    continue;
+                }
+                for (int i = 0; i < n; ++i)
+                {
+                    const float gg = g + (t - g) * (float) (i + 1) / (float) n;
+                    out[k].l[i] = src.l[i] * gg; out[k].r[i] = src.r[i] * gg;
+                }
+                g = t;
+            }
+        }
+
+    private:
+        std::array<float, kSends> gain {};
     };
 
     // a summing point: the graph sums every cable into its input, this passes the sum on

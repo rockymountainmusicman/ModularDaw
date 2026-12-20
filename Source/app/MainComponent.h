@@ -39,7 +39,7 @@ public:
         for (size_t k = 0; k < s.channels.size(); ++k)
         {
             auto& ch = s.channels[k];
-            strips.push_back (std::make_unique<StripView> (juce::String ((int) k + 1), *ch.strip, *ch.rack, *ch.dsp, *ch.tape));
+            strips.push_back (std::make_unique<StripView> (juce::String ((int) k + 1), *ch.strip, *ch.rack, *ch.dsp, ch.tape.get(), ch.sends.get()));
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
             addAndMakeVisible (*strips.back());
         }
@@ -92,6 +92,76 @@ private:
     }
 };
 
+// The aux buses: each sums the matching AUX send of every channel, runs it through a Graphite E strip with inserts,
+// and feeds the mix. + adds a bus, - removes the last one.
+class BusSectionView final : public juce::Component
+{
+public:
+    std::function<void()> onChange;
+
+    BusSectionView (Console& c, InsertHost& h) : console (c), host (h)
+    {
+        title.setText ("Aux buses", juce::dontSendNotification);
+        title.setColour (juce::Label::textColourId, juce::Colour (0xffe8d27a));
+        title.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        addAndMakeVisible (title);
+        add.setTooltip ("Add an aux bus (fed by the matching AUX send on every channel)");
+        add.onClick = [this] { if (! busy() && console.addBus()) changed(); };
+        less.setTooltip ("Remove the last aux bus");
+        less.onClick = [this]
+        {
+            if (busy() || console.buses.empty()) return;
+            host.forget (*console.buses.back().rack);
+            console.removeBus ((int) console.buses.size() - 1);
+            changed();
+        };
+        for (auto* b : { &add, &less }) addAndMakeVisible (*b);
+        for (size_t k = 0; k < console.buses.size(); ++k)
+        {
+            auto& b = console.buses[k];
+            strips.push_back (std::make_unique<StripView> ("Aux " + juce::String ((int) k + 1), *b.strip, *b.rack, *b.dsp, nullptr, nullptr));
+            strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
+            addAndMakeVisible (*strips.back());
+        }
+    }
+
+    int idealWidth() const { return std::max (130, StripView::kWidth * (int) strips.size()); }
+    void tick() { for (auto& st : strips) st->tick(); }
+    void refreshInserts() { for (auto& st : strips) st->refreshInserts(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (juce::Colour (0xff3a3628));
+        g.fillRoundedRectangle (getLocalBounds().removeFromTop (26).toFloat(), 4);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto head = r.removeFromTop (26).reduced (4, 3);
+        less.setBounds (head.removeFromRight (22));
+        add.setBounds (head.removeFromRight (22));
+        title.setBounds (head);
+        r.removeFromTop (4);
+        for (auto& st : strips) st->setBounds (r.removeFromLeft (StripView::kWidth));
+    }
+
+private:
+    Console& console;
+    InsertHost& host;
+    juce::Label title;
+    juce::TextButton add { "+" }, less { "-" };
+    std::vector<std::unique_ptr<StripView>> strips;
+
+    void changed() { if (onChange) juce::MessageManager::callAsync ([cb = onChange] { cb(); }); }
+    bool busy() const
+    {
+        if (! console.deck.isRolling()) return false;
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Aux buses", "Stop the tape before adding or removing buses.");
+        return true;
+    }
+};
+
 // All sections side by side (scrolls sideways when the console is wider than the window).
 class FrameView final : public juce::Component
 {
@@ -108,25 +178,31 @@ public:
             sections.back()->onChange = [this] { if (onChange) onChange(); };
             addAndMakeVisible (*sections.back());
         }
+        auxes = std::make_unique<BusSectionView> (console, host);
+        auxes->onChange = [this] { if (onChange) onChange(); };
+        addAndMakeVisible (*auxes);
         int w = 8;
         for (auto& s : sections) w += s->idealWidth() + 12;
+        w += auxes->idealWidth() + 12;
         setSize (std::max (w, 200), std::max (getHeight(), StripView::kIdealHeight));
         resized();
     }
 
-    void tick() { for (auto& s : sections) s->tick(); }
-    void refreshInserts() { for (auto& s : sections) s->refreshInserts(); }
+    void tick() { for (auto& s : sections) s->tick(); if (auxes) auxes->tick(); }
+    void refreshInserts() { for (auto& s : sections) s->refreshInserts(); if (auxes) auxes->refreshInserts(); }
 
     void resized() override
     {
         auto r = getLocalBounds().reduced (8, 4);
         for (auto& s : sections) { s->setBounds (r.removeFromLeft (s->idealWidth())); r.removeFromLeft (12); }
+        if (auxes) auxes->setBounds (r.removeFromLeft (auxes->idealWidth()));
     }
 
 private:
     Console& console;
     InsertHost& host;
     std::vector<std::unique_ptr<SectionView>> sections;
+    std::unique_ptr<BusSectionView> auxes;
 };
 
 class MainComponent final : public juce::Component, private juce::AudioIODeviceCallback, private juce::Timer
@@ -409,7 +485,7 @@ private:
     void sizeFrame()
     {
         const int h = frameViewport.getHeight() - frameViewport.getScrollBarThickness();
-        frame->setSize (frame->getWidth(), std::max (h, 650));
+        frame->setSize (frame->getWidth(), std::max (h, StripView::kMinHeight + 40));   // scrolls up and down below this
     }
 
     void askNewSection()

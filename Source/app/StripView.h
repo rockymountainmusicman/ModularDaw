@@ -117,12 +117,15 @@ namespace graphite
 class StripView final : public juce::Component
 {
 public:
-    static constexpr int kWidth = 80, kIdealHeight = 860;
+    static constexpr int kWidth = 80, kIdealHeight = 860, kMinRow = 24, kMinFader = 120;
+    // the shortest a channel strip (with sends) can be before its fader gets squeezed; the console scrolls below this
+    static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + kMinFader + 15 * kMinRow;
     std::function<void (InsertRack&, int slot, juce::Component& anchor)> onInsert;
     std::function<void()> onLatencyChange;
 
-    StripView (const juce::String& name, mdaw::GraphiteStrip& s, InsertRack& ir, mdaw::PlainChannel& ch, TapeTrack& tp)
-        : strip (s), rack (ir), channel (ch), tape (tp)
+    // tp and sn are null on an aux bus strip (no tape track, no sends)
+    StripView (const juce::String& name, mdaw::GraphiteStrip& s, InsertRack& ir, mdaw::PlainChannel& ch, TapeTrack* tp, mdaw::SendNode* sn)
+        : strip (s), rack (ir), channel (ch), tape (tp), sends (sn)
     {
         using namespace graphite;
         setLookAndFeel (&look());
@@ -205,13 +208,22 @@ public:
         }
         refreshInserts();
 
+        // aux sends: level knobs, and switches that take a send from before the fader
+        if (sn != nullptr)
+            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+                knob (sn->levelDb[(size_t) k], yellow, -90, 6, -90, "Aux " + juce::String (k + 1) + " send (fully left = off)",
+                      [] (double v) { return v <= -89.5 ? juce::String ("Off") : graphite::db (v); }, -12);
+        if (sn != nullptr)
+            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+                sw (juce::String (k + 1), sn->pre[(size_t) k], yellow, "Aux " + juce::String (k + 1) + " send before the fader (off: after)");
+
         // tape, mute, pan, fader
         arm.setClickingTogglesState (true);
-        arm.setToggleState (tp.armed.load(), juce::dontSendNotification);
+        arm.setToggleState (tp != nullptr && tp->armed.load(), juce::dontSendNotification);
         arm.setColour (juce::TextButton::buttonOnColourId, red);
         arm.setTooltip ("Record-arm this track");
-        arm.onClick = [this] { tape.armed = arm.getToggleState(); };
-        addAndMakeVisible (arm);
+        arm.onClick = [this] { if (tape != nullptr) tape->armed = arm.getToggleState(); };
+        if (tp != nullptr) addAndMakeVisible (arm);
         mute.setClickingTogglesState (true);
         mute.setToggleState (ch.mute.load(), juce::dontSendNotification);
         mute.setColour (juce::TextButton::buttonOnColourId, red);
@@ -224,7 +236,9 @@ public:
         panKnob = knobs.back().get();
 
         knobLabels = { "IN", "HPF", "LPF", "RATIO", "THRESH", "REL", "GATE", "RANGE", "G REL",
-                       "HF", "FREQ", "HMF", "FREQ", "Q", "LMF", "FREQ", "Q", "LF", "FREQ", "PAN" };
+                       "HF", "FREQ", "HMF", "FREQ", "Q", "LMF", "FREQ", "Q", "LF", "FREQ" };
+        if (sn != nullptr) knobLabels.addArray (juce::StringArray { "AUX 1", "AUX 2", "AUX 3", "AUX 4" });
+        knobLabels.add ("PAN");
         jassert (knobLabels.size() == (int) knobs.size());
 
         fader.setSliderStyle (juce::Slider::LinearVertical);
@@ -299,13 +313,18 @@ public:
         g.fillRect (lit);
     }
 
+    // bus strips (no sends) use the channel row height too, so their knobs line up and their fader is longer
+    static constexpr int knobRows() { return 15; }
+    static constexpr int fixedHeight() { return kMinHeight - knobRows() * kMinRow; }
+
     void resized() override
     {
         headers.clear(); rowLabels.clear();
         auto r = getLocalBounds().reduced (4, 3);
         title.setBounds (r.removeFromTop (18));
 
-        const int row = std::clamp ((getHeight() - 330) / 12, 28, 40);   // knob rows shrink on short screens
+        // knob rows shrink on short screens, and the fader always keeps at least kMinFader
+        const int row = std::clamp ((getHeight() - fixedHeight()) / knobRows(), kMinRow, 40);
         const int lab = 10;                                                // room for the label under each knob
         int ki = 0, si = 0;
         auto header = [&] (const juce::String& s) { headers.push_back ({ r.removeFromTop (12), s }); r.removeFromTop (1); };
@@ -360,6 +379,13 @@ public:
 
         header ("INSERTS");
         for (auto& b : slotButtons) { b.setBounds (r.removeFromTop (16).reduced (1, 0)); r.removeFromTop (2); }
+        if (sends != nullptr)
+        {
+            header ("SENDS");
+            knobRow (2);
+            knobRow (2);
+            switchRow (4);
+        }
         {
             // R  pan  M on one line
             auto line = r.removeFromTop (row).reduced (1, 0);
@@ -377,7 +403,8 @@ private:
     mdaw::GraphiteStrip& strip;
     InsertRack& rack;
     mdaw::PlainChannel& channel;
-    TapeTrack& tape;
+    TapeTrack* tape;
+    mdaw::SendNode* sends;
     std::atomic<bool> dummy { false };
     juce::Label title;
     std::vector<std::unique_ptr<graphite::Knob>> knobs;
