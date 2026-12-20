@@ -1,5 +1,6 @@
 // Graphite E strip and bus compressor: measured responses against what the controls promise.
 #include "engine/GraphiteE.h"
+#include "engine/Resampler.h"
 #include <cstdio>
 #include <vector>
 
@@ -91,6 +92,25 @@ int main()
         CHECK (v < 0 && v > -1000, "silence through every section should stay finite and quiet (%g)", v);
         const double hot = run (s, 200, 1.0f);
         CHECK (hot < 20, "hot input should not blow up (%g)", hot);
+    }
+    // the NAM rate bridge: session > 48 kHz > session must give back the input, delayed by exactly latency()
+    for (double session : { 44100.0, 88200.0, 96000.0, 32000.0 })
+    {
+        RateBridge br; br.init (session, 48000.0, 256);
+        const int L = br.latency(), total = (int) session;   // one second
+        std::vector<float> x ((size_t) total), y ((size_t) total);
+        for (int i = 0; i < total; ++i) x[(size_t) i] = 0.5f * (float) std::sin (2 * kPi * 1000.0 * i / session);
+        auto identity = [] (float* in, float* out, int n) { std::copy (in, in + n, out); };
+        for (int done = 0; done < total; done += 256)
+        {
+            const int n = std::min (256, total - done);
+            std::copy (x.begin() + done, x.begin() + done + n, y.begin() + done);
+            br.process (y.data() + done, n, identity);
+        }
+        double err = 0;
+        for (int i = 2000; i < total; ++i) err = std::max (err, (double) std::abs (y[(size_t) i] - x[(size_t) (i - L)]));
+        CHECK (err < 2e-3, "rate bridge at %.1f kHz: output should be the input delayed by %d (error %g)", session / 1000, L, err);
+        std::printf ("rate bridge %.1f kHz > 48 kHz > back: latency %d samples, max error %.1e\n", session / 1000, L, err);
     }
     std::printf (failures == 0 ? "All strip tests passed\n" : "%d strip test(s) FAILED\n", failures);
     return failures == 0 ? 0 : 1;

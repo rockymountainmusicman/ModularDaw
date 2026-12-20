@@ -79,8 +79,10 @@ Hover over any knob for its name; drag to see its value; double-click to reset i
 The **bus compressor** sits above the master fader: IN, threshold, ratio (2, 4, 10), attack (0.1 to 30 ms), release
 (0.1 to 1.2 s or Auto), makeup, and a gain-reduction needle.
 
-**Inserts:** click a slot to load a VST3 plugin (pick its .vst3), a NAM capture (.nam) or an IR (.wav, .aif, .flac). Click
+**Inserts:** click a slot to load a VST3 plugin (pick its .vst3), a NAM capture (.nam) or an IR (.wav, .aif, .flac). A NAM capture always runs at the rate it was captured at (usually 48 kHz):
+in a 44.1 or 96 kHz session it is resampled in and out, and the few dozen samples this adds are compensated. Click
 a loaded slot to open the plugin editor or the NAM / IR settings, bypass it or remove it. Plugins you have loaded once
 are listed under *Recent VST3 plugins*. The **Ins n** jacks on the patchbay are the insert send to the slots.
 
-**Patchbay** (transport row) hides the patchbay to give the strips more room.
+**Patchbay** (transport row) hides the patchbay to give the strips more room. **A-** and **A+** in the header (or Ctrl -
+and Ctrl +, Ctrl 0 to reset) zoom the whole window from 70% to 200%; the console scrolls when it is taller than the window.

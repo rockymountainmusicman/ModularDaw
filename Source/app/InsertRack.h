@@ -2,7 +2,7 @@
 
 // Insert slots. Every channel has an insert point after its EQ and dynamics with two slots, and each slot holds one of:
 //   VST3   a plugin, run in the console's process (its editor opens in its own window)
-//   NAM    a Neural Amp Modeler capture, mono in and out, with input and output level
+//   NAM    a Neural Amp Modeler capture, mono in and out, with input and output level, run at its own rate
 //   IR     an impulse response (cabinet, room, reverb), mono or stereo, with a wet / dry mix
 // Slots report their latency, and the graph delays every other path to the mix to match.
 // Units are created and destroyed on the message thread; the audio thread only processes them.
@@ -11,6 +11,7 @@
 #include "engine/Graph.h"
 #include "engine/Handoff.h"
 #include "engine/ConsoleModules.h"
+#include "engine/Resampler.h"
 #include "NAM/get_dsp.h"
 
 #include <array>
@@ -95,12 +96,25 @@ struct NamUnit final : InsertUnit
     juce::File file() const override { return source; }
 
     double trainedRate() const { return model->GetExpectedSampleRate(); }
+    bool isResampling() const { return bridged; }
 
+    // A capture runs at the rate it was trained at (usually 48 kHz). At any other session rate it is resampled in and
+    // out (Resampler.h), which adds a few dozen samples of latency that the graph compensates.
     void prepare (double sr, int block) override
     {
-        model->Reset (sr, block);
+        const double trained = trainedRate();
+        bridged = trained > 0 && std::abs (trained - sr) > 1.0;
+        int inner = block;
+        if (bridged)
+        {
+            bridge.init (sr, trained, block);
+            inner = bridge.innerMaxBlock();
+            runModel = [this] (float* in, float* out, int n) { float* i[1] = { in }; float* o[1] = { out }; model->process (i, o, n); };
+        }
+        model->Reset (bridged ? trained : sr, inner);
         mono.assign ((size_t) block, 0.0f);
         wet.assign ((size_t) block, 0.0f);
+        lat.store (bridged ? bridge.latency() : 0);
     }
 
     void process (float* l, float* r, int n) override
@@ -108,17 +122,29 @@ struct NamUnit final : InsertUnit
         if ((size_t) n > mono.size()) return;
         const float gi = mdaw::dbToGain (inDb.load()), go = mdaw::dbToGain (outDb.load()) * normalise;
         for (int i = 0; i < n; ++i) mono[(size_t) i] = 0.5f * (l[i] + r[i]) * gi;
+        if (bridged)
+        {
+            bridge.process (mono.data(), n, runModel);
+            for (int i = 0; i < n; ++i) l[i] = r[i] = mono[(size_t) i] * go;
+            return;
+        }
         float* ins[1] = { mono.data() };
         float* outs[1] = { wet.data() };
         model->process (ins, outs, n);
         for (int i = 0; i < n; ++i) l[i] = r[i] = wet[(size_t) i] * go;
     }
 
+    int latency() const override { return lat.load(); }
+
 private:
     std::unique_ptr<nam::DSP> model;
     juce::File source;
     float normalise = 1.0f;
     std::vector<float> mono, wet;
+    bool bridged = false;
+    mdaw::RateBridge bridge;
+    mdaw::RateBridge::Process runModel;
+    std::atomic<int> lat { 0 };
 };
 
 // ------------------------------------------------------------------------------------------------------------------ IR

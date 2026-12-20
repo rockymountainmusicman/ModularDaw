@@ -172,6 +172,13 @@ public:
         settings.onClick = [this] { showAudioSettings(); };
         addSection.onClick = [this] { askNewSection(); };
         addSection.setTooltip ("Add a section with as many channels as you need");
+        zoomOut.setTooltip ("Smaller (Ctrl -)");  zoomOut.onClick = [this] { setZoom (zoom - 0.1f); };
+        zoomIn.setTooltip ("Larger (Ctrl +)");    zoomIn.onClick  = [this] { setZoom (zoom + 0.1f); };
+        zoomLabel.setTooltip ("Zoom (Ctrl 0 resets)");
+        zoomLabel.setJustificationType (juce::Justification::centred);
+        zoomLabel.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
+        for (auto* c : { (juce::Component*) &zoomOut, (juce::Component*) &zoomLabel, (juce::Component*) &zoomIn }) addAndMakeVisible (*c);
+        juce::MessageManager::callAsync ([this] { setZoom (loadZoom()); });
         for (auto* b : { &settings, &addSection }) addAndMakeVisible (*b);
         for (auto* l : { &status, &brand }) { l->setColour (juce::Label::textColourId, juce::Colour (0xffb8bec6)); addAndMakeVisible (*l); }
         brand.setText ("Modular DAW  by uFx Audio", juce::dontSendNotification);
@@ -203,6 +210,13 @@ public:
 
     bool keyPressed (const juce::KeyPress& k) override
     {
+        if (k.getModifiers().isCommandDown())
+        {
+            const auto c = k.getTextCharacter();
+            if (c == '+' || c == '=' || k.getKeyCode() == juce::KeyPress::numberPadAdd)      { setZoom (zoom + 0.1f); return true; }
+            if (c == '-' || c == '_' || k.getKeyCode() == juce::KeyPress::numberPadSubtract) { setZoom (zoom - 0.1f); return true; }
+            if (c == '0' || k.getKeyCode() == juce::KeyPress::numberPad0)                     { setZoom (1.0f); return true; }
+        }
         if (k == juce::KeyPress::spaceKey)
         {
             if (console.deck.isRolling()) stopTape(); else console.deck.play();
@@ -235,6 +249,10 @@ public:
         settings.setBounds (head.removeFromLeft (120));
         head.removeFromLeft (8);
         addSection.setBounds (head.removeFromLeft (110));
+        head.removeFromLeft (12);
+        zoomOut.setBounds (head.removeFromLeft (38));
+        zoomLabel.setBounds (head.removeFromLeft (52));
+        zoomIn.setBounds (head.removeFromLeft (38));
         head.removeFromLeft (12);
         status.setBounds (head);
 
@@ -395,6 +413,23 @@ private:
         o.useNativeTitleBar = true;
         o.resizable = false;
         o.launchAsync();
+    }
+
+    // whole-window zoom, 70% to 200%, remembered between runs
+    float zoom = 1.0f;
+    juce::TextButton zoomOut { "A-" }, zoomIn { "A+" };
+    juce::Label zoomLabel;
+
+    static juce::File zoomFile() { return stateFile().getSiblingFile ("zoom.txt"); }
+    static float loadZoom() { const auto t = zoomFile().loadFileAsString().trim(); return t.isEmpty() ? 1.0f : t.getFloatValue(); }
+
+    void setZoom (float z)
+    {
+        zoom = juce::jlimit (0.7f, 2.0f, std::round (z * 10.0f) / 10.0f);
+        juce::Desktop::getInstance().setGlobalScaleFactor (zoom);
+        zoomLabel.setText (juce::String (juce::roundToInt (zoom * 100.0f)) + "%", juce::dontSendNotification);
+        zoomFile().getParentDirectory().createDirectory();
+        zoomFile().replaceWithText (juce::String (zoom, 1));
     }
 
     static juce::File stateFile()

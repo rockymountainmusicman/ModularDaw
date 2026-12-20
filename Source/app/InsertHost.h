@@ -137,10 +137,6 @@ private:
             catch (const std::exception& e) { fail ("NAM", "Could not load " + f.getFileName() + ": " + e.what()); return; }
             if (model == nullptr) { fail ("NAM", "Could not load " + f.getFileName() + "."); return; }
             auto unit = std::make_shared<NamUnit> (std::move (model), f);
-            const double trained = unit->trainedRate();
-            if (trained > 0 && std::abs (trained - rack.sampleRate()) > 1.0)
-                fail ("NAM", f.getFileName() + " was captured at " + juce::String (trained / 1000.0, 1) + " kHz and the session runs at "
-                      + juce::String (rack.sampleRate() / 1000.0, 1) + " kHz. It will play, but its tone shifts slightly until resampling arrives.");
             replace (rack, slot, unit);
         });
     }

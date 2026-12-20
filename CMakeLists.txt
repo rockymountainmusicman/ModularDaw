@@ -88,6 +88,7 @@ target_sources(ModularDAW PRIVATE
     Source/app/StripView.h
     Source/engine/GraphiteE.h
     Source/engine/Handoff.h
+    Source/engine/Resampler.h
     Source/engine/Graph.h
     Source/engine/Engine.h
     Source/engine/Patchbay.h

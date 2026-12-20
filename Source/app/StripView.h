@@ -10,7 +10,7 @@
 namespace graphite
 {
     // cap colours by section
-    const juce::Colour panel { 0xff2a2d31 }, panelEdge { 0xff151618 }, text { 0xffc9ced4 }, dim { 0xff7d848c };
+    const juce::Colour panel { 0xff2a2d31 }, panelEdge { 0xff151618 }, text { 0xffc9ced4 }, dim { 0xffa9b0b8 };
     const juce::Colour red { 0xffc8453a }, green { 0xff3f9f5a }, blue { 0xff3d6fb8 }, brown { 0xff7a5537 },
                        white { 0xffd9d7cf }, grey { 0xff9aa0a7 }, yellow { 0xffd8b23f }, black { 0xff1a1b1d };
 
@@ -43,8 +43,12 @@ namespace graphite
 
         juce::Font getTextButtonFont (juce::TextButton& b, int h) override
         {
-            const float size = b.getWidth() < 30 ? 9.0f : std::min (11.0f, (float) h * 0.62f);
-            return juce::FontOptions (size, juce::Font::bold);
+            // shrink the text until it fits the button, so small switches never show "..."
+            float size = std::min (11.0f, (float) h * 0.62f);
+            juce::Font f (juce::FontOptions (size, juce::Font::bold));
+            while (size > 6.5f && juce::GlyphArrangement::getStringWidth (f, b.getButtonText()) > (float) b.getWidth() - 4.0f)
+                f = juce::Font (juce::FontOptions (size -= 0.5f, juce::Font::bold));
+            return f;
         }
     };
 
@@ -256,19 +260,19 @@ public:
         g.setColour (panel); g.fillRoundedRectangle (b, 3);
         g.setColour (panelEdge); g.drawRoundedRectangle (b, 3, 1);
 
-        g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
         for (auto& [r, label] : headers)
         {
             g.setColour (juce::Colour (0xff1f2124)); g.fillRect (r);
             g.setColour (dim); g.drawText (label, r, juce::Justification::centred);
         }
         for (auto& [r, label] : rowLabels) { g.setColour (dim); g.drawText (label, r, juce::Justification::centred); }
-        g.setFont (juce::FontOptions (8.0f));
+        g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
         g.setColour (dim);
         for (int i = 0; i < (int) knobs.size() && i < knobLabels.size(); ++i)
         {
             auto kb = knobs[(size_t) i]->getBounds();
-            g.drawText (knobLabels[i], kb.getX() - 6, kb.getBottom() - 1, kb.getWidth() + 12, 9, juce::Justification::centred);
+            g.drawText (knobLabels[i], kb.getX() - 8, kb.getBottom(), kb.getWidth() + 16, 10, juce::Justification::centred);
         }
 
         // gain reduction: comp (yellow) and gate (green), 0 to 20 dB down
@@ -293,9 +297,9 @@ public:
         title.setBounds (r.removeFromTop (18));
 
         const int row = std::clamp ((getHeight() - 330) / 12, 28, 40);   // knob rows shrink on short screens
-        const int lab = 9;                                                 // room for the label under each knob
+        const int lab = 10;                                                // room for the label under each knob
         int ki = 0, si = 0;
-        auto header = [&] (const juce::String& s) { headers.push_back ({ r.removeFromTop (11), s }); r.removeFromTop (1); };
+        auto header = [&] (const juce::String& s) { headers.push_back ({ r.removeFromTop (12), s }); r.removeFromTop (1); };
         auto knobRow = [&] (int count, const juce::String& label = {})
         {
             auto line = r.removeFromTop (row);
@@ -424,7 +428,7 @@ public:
     {
         using namespace graphite;
         g.setColour (panel); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1), 3);
-        g.setColour (dim); g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+        g.setColour (dim); g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
         g.drawText ("BUS COMP", getLocalBounds().removeFromTop (14), juce::Justification::centred);
         for (auto& [r, s] : labels) g.drawText (s, r, juce::Justification::centred);
 

@@ -60,6 +60,24 @@ int main()
         CHECK (finite && peak > 1e-4f, "NAM should make sound (peak %g)", (double) peak);
     }
 
+    // the same capture in a 96 kHz session: resampled to its own rate, with the latency reported to the graph
+    {
+        auto d96 = nam::get_dsp (std::filesystem::path (model.getFullPathName().toStdString()));
+        InsertRack r96; r96.prepare (96000.0, N);
+        auto unit = std::make_shared<NamUnit> (std::move (d96), model);
+        r96.set (0, unit);
+        float peak = 0; bool finite = true;
+        for (int k = 0; k < 400; ++k)
+        {
+            r96.collect(); fill (k); r96.process (&in, &out, N);
+            if (k > 50) for (int i = 0; i < N; ++i) { peak = std::max (peak, std::abs (ol[(size_t) i])); finite &= std::isfinite (ol[(size_t) i]); }
+        }
+        std::printf ("NAM at 96 kHz (captured at %.0f Hz): resampling %s, latency %d, peak %.3f\n", unit->trainedRate(),
+                     unit->isResampling() ? "on" : "off", r96.latencySamples(), peak);
+        CHECK (unit->isResampling() && r96.latencySamples() > 0, "a 48 kHz capture in a 96 kHz session should be resampled");
+        CHECK (finite && peak > 1e-4f, "resampled NAM should make sound");
+    }
+
     // swap and clear while processing
     rack.set (0, nullptr);
     for (int k = 0; k < 5; ++k) { rack.collect(); fill (k); rack.process (&in, &out, N); }
