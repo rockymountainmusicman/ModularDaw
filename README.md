@@ -133,6 +133,11 @@ its fader (normalled into the mix). To record an instrument, patch **Inst n** (o
 arm that track and press Rec. Instruments are refused in insert slots and the rack, with a message saying where they go.
 MIDI is not recorded yet.
 
+**Tempo.** The transport row shows the session tempo (**120.0 BPM**) and time signature (**4/4**); double-click either to
+type a new one. Every plugin sees the tape through it: tempo, time signature, play / record state and position. A
+drum machine such as a CR-78-style rhythm box starts and stops with the tape and plays at the session tempo, and
+tempo-synced delays follow it. Both are saved with the session.
+
 ## Outboard rack
 
 **Rack** in the transport row opens the 19-inch rack in its own window. **+ Unit** adds an empty 1U space; **Load** on
@@ -160,3 +165,8 @@ record arm and takes stay as they are.
 and IR files are copied into the session's *Assets* folder), the bus compressor and master, the aux sends and buses,
 the patchbay cords, and every take with its edits. **Open** (Ctrl O) rebuilds the console from a session and records new takes into its reel.
 A missing plugin or file is listed when the session opens; the rest still loads.
+
+**Auto save** (next to Save) saves the session on its own every 1, 2, 5, 10, 15 or 30 minutes, or never (*Off*); the
+choice is remembered (5 minutes to start with). It never saves in the middle of a take: if the time comes while you
+record, it saves as soon as you stop. A brand-new session with nothing recorded yet is left alone until there is
+something to keep. The status line shows the time of the last auto save.

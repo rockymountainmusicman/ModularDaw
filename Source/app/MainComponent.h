@@ -382,6 +382,10 @@ public:
         bayB.onClick = [this] { bayViewport.setVisible (bayB.getToggleState()); resized(); };
         saveB.setTooltip ("Save the session (Ctrl S): strips, inserts, patchbay and every take");
         saveB.onClick = [this] { saveSession(); };
+        autoB.setTooltip ("Auto save: saves the session on its own every few minutes (never while recording; it saves right after you stop)");
+        autoB.onClick = [this] { autoSaveMenu(); };
+        addAndMakeVisible (autoB);
+        setAutoSave (loadAutoSave());
         openB.setTooltip ("Open a saved session (Ctrl O)");
         openB.onClick = [this] { openSession(); };
         for (auto* b : { &saveB, &openB }) addAndMakeVisible (*b);
@@ -544,6 +548,8 @@ public:
         openB.setBounds (head.removeFromLeft (60));
         head.removeFromLeft (4);
         saveB.setBounds (head.removeFromLeft (60));
+        head.removeFromLeft (4);
+        autoB.setBounds (head.removeFromLeft (124));
         head.removeFromLeft (8);
         addSection.setBounds (head.removeFromLeft (110));
         head.removeFromLeft (12);
@@ -585,8 +591,62 @@ private:
         if (sessionFile == juce::File()) sessionFile = session::folderFor (console).getChildFile (session::kFileName);
         juce::String err;
         if (! session::save (console, inserts, sessionFile, err)) { info ("Save", err); return; }
-        status.setText ("Saved " + sessionFile.getParentDirectory().getFileName(), juce::dontSendNotification);
+        lastSave = juce::Time::getMillisecondCounter();
+        flash ("Saved " + sessionFile.getParentDirectory().getFileName());
         if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + sessionFile.getParentDirectory().getFileName());
+    }
+
+    // ---- auto save: every autoMinutes (0 = off), remembered between runs ----
+    juce::TextButton autoB { "Auto save" };
+    int autoMinutes = 5;
+    juce::uint32 lastSave = juce::Time::getMillisecondCounter();
+    bool autoWaiting = false;   // the interval passed while recording: save as soon as the tape stops
+
+    static juce::File autoFile() { return stateFile().getSiblingFile ("autosave.txt"); }
+    static int loadAutoSave() { const auto t = autoFile().loadFileAsString().trim(); return t.isEmpty() ? 5 : juce::jlimit (0, 60, t.getIntValue()); }
+
+    void setAutoSave (int minutes)
+    {
+        autoMinutes = minutes;
+        autoB.setButtonText (minutes == 0 ? juce::String ("Auto save off") : "Auto save " + juce::String (minutes) + " min");
+        autoFile().getParentDirectory().createDirectory();
+        autoFile().replaceWithText (juce::String (minutes));
+        lastSave = juce::Time::getMillisecondCounter();
+    }
+
+    void autoSaveMenu()
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("Save the session automatically");
+        m.addItem (1000, "Off", true, autoMinutes == 0);
+        for (int v : { 1, 2, 5, 10, 15, 30 }) m.addItem (v, "Every " + juce::String (v) + (v == 1 ? " minute" : " minutes"), true, autoMinutes == v);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&autoB), [this] (int r)
+        {
+            if (r == 1000) setAutoSave (0);
+            else if (r > 0) setAutoSave (r);
+        });
+    }
+
+    // from the timer
+    void autoSaveTick()
+    {
+        if (autoMinutes <= 0) return;
+        const auto now = juce::Time::getMillisecondCounter();
+        if (! autoWaiting && now - lastSave < (juce::uint32) autoMinutes * 60000u) return;
+        if (console.deck.isRecording()) { autoWaiting = true; return; }
+        autoWaiting = false;
+        lastSave = now;
+        // a new session with nothing in it yet is not worth a folder of its own
+        if (sessionFile == juce::File() && console.deck.lastSample() == 0) return;
+        if (juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0) { lastSave = now - (juce::uint32) autoMinutes * 60000u + 5000u; return; }
+        if (sessionFile == juce::File()) sessionFile = session::folderFor (console).getChildFile (session::kFileName);
+        juce::String err;
+        if (session::save (console, inserts, sessionFile, err))
+        {
+            flash ("Auto saved at " + juce::Time::getCurrentTime().toString (false, true, false));
+            if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + sessionFile.getParentDirectory().getFileName());
+        }
+        else flash ("Auto save failed: " + err);
     }
 
     void openSession()
@@ -867,7 +927,7 @@ private:
 
     void timerCallback() override
     {
-        if (++midiScan % 60 == 0) enableMidiInputs();
+        if (++midiScan % 60 == 0) { enableMidiInputs(); autoSaveTick(); }
         console.engine.collectGarbage();
         console.deck.collect();
         console.collect();
@@ -886,8 +946,14 @@ private:
             s << "No audio device   ";
         s << console.totalChannels() << " channels in " << (int) console.sections.size() << ((int) console.sections.size() == 1 ? " section" : " sections") << "   latency "
           << console.engine.latency() << " samples   CPU " << juce::String (100.0 * deviceManager.getCpuUsage(), 1) << "%";
+        if (statusNote.isNotEmpty() && juce::Time::getMillisecondCounter() < noteUntil) s << "      " << statusNote;
         status.setText (s, juce::dontSendNotification);
     }
+
+    // a short message after the status line, for a few seconds
+    juce::String statusNote;
+    juce::uint32 noteUntil = 0;
+    void flash (const juce::String& text) { statusNote = text; noteUntil = juce::Time::getMillisecondCounter() + 6000; updateStatus(); }
 
     void showAudioSettings()
     {
