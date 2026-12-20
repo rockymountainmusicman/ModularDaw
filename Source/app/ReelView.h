@@ -1,0 +1,417 @@
+#pragma once
+
+// The reel: a timeline of every tape track, in its own window so it can sit on a second screen.
+//
+//   ruler          click or drag to move the tape
+//   take           drag to move it (up or down to another track), drag an edge to trim, drag the small square at a
+//                  top corner to set that fade, double-click to bring it to the top of its stack
+//   right-click    split at the playhead, bring to top, mute, remove, show the file
+//   keys           S split the selected take at the playhead, Delete remove it, M mute it, Space play / stop
+//   Ctrl + wheel   zoom in time; wheel scrolls tracks, Shift + wheel scrolls time
+// Edits never change the WAV files: each one swaps in a new list of takes (TapeDeck.h).
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "TapeDeck.h"
+
+#if defined (__GNUC__) && ! defined (__clang__)
+ #pragma GCC diagnostic ignored "-Wdangling-pointer"   // false positive from GCC 13 on the inlined take edits
+#endif
+
+class ReelContent final : public juce::Component
+{
+public:
+    static constexpr int kRuler = 26, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
+    std::function<void()> onTogglePlay;
+
+    explicit ReelContent (TapeDeck& d) : deck (d), cache (64)
+    {
+        formats.registerBasicFormats();
+        setWantsKeyboardFocus (true);
+    }
+
+    double pps = 40.0;   // pixels per second
+
+    double sr() const { return deck.transport.sampleRate.load(); }
+    float xOf (int64_t s) const { return (float) kNames + (float) ((double) s / sr() * pps); }
+    int64_t sampleAt (float x) const { return std::max<int64_t> (0, (int64_t) ((double) (x - (float) kNames) / pps * sr())); }
+
+    // width to cover everything recorded plus room to the right
+    void updateSize (int minW, int minH)
+    {
+        const double secs = std::max ({ 120.0, (double) deck.lastSample() / sr() + 30.0, deck.seconds() + 30.0 });
+        const int w = std::max (minW, kNames + (int) (secs * pps));
+        const int h = std::max (minH, kRuler + kLane * (int) deck.trackList().size() + 8);
+        if (w != getWidth() || h != getHeight()) setSize (w, h);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto vis = visibleArea();
+        g.fillAll (juce::Colour (0xff17191c));
+        auto& tracks = deck.trackList();
+
+        // lanes
+        for (int i = 0; i < (int) tracks.size(); ++i)
+        {
+            auto lane = laneRect (i);
+            g.setColour (i % 2 ? juce::Colour (0xff1c1f23) : juce::Colour (0xff202328));
+            g.fillRect (lane);
+            if (tracks[(size_t) i].track->armed.load()) { g.setColour (juce::Colour (0x22d0453a)); g.fillRect (lane); }
+        }
+
+        // takes, oldest first so the one that plays is drawn on top
+        for (int i = 0; i < (int) tracks.size(); ++i)
+        {
+            auto& list = tracks[(size_t) i].track->takes->takes;
+            for (size_t k = 0; k < list.size(); ++k)
+            {
+                auto& t = *list[k];
+                if (drag.active && drag.take == &t) continue;
+                drawTake (g, t, i, k + 1 == list.size(), &t == selected, false, t.start, t.end(), t.fadeIn, t.fadeOut, t.offset);
+            }
+        }
+        if (drag.active && drag.take != nullptr)
+        {
+            const auto p = preview();
+            const int64_t off = drag.mode == Zone::trimLeft ? drag.take->offset + (p.start - drag.take->start) : drag.take->offset;
+            const int lane = std::clamp (p.lane, 0, std::max (0, (int) tracks.size() - 1));
+            drawTake (g, *drag.take, lane, true, true, true, p.start, p.end, p.fadeIn, p.fadeOut, off);
+        }
+
+        // ruler
+        auto ruler = juce::Rectangle<int> (vis.getX(), 0, vis.getWidth(), kRuler);
+        g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (ruler);
+        g.setColour (juce::Colour (0xff8e959d)); g.setFont (juce::FontOptions (11.0f));
+        const double step = pps >= 80 ? 1 : pps >= 30 ? 5 : pps >= 10 ? 10 : 30;
+        const double s0 = std::floor ((double) sampleAt ((float) vis.getX()) / sr() / step) * step;
+        for (double s = s0; xOf ((int64_t) (s * sr())) < (float) vis.getRight(); s += step)
+        {
+            const float x = xOf ((int64_t) (s * sr()));
+            if (x < (float) kNames) continue;
+            g.drawVerticalLine ((int) x, (float) kRuler - 8, (float) kRuler);
+            const int m = (int) (s / 60), sec = (int) s % 60;
+            g.drawText (juce::String (m) + ":" + juce::String (sec).paddedLeft ('0', 2), (int) x + 3, 2, 60, 14, juce::Justification::left);
+        }
+
+        // playhead
+        const float ph = xOf (deck.transport.position.load());
+        g.setColour (deck.isRecording() ? juce::Colour (0xffff5b4f) : juce::Colour (0xffe8ebef));
+        g.drawLine (ph, 0, ph, (float) getHeight(), 1.5f);
+
+        // track names stay at the left edge while the time scrolls
+        auto names = juce::Rectangle<int> (vis.getX(), 0, kNames, getHeight());
+        g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (names);
+        g.setColour (juce::Colour (0xff111214)); g.drawVerticalLine (names.getRight(), 0, (float) getHeight());
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        for (int i = 0; i < (int) tracks.size(); ++i)
+        {
+            auto r = juce::Rectangle<int> (vis.getX() + 6, laneRect (i).getY(), kNames - 10, kLane);
+            g.setColour (tracks[(size_t) i].track->armed.load() ? juce::Colour (0xffff6b5e) : juce::Colour (0xffc9ced4));
+            g.drawFittedText (juce::String (tracks[(size_t) i].name), r, juce::Justification::centredLeft, 2);
+        }
+        g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (vis.getX(), 0, kNames, kRuler);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        grabKeyboardFocus();
+        if (e.y < kRuler) { scrubbing = true; deck.locate (sampleAt ((float) e.x)); repaint(); return; }
+
+        const auto hit = findTake (e.position);
+        selected = hit.take;
+        selectedTrack = hit.track;
+        repaint();
+        if (hit.take == nullptr) { if (! e.mods.isPopupMenu()) deck.locate (sampleAt ((float) e.x)); return; }
+        if (e.mods.isPopupMenu()) { showMenu (hit); return; }
+        if (deck.isRecording()) return;
+
+        drag = {};
+        drag.take = hit.take; drag.track = hit.track; drag.lane = hit.lane; drag.mode = hit.zone;
+        drag.downX = e.position.x; drag.downY = e.position.y;
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (scrubbing) { deck.locate (sampleAt ((float) e.x)); repaint(); return; }
+        if (drag.take == nullptr) return;
+        if (! drag.active && e.getDistanceFromDragStart() < 3) return;
+        drag.active = true;
+        drag.dx = e.position.x - drag.downX;
+        drag.dLane = drag.mode == Zone::body ? (int) std::floor ((e.position.y - (float) kRuler) / (float) kLane) - drag.lane : 0;
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        scrubbing = false;
+        if (! drag.active || drag.take == nullptr) { drag = {}; return; }
+        const auto p = preview();
+        auto& tracks = deck.trackList();
+        Take* t = drag.take;
+        TapeTrack* tr = drag.track;
+        switch (drag.mode)
+        {
+            case Zone::body:
+            {
+                int lane = p.lane;
+                if (lane > (int) tracks.size() - 1) lane = (int) tracks.size() - 1;
+                if (lane < 0) lane = 0;
+                TapeTrack* dest = tracks[(size_t) lane].track;
+                const int64_t newStart = p.start;
+                deck.move (*tr, t, newStart, *dest);
+                selected = nullptr;
+                break;
+            }
+            case Zone::trimLeft: case Zone::trimRight: deck.trim (*tr, t, p.start, p.end); selected = nullptr; break;
+            case Zone::fadeIn: case Zone::fadeOut:     deck.setFades (*tr, t, p.fadeIn, p.fadeOut); selected = nullptr; break;
+            case Zone::none: break;
+        }
+        drag = {};
+        repaint();
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        const auto hit = findTake (e.position);
+        if (hit.take != nullptr) { deck.bringToTop (*hit.track, hit.take); repaint(); }
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const auto hit = findTake (e.position);
+        setMouseCursor (hit.zone == Zone::trimLeft || hit.zone == Zone::trimRight ? juce::MouseCursor::LeftRightResizeCursor
+                        : hit.zone == Zone::fadeIn || hit.zone == Zone::fadeOut ? juce::MouseCursor::UpDownLeftRightResizeCursor
+                        : hit.zone == Zone::body ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+    }
+
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        if (e.mods.isCommandDown())
+        {
+            auto* vp = findParentComponentOfClass<juce::Viewport>();
+            const int64_t at = sampleAt ((float) e.x);
+            const float screenX = (float) e.x - (float) (vp != nullptr ? vp->getViewPositionX() : 0);
+            pps = std::clamp (pps * (w.deltaY > 0 ? 1.25 : 0.8), 2.0, 2000.0);
+            updateSize (getWidth(), getHeight());
+            if (vp != nullptr) vp->setViewPosition ((int) (xOf (at) - screenX), vp->getViewPositionY());
+            repaint();
+            return;
+        }
+        juce::Component::mouseWheelMove (e, w);   // the viewport scrolls
+    }
+
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k == juce::KeyPress::spaceKey) { if (onTogglePlay) onTogglePlay(); return true; }
+        if (selected == nullptr || selectedTrack == nullptr || deck.isRecording()) return false;
+        if (k.getTextCharacter() == 's' || k.getTextCharacter() == 'S') { deck.split (*selectedTrack, selected, deck.transport.position.load()); selected = nullptr; repaint(); return true; }
+        if (k.getTextCharacter() == 'm' || k.getTextCharacter() == 'M') { deck.toggleMute (*selected); repaint(); return true; }
+        if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { deck.removeTake (*selectedTrack, selected); selected = nullptr; repaint(); return true; }
+        return false;
+    }
+
+    // the selection must not outlive its take
+    void validateSelection()
+    {
+        if (selected == nullptr) return;
+        for (auto& r : deck.trackList()) if (r.track == selectedTrack && TapeDeck::indexOf (*r.track, selected) >= 0) return;
+        selected = nullptr; selectedTrack = nullptr;
+    }
+
+private:
+    enum class Zone { none, body, trimLeft, trimRight, fadeIn, fadeOut };
+    struct Hit { Take* take = nullptr; TapeTrack* track = nullptr; int lane = -1; Zone zone = Zone::none; };
+    struct Drag
+    {
+        Take* take = nullptr; TapeTrack* track = nullptr; int lane = -1; Zone mode = Zone::none;
+        float downX = 0, downY = 0, dx = 0; int dLane = 0; bool active = false;
+    };
+    struct Preview { int lane; int64_t start, end, fadeIn, fadeOut; };
+
+    TapeDeck& deck;
+    juce::AudioFormatManager formats;
+    juce::AudioThumbnailCache cache;
+    std::map<juce::String, std::unique_ptr<juce::AudioThumbnail>> thumbs;
+    Take* selected = nullptr;
+    TapeTrack* selectedTrack = nullptr;
+    Drag drag;
+    bool scrubbing = false;
+
+    juce::Rectangle<int> visibleArea() const
+    {
+        if (auto* vp = findParentComponentOfClass<juce::Viewport>()) return vp->getViewArea();
+        return getLocalBounds();
+    }
+
+    juce::Rectangle<int> laneRect (int i) const { return { 0, kRuler + i * kLane, getWidth(), kLane - 2 }; }
+
+    juce::AudioThumbnail& thumbFor (const juce::File& f)
+    {
+        auto& t = thumbs[f.getFullPathName()];
+        if (t == nullptr)
+        {
+            t = std::make_unique<juce::AudioThumbnail> (256, formats, cache);
+            t->setSource (new juce::FileInputSource (f));
+            t->addChangeListener (&repainter);
+        }
+        return *t;
+    }
+
+    struct Repainter final : juce::ChangeListener
+    {
+        juce::Component* c = nullptr;
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { if (c != nullptr) c->repaint(); }
+    } repainter;
+
+    void parentHierarchyChanged() override { repainter.c = this; }
+
+    void drawTake (juce::Graphics& g, Take& t, int lane, bool onTop, bool isSelected, bool ghost,
+                   int64_t start, int64_t end, int64_t fin, int64_t fout, int64_t fileOffset)
+    {
+        auto lr = laneRect (lane);
+        const float x0 = xOf (start), x1 = xOf (end);
+        auto r = juce::Rectangle<float> (x0, (float) lr.getY() + 3, std::max (2.0f, x1 - x0), (float) kLane - 8);
+        const bool muted = t.muted.load();
+        const auto body = muted ? juce::Colour (0xff3a3d42) : onTop ? juce::Colour (0xff2f5a8a) : juce::Colour (0xff27415f);
+        g.setColour (body.withAlpha (ghost ? 0.7f : 1.0f));
+        g.fillRoundedRectangle (r, 3);
+
+        // waveform: the part of the file this take plays
+        auto& th = thumbFor (t.file);
+        const double a = (double) fileOffset / sr();
+        const double b = a + (double) (end - start) / sr();
+        g.setColour (muted ? juce::Colour (0xff70757c) : juce::Colour (0xffcfe2f5).withAlpha (onTop ? 0.95f : 0.6f));
+        th.drawChannel (g, r.reduced (1, 6).toNearestInt(), a, b, 0, 1.0f);
+
+        // fades
+        const float fi = (float) ((double) fin / sr() * pps), fo = (float) ((double) fout / sr() * pps);
+        g.setColour (juce::Colour (0x88000000));
+        if (fi > 1) { juce::Path p; p.startNewSubPath (r.getX(), r.getY()); p.lineTo (r.getX() + fi, r.getY()); p.lineTo (r.getX(), r.getBottom()); p.closeSubPath(); g.fillPath (p); }
+        if (fo > 1) { juce::Path p; p.startNewSubPath (r.getRight(), r.getY()); p.lineTo (r.getRight() - fo, r.getY()); p.lineTo (r.getRight(), r.getBottom()); p.closeSubPath(); g.fillPath (p); }
+        g.setColour (juce::Colour (0xffe8ebef));
+        g.fillRect (r.getX() + fi, r.getY(), (float) kHandle - 3, (float) kHandle - 3);
+        g.fillRect (r.getRight() - fo - (float) kHandle + 3, r.getY(), (float) kHandle - 3, (float) kHandle - 3);
+
+        // label and outline
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.setFont (juce::FontOptions (10.0f));
+        g.drawText (t.file.getFileNameWithoutExtension() + (muted ? "  (muted)" : ""), r.reduced (kHandle + 2, 1).toNearestInt(), juce::Justification::topLeft, true);
+        g.setColour (isSelected ? juce::Colour (0xffd8b23f) : onTop ? juce::Colour (0xff5d8fc4) : juce::Colour (0xff3a5878));
+        g.drawRoundedRectangle (r, 3, isSelected ? 2.0f : 1.0f);
+    }
+
+    Hit findTake (juce::Point<float> p)
+    {
+        Hit h;
+        if (p.y < (float) kRuler || p.x < (float) (visibleArea().getX() + kNames)) return h;
+        const int lane = (int) ((p.y - (float) kRuler) / (float) kLane);
+        auto& tracks = deck.trackList();
+        if (lane < 0 || lane >= (int) tracks.size()) return h;
+        auto& list = tracks[(size_t) lane].track->takes->takes;
+        for (int k = (int) list.size() - 1; k >= 0; --k)       // the top take first
+        {
+            auto& t = *list[(size_t) k];
+            const float x0 = xOf (t.start), x1 = xOf (t.end());
+            if (p.x < x0 || p.x > x1) continue;
+            h.take = &t; h.track = tracks[(size_t) lane].track; h.lane = lane;
+            const float top = (float) (kRuler + lane * kLane + 3);
+            const float fi = x0 + (float) ((double) t.fadeIn / sr() * pps), fo = x1 - (float) ((double) t.fadeOut / sr() * pps);
+            if (p.y < top + (float) kHandle && std::abs (p.x - fi) < (float) kHandle) h.zone = Zone::fadeIn;
+            else if (p.y < top + (float) kHandle && std::abs (p.x - fo) < (float) kHandle) h.zone = Zone::fadeOut;
+            else if (p.x - x0 < (float) kEdge) h.zone = Zone::trimLeft;
+            else if (x1 - p.x < (float) kEdge) h.zone = Zone::trimRight;
+            else h.zone = Zone::body;
+            return h;
+        }
+        return h;
+    }
+
+    static int64_t clampS (int64_t v, int64_t lo, int64_t hi) { return v < lo ? lo : v > hi ? hi : v; }
+    static int64_t maxS (int64_t a, int64_t b) { return a > b ? a : b; }
+    static int64_t minS (int64_t a, int64_t b) { return a < b ? a : b; }
+
+    Preview preview() const
+    {
+        auto& t = *drag.take;
+        const int64_t ds = (int64_t) ((double) drag.dx / pps * sr());
+        Preview p { drag.lane, t.start, t.end(), t.fadeIn, t.fadeOut };
+        const int64_t fileStart = t.start - t.offset, fileEnd = fileStart + t.fileLength;
+        switch (drag.mode)
+        {
+            case Zone::body:      p.start = maxS (0, t.start + ds); p.end = p.start + t.length; p.lane = drag.lane + drag.dLane; break;
+            case Zone::trimLeft:  p.start = clampS (t.start + ds, maxS (0, fileStart), t.end() - 64); break;
+            case Zone::trimRight: p.end = clampS (t.end() + ds, t.start + 64, fileEnd); break;
+            case Zone::fadeIn:    p.fadeIn = clampS (t.fadeIn + ds, 0, t.length / 2); break;
+            case Zone::fadeOut:   p.fadeOut = clampS (t.fadeOut - ds, 0, t.length / 2); break;
+            case Zone::none: break;
+        }
+        p.fadeIn = minS (p.fadeIn, (p.end - p.start) / 2);
+        p.fadeOut = minS (p.fadeOut, (p.end - p.start) / 2);
+        return p;
+    }
+
+    void showMenu (const Hit& h)
+    {
+        juce::PopupMenu m;
+        auto* t = h.take; auto* tr = h.track;
+        const bool rec = deck.isRecording();
+        m.addSectionHeader (t->file.getFileNameWithoutExtension());
+        m.addItem ("Split at playhead  (S)", ! rec, false, [this, t, tr] { deck.split (*tr, t, deck.transport.position.load()); selected = nullptr; repaint(); });
+        m.addItem ("Bring to top  (double-click)", ! rec, false, [this, t, tr] { deck.bringToTop (*tr, t); repaint(); });
+        m.addItem (t->muted.load() ? "Unmute  (M)" : "Mute  (M)", true, false, [this, t] { deck.toggleMute (*t); repaint(); });
+        m.addItem ("Remove from the reel  (Delete)", ! rec, false, [this, t, tr] { deck.removeTake (*tr, t); selected = nullptr; repaint(); });
+        m.addSeparator();
+        m.addItem ("Show the file", [f = t->file] { f.revealToUser(); });
+        m.showMenuAsync (juce::PopupMenu::Options());
+    }
+};
+
+class ReelView final : public juce::Component, private juce::Timer
+{
+public:
+    explicit ReelView (TapeDeck& d) : deck (d), content (d)
+    {
+        viewport.setViewedComponent (&content, false);
+        viewport.setScrollBarsShown (true, true);
+        addAndMakeVisible (viewport);
+        hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click: bring to top.  "
+                      "S split, M mute, Delete remove.  Ctrl + wheel zooms.", juce::dontSendNotification);
+        hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
+        hint.setFont (juce::FontOptions (12.0f));
+        addAndMakeVisible (hint);
+        startTimerHz (30);
+        setSize (1200, 520);
+    }
+
+    ReelContent& reel() { return content; }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        hint.setBounds (r.removeFromBottom (22).reduced (8, 0));
+        viewport.setBounds (r);
+        content.updateSize (viewport.getMaximumVisibleWidth(), viewport.getMaximumVisibleHeight());
+    }
+
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff17191c)); }
+
+private:
+    TapeDeck& deck;
+    ReelContent content;
+    juce::Viewport viewport;
+    juce::Label hint;
+
+    void timerCallback() override
+    {
+        content.validateSelection();
+        content.updateSize (viewport.getMaximumVisibleWidth(), viewport.getMaximumVisibleHeight());
+        // follow the tape while it rolls
+        if (deck.isRolling())
+        {
+            const int x = (int) content.xOf (deck.transport.position.load());
+            const auto view = viewport.getViewArea();
+            if (x > view.getRight() - 40 || x < view.getX() + ReelContent::kNames)
+                viewport.setViewPosition (std::max (0, x - ReelContent::kNames - 40), view.getY());
+        }
+        content.repaint();
+    }
+};

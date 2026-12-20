@@ -7,6 +7,7 @@
 #include "PatchbayView.h"
 #include "StripView.h"
 #include "InsertHost.h"
+#include "ReelView.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 class SectionView final : public juce::Component
@@ -146,7 +147,9 @@ public:
         bayB.setToggleState (true, juce::dontSendNotification);
         bayB.setTooltip ("Show or hide the patchbay (hiding it gives the strips more room)");
         bayB.onClick = [this] { bayViewport.setVisible (bayB.getToggleState()); resized(); };
-        for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB }) addAndMakeVisible (*b);
+        reelB.setTooltip ("Open the reel: every take on a timeline, to move, trim, split and fade");
+        reelB.onClick = [this] { showReel(); };
+        for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB }) addAndMakeVisible (*b);
         clock.setFont (juce::FontOptions (20.0f, juce::Font::bold));
         clock.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         clock.setJustificationType (juce::Justification::centred);
@@ -245,6 +248,8 @@ public:
         folderB.setBounds (tbar.removeFromLeft (110));
         tbar.removeFromLeft (8);
         bayB.setBounds (tbar.removeFromLeft (90));
+        tbar.removeFromLeft (8);
+        reelB.setBounds (tbar.removeFromLeft (70));
         brand.setBounds (head.removeFromLeft (230));
         settings.setBounds (head.removeFromLeft (120));
         head.removeFromLeft (8);
@@ -278,9 +283,36 @@ private:
     juce::Viewport frameViewport, bayViewport;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" };
     juce::Label clock;
     int blink = 0;
+
+    struct ReelWindow final : juce::DocumentWindow
+    {
+        explicit ReelWindow (TapeDeck& d) : juce::DocumentWindow ("Reel", juce::Colour (0xff17191c), juce::DocumentWindow::allButtons)
+        {
+            setUsingNativeTitleBar (true);
+            view = new ReelView (d);
+            setContentOwned (view, true);
+            setResizable (true, false);
+            setResizeLimits (500, 200, 6000, 4000);
+            centreWithSize (1200, 520);
+        }
+        void closeButtonPressed() override { setVisible (false); }
+        ReelView* view = nullptr;
+    };
+    std::unique_ptr<ReelWindow> reelWindow;
+
+    void showReel()
+    {
+        if (reelWindow == nullptr)
+        {
+            reelWindow = std::make_unique<ReelWindow> (console.deck);
+            reelWindow->view->reel().onTogglePlay = [this] { if (console.deck.isRolling()) stopTape(); else console.deck.play(); };
+        }
+        reelWindow->setVisible (true);
+        reelWindow->toFront (true);
+    }
 
     void stopTape()
     {

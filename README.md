@@ -86,3 +86,11 @@ are listed under *Recent VST3 plugins*. The **Ins n** jacks on the patchbay are 
 
 **Patchbay** (transport row) hides the patchbay to give the strips more room. **A-** and **A+** in the header (or Ctrl -
 and Ctrl +, Ctrl 0 to reset) zoom the whole window from 70% to 200%; the console scrolls when it is taller than the window.
+
+## Reel (timeline)
+
+**Reel** in the transport row opens every tape track on a timeline, in its own window (put it on a second screen).
+Click or drag the ruler to move the tape. Drag a take to move it, also up or down onto another track; drag its left or
+right edge to trim; drag the small square at a top corner to set that fade. Double-click a take to bring it to the top
+of its stack. Right-click for split at the playhead, mute, remove and show the file. Keys: S split, M mute, Delete
+remove, Space play / stop. Ctrl + wheel zooms. Edits never change the WAV files.

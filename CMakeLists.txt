@@ -86,6 +86,7 @@ target_sources(ModularDAW PRIVATE
     Source/app/TapeDeck.h
     Source/app/InsertRack.h
     Source/app/StripView.h
+    Source/app/ReelView.h
     Source/engine/GraphiteE.h
     Source/engine/Handoff.h
     Source/engine/Resampler.h

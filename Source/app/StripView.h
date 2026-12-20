@@ -41,12 +41,21 @@ namespace graphite
             g.fillPath (p, juce::AffineTransform::rotation (a).translated (cx, cy));
         }
 
+        // text uses the whole button (the default leaves wide margins, too wide for the strip's small switches)
+        void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
+        {
+            g.setFont (getTextButtonFont (b, b.getHeight()));
+            g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId)
+                          .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+            g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (1, 0), juce::Justification::centred, 1, 1.0f);
+        }
+
         juce::Font getTextButtonFont (juce::TextButton& b, int h) override
         {
             // shrink the text until it fits the button, so small switches never show "..."
             float size = std::min (11.0f, (float) h * 0.62f);
             juce::Font f (juce::FontOptions (size, juce::Font::bold));
-            while (size > 6.5f && juce::GlyphArrangement::getStringWidth (f, b.getButtonText()) > (float) b.getWidth() - 4.0f)
+            while (size > 6.5f && juce::GlyphArrangement::getStringWidth (f, b.getButtonText()) > (float) b.getWidth() - 3.0f)
                 f = juce::Font (juce::FontOptions (size -= 0.5f, juce::Font::bold));
             return f;
         }

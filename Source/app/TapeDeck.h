@@ -16,6 +16,8 @@
 #include "engine/Graph.h"
 
 #include <cstring>
+#include <array>
+#include <map>
 
 struct Transport
 {
@@ -33,11 +35,27 @@ struct Transport
     }
 };
 
+// A take is a window onto a WAV file: it plays file samples [offset, offset + length) at tape position start, with
+// fades at either end. Edits never touch the file; they replace the take with a new one.
 struct Take
 {
     juce::File file;
-    int64_t start = 0, length = 0;
-    std::unique_ptr<juce::AudioFormatReader> reader;
+    int64_t start = 0, offset = 0, length = 0;         // samples
+    int64_t fadeIn = 0, fadeOut = 0;                   // samples
+    int64_t fileLength = 0;                            // the whole recording, for trims
+    std::shared_ptr<juce::AudioFormatReader> reader;   // read-ahead reader (a split half gets its own)
+    std::atomic<bool> muted { false };
+
+    int64_t end() const { return start + length; }
+
+    // gain at tape position p (inside the take), equal-power fades
+    float gainAt (int64_t p) const
+    {
+        float g = 1.0f;
+        if (fadeIn > 0 && p - start < fadeIn)  g *= std::sin (1.5707963f * (float) (p - start) / (float) fadeIn);
+        if (fadeOut > 0 && end() - p < fadeOut) g *= std::sin (1.5707963f * (float) (end() - p) / (float) fadeOut);
+        return g;
+    }
 };
 
 struct TakeList
@@ -104,14 +122,25 @@ public:
             return;
         }
 
-        // playing: tape only, silence where nothing was recorded
+        // playing: tape only, silence where nothing was recorded. Later takes play over earlier ones; inside a fade
+        // the later take crossfades with whatever is under it.
         std::memset (out[0].l, 0, sizeof (float) * (size_t) n);
         for (auto& t : active->list->takes)
         {
-            const int64_t a = std::max (pos, t->start), b = std::min (pos + n, t->start + t->length);
-            if (b <= a || t->reader == nullptr) continue;
-            float* dest[1] = { out[0].l + (a - pos) };
-            t->reader->read (dest, 1, a - t->start, (int) (b - a));
+            const int64_t a = std::max (pos, t->start), b = std::min (pos + n, t->end());
+            if (b <= a || t->reader == nullptr || t->muted.load()) continue;
+            const int count = (int) (b - a);
+            float* dest[1] = { scratch.data() };
+            t->reader->read (dest, 1, t->offset + (a - t->start), count);
+            float* o = out[0].l + (a - pos);
+            const bool fading = (t->fadeIn > 0 && a - t->start < t->fadeIn) || (t->fadeOut > 0 && t->end() - b < t->fadeOut);
+            if (! fading) std::memcpy (o, scratch.data(), sizeof (float) * (size_t) count);
+            else
+                for (int i = 0; i < count; ++i)
+                {
+                    const float g = t->gainAt (a + i);
+                    o[i] = o[i] * (1.0f - g) + scratch[(size_t) i] * g;
+                }
         }
         std::memcpy (out[0].r, out[0].l, sizeof (float) * (size_t) n);
     }
@@ -119,6 +148,7 @@ public:
 private:
     struct Snapshot { std::shared_ptr<TakeList> list; };
     Transport& transport;
+    std::array<float, mdaw::kMaxBlock> scratch {};
     Snapshot* active = nullptr;                      // audio thread
     std::atomic<Snapshot*> pending { nullptr }, retired { nullptr };
     bool waiting = false;
@@ -142,6 +172,122 @@ public:
     // the console tells the deck which tracks it has, in order, and what to call them
     struct TrackRef { TapeTrack* track; std::string name; };
     void setTracks (std::vector<TrackRef> t) { tracks = std::move (t); }
+    const std::vector<TrackRef>& trackList() const { return tracks; }
+
+    void locate (int64_t samples) { if (! isRecording()) transport.position = std::max<int64_t> (0, samples); }
+
+    // ---- editing (message thread). Each edit publishes a new take list; the files are never changed. ----
+    using TakePtr = std::shared_ptr<Take>;
+
+    static int indexOf (const TapeTrack& tr, const Take* t)
+    {
+        auto& v = tr.takes->takes;
+        for (size_t i = 0; i < v.size(); ++i) if (v[i].get() == t) return (int) i;
+        return -1;
+    }
+
+    // a copy of a take with its own settings (the reader is shared unless fresh is true)
+    TakePtr copyOf (const Take& t, bool fresh = false)
+    {
+        auto c = std::make_shared<Take>();
+        c->file = t.file; c->start = t.start; c->offset = t.offset; c->length = t.length;
+        c->fadeIn = t.fadeIn; c->fadeOut = t.fadeOut; c->fileLength = t.fileLength;
+        c->muted = t.muted.load();
+        c->reader = fresh ? openReader (t.file) : t.reader;
+        return c;
+    }
+
+    void replaceTake (TapeTrack& tr, const Take* old, std::vector<TakePtr> with)
+    {
+        auto list = std::make_shared<TakeList> (*tr.takes);
+        const int i = indexOf (tr, old);
+        if (i < 0) return;
+        list->takes.erase (list->takes.begin() + i);
+        list->takes.insert (list->takes.begin() + i, with.begin(), with.end());
+        tr.publish (list);
+    }
+
+    void bringToTop (TapeTrack& tr, const Take* t)
+    {
+        const int i = indexOf (tr, t);
+        if (i < 0) return;
+        auto list = std::make_shared<TakeList> (*tr.takes);
+        auto keep = list->takes[(size_t) i];
+        list->takes.erase (list->takes.begin() + i);
+        list->takes.push_back (keep);
+        tr.publish (list);
+    }
+
+    void toggleMute (Take& t) { t.muted = ! t.muted.load(); }
+
+    void removeTake (TapeTrack& tr, const Take* t) { replaceTake (tr, t, {}); }
+
+    // splits at tape position at; the right half gets its own reader
+    void split (TapeTrack& tr, const Take* t, int64_t at)
+    {
+        if (at <= t->start + 64 || at >= t->end() - 64) return;
+        auto left = copyOf (*t), right = copyOf (*t, true);
+        left->length = at - t->start;
+        left->fadeIn = std::min<int64_t> (t->fadeIn, left->length / 2); left->fadeOut = 0;      // the left half keeps the fade-in
+        right->start = at; right->offset = t->offset + (at - t->start); right->length = t->end() - at;
+        right->fadeIn = 0; right->fadeOut = std::min<int64_t> (t->fadeOut, right->length / 2);  // the right half the fade-out
+        replaceTake (tr, t, { left, right });
+    }
+
+    // moves a take in time, and to another track if to is not the same; it lands on top there
+    void move (TapeTrack& from, const Take* t, int64_t newStart, TapeTrack& to)
+    {
+        auto moved = copyOf (*t);
+        moved->start = std::max<int64_t> (0, newStart);
+        if (&from == &to) { replaceTake (from, t, { moved }); return; }
+        replaceTake (from, t, {});
+        auto list = std::make_shared<TakeList> (*to.takes);
+        list->takes.push_back (moved);
+        to.publish (list);
+    }
+
+    // new edges in tape positions, kept inside the recording
+    void trim (TapeTrack& tr, const Take* t, int64_t newStart, int64_t newEnd)
+    {
+        auto c = copyOf (*t);
+        const int64_t fileStartPos = t->start - t->offset;                  // where file sample 0 sits on the tape
+        newStart = std::clamp<int64_t> (newStart, fileStartPos, t->end() - 64);
+        newEnd = std::clamp<int64_t> (newEnd, newStart + 64, fileStartPos + t->fileLength);
+        c->start = newStart; c->offset = newStart - fileStartPos; c->length = newEnd - newStart;
+        c->fadeIn = std::min (c->fadeIn, c->length / 2); c->fadeOut = std::min (c->fadeOut, c->length / 2);
+        replaceTake (tr, t, { c });
+    }
+
+    void setFades (TapeTrack& tr, const Take* t, int64_t in, int64_t outLen)
+    {
+        auto c = copyOf (*t);
+        c->fadeIn = std::clamp<int64_t> (in, 0, t->length / 2);
+        c->fadeOut = std::clamp<int64_t> (outLen, 0, t->length / 2);
+        replaceTake (tr, t, { c });
+    }
+
+    // the furthest point anything is recorded to, in samples
+    int64_t lastSample() const
+    {
+        int64_t e = 0;
+        for (auto& r : tracks) for (auto& t : r.track->takes->takes) e = std::max (e, t->end());
+        return e;
+    }
+
+    // used by sessions to rebuild a take from what was saved
+    TakePtr restoreTake (const juce::File& f, int64_t start, int64_t offset, int64_t length, int64_t fin, int64_t fout, bool muted)
+    {
+        auto r = openReader (f);
+        if (r == nullptr) return nullptr;
+        auto t = std::make_shared<Take>();
+        t->file = f; t->fileLength = r->lengthInSamples;
+        t->offset = std::clamp<int64_t> (offset, 0, t->fileLength);
+        t->length = std::clamp<int64_t> (length, 0, t->fileLength - t->offset);
+        t->start = start; t->fadeIn = fin; t->fadeOut = fout; t->muted = muted;
+        t->reader = std::move (r);
+        return t->length > 0 ? t : nullptr;
+    }
+    void setFolder (const juce::File& f) { folder = f; }
 
     juce::File reelFolder() const { return folder; }
 
@@ -240,16 +386,23 @@ private:
         for (int i = 0; i < 200 && transport.blocks.load() - b0 < 2; ++i) juce::Thread::sleep (1);
     }
 
-    void addTake (TapeTrack& track, const juce::File& file, int64_t start)
+    std::shared_ptr<juce::AudioFormatReader> openReader (const juce::File& file)
     {
         juce::WavAudioFormat wav;
         std::unique_ptr<juce::AudioFormatReader> r (wav.createReaderFor (file.createInputStream().release(), true));
-        if (r == nullptr || r->lengthInSamples <= 0) return;
-        auto take = std::make_shared<Take>();
-        take->file = file; take->start = start; take->length = r->lengthInSamples;
+        if (r == nullptr || r->lengthInSamples <= 0) return nullptr;
         auto* buffered = new juce::BufferingAudioReader (r.release(), io, (int) (4 * transport.sampleRate.load()));
         buffered->setReadTimeout (0);
-        take->reader.reset (buffered);
+        return std::shared_ptr<juce::AudioFormatReader> (buffered);
+    }
+
+    void addTake (TapeTrack& track, const juce::File& file, int64_t start)
+    {
+        auto reader = openReader (file);
+        if (reader == nullptr) return;
+        auto take = std::make_shared<Take>();
+        take->file = file; take->start = start; take->length = take->fileLength = reader->lengthInSamples;
+        take->reader = std::move (reader);
         auto list = std::make_shared<TakeList> (*track.takes);
         list->takes.push_back (take);
         track.publish (list);
