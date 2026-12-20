@@ -296,6 +296,10 @@ namespace mdaw
         }
         double sr = 48000.0;
         int block = 512;
+    public:
+        double sampleRate() const { return sr; }
+        int blockSize() const { return block; }
+    private:
         bool prepared = false;
 
         Plan* active = nullptr;                // audio thread only

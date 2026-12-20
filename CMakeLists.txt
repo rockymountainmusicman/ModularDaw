@@ -89,6 +89,8 @@ target_sources(ModularDAW PRIVATE
     Source/app/ReelView.h
     Source/app/Session.h
     Source/app/TrackClipboard.h
+    Source/app/Freeze.h
+    Source/app/Render.h
     Source/engine/GraphiteE.h
     Source/engine/Handoff.h
     Source/engine/Resampler.h

@@ -17,7 +17,7 @@ This is an independent design. It is not affiliated with or endorsed by any cons
 | Tape machine (`Source/app/TapeDeck.h`) | Clean multitrack (no tape sound yet): arm, record, play, punch-in takes as 32-bit WAV. `tests/TapeTest.cpp` checks record, playback and punch-in |
 | Graphite E (`Source/engine/GraphiteE.h`, `Source/app/StripView.h`) | Channel strip: input and phase, HPF 18 dB/oct, LPF 12 dB/oct, compressor and gate / expander, 4-band EQ with Soft and Hard voicings, light console drive. Mix-bus compressor. `tests/StripTest.cpp` measures each section |
 | Insert slots (`Source/app/InsertRack.h`, `InsertHost.h`) | Two per channel, each a VST3, NAM capture or IR, with latency compensation. `tests/InsertTest.cpp` checks IR and NAM |
-| Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Four sends per channel, each pre or post fader, feeding up to 8 aux buses with their own Graphite E strip, inserts and fader. `tests/SessionTest.cpp` checks the routing |
+| Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Four sends per channel, each pre or post fader, feeding up to 8 aux buses with their own Graphite E strip, inserts and fader. A bus can be frozen (rendered faster than real time) to save CPU. `tests/SessionTest.cpp` checks the routing |
 | App shell (`Source/app`) | Sections you size yourself (up to 64 channels in all), master, a patchbay that grows and shrinks with them, 2 mults, audio settings (WASAPI, ASIO if the SDK is in the repo) |
 
 Not yet: the 19-inch outboard rack, the other five themes, the tape machine models and tape stocks (phase 3), group routing buttons.
@@ -107,6 +107,15 @@ the channels you want in the room. Sends 5 to 8 have no knobs yet, so buses 5 to
 On the patchbay, **A*n* in** feeds a bus from any top jack (a channel's direct out, a tape return, a mult) and **Aux *n***
 is the bus's output, normalled into the mix; patch it elsewhere to take the bus out of the mix (for example to a
 channel's In to print the reverb to tape).
+
+### Freezing a bus
+
+A heavy reverb on a bus can be rendered once so it costs no CPU. Click the bus name (*Aux 1*) and choose **Freeze**. The
+whole tape plays through the console faster than real time (a progress bar shows it, Cancel stops it) and the bus's
+output, after its strip and inserts, is written to *Aux 1 freeze 1.wav* in the reel folder, including 8 seconds of tail
+after the last take. From then on the bus plays that file while its strip and inserts are bypassed; its fader, pan and
+mute still work, and the name turns blue. Changes to the sends or the bus's plugins are not heard until you **Unfreeze**
+(or **Freeze again** to render anew). A frozen bus stays frozen when the session is saved and opened.
 
 ## Copy track settings
 

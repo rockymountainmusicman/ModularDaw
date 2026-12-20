@@ -124,6 +124,7 @@ public:
     std::function<void (juce::Component& anchor)> onTrackMenu;   // right-click (or click) on the track name: copy / paste settings
 
     void setTitleTooltip (const juce::String& t) { title.setTooltip (t); }
+    void setTitleColour (juce::Colour c) { title.setColour (juce::Label::textColourId, c); }
 
     void mouseDown (const juce::MouseEvent& e) override
     {

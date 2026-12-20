@@ -9,6 +9,7 @@
 #include "InsertHost.h"
 #include "ReelView.h"
 #include "Session.h"
+#include "Render.h"
 #include "TrackClipboard.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
@@ -167,6 +168,13 @@ public:
             auto& b = console.buses[k];
             strips.push_back (std::make_unique<StripView> ("Aux " + juce::String ((int) k + 1), *b.strip, *b.rack, *b.dsp, nullptr, nullptr));
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
+            strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { busMenu ((int) k, anchor); };
+            if (b.freeze->frozen())
+            {
+                strips.back()->setTitleColour (juce::Colour (0xff7fd4ff));
+                strips.back()->setTitleTooltip ("Frozen: plays " + b.freeze->file.getFileName() + ". Click to unfreeze.");
+            }
+            else strips.back()->setTitleTooltip ("Click to freeze (render) this bus");
             addAndMakeVisible (*strips.back());
         }
     }
@@ -199,6 +207,27 @@ private:
     juce::TextButton add { "+" }, less { "-" };
     std::vector<std::unique_ptr<StripView>> strips;
 
+    void busMenu (int k, juce::Component& anchor)
+    {
+        auto& b = console.buses[(size_t) k];
+        const bool frozen = b.freeze->frozen();
+        juce::PopupMenu m;
+        m.addSectionHeader ("Aux " + juce::String (k + 1) + (frozen ? " (frozen)" : ""));
+        m.addItem (1, frozen ? "Freeze again (render the bus anew)" : "Freeze (render the bus to a file)");
+        m.addItem (2, "Unfreeze (play the bus live)", frozen);
+        m.addItem (3, "Show the frozen file", frozen);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [this, k] (int r)
+        {
+            if (r == 1 && ! busy() && onFreeze) onFreeze (k);
+            if (r == 2) { BusRender::unfreeze (console, k); changed(); }
+            if (r == 3) console.buses[(size_t) k].freeze->file.revealToUser();
+        });
+    }
+
+public:
+    std::function<void (int bus)> onFreeze;
+
+private:
     void changed() { if (onChange) juce::MessageManager::callAsync ([cb = onChange] { cb(); }); }
     bool busy() const
     {
@@ -213,6 +242,7 @@ class FrameView final : public juce::Component
 {
 public:
     std::function<void()> onChange;
+    std::function<void (int bus)> onFreeze;
     FrameView (Console& c, InsertHost& h) : console (c), host (h) { rebuild(); }
 
     void rebuild()
@@ -226,6 +256,7 @@ public:
         }
         auxes = std::make_unique<BusSectionView> (console, host);
         auxes->onChange = [this] { if (onChange) onChange(); };
+        auxes->onFreeze = [this] (int b) { if (onFreeze) onFreeze (b); };
         addAndMakeVisible (*auxes);
         int w = 8;
         for (auto& s : sections) w += s->idealWidth() + 12;
@@ -287,6 +318,7 @@ public:
         inserts.onChanged = [this] { console.commit(); frame->refreshInserts(); updateStatus(); };
         frame = std::make_unique<FrameView> (console, inserts);
         frame->onChange = [this] { structureChanged(); };
+        frame->onFreeze = [this] (int b) { freezeBus (b); };
         frameViewport.setViewedComponent (frame.get(), false);
         frameViewport.setScrollBarsShown (true, true);
         addAndMakeVisible (frameViewport);
@@ -515,6 +547,45 @@ private:
     void layoutBay()
     {
         patchbay->setSize (std::max (patchbay->idealWidth(), bayViewport.getWidth()), bayViewport.getHeight() - bayViewport.getScrollBarThickness());
+    }
+
+    // renders an aux bus faster than real time, with a progress bar, then plays the render in its place
+    class RenderWindow final : public juce::ThreadWithProgressWindow
+    {
+    public:
+        RenderWindow (BusRender& r, std::function<void()> done)
+            : juce::ThreadWithProgressWindow ("Freezing the bus...", true, true), render (r), onDone (std::move (done)) {}
+        void run() override { render.run ([this] (double p) { setProgress (p); return ! threadShouldExit(); }); }
+        void threadComplete (bool) override { if (onDone) onDone(); }
+    private:
+        BusRender& render;
+        std::function<void()> onDone;
+    };
+    std::unique_ptr<BusRender> render;
+    std::unique_ptr<RenderWindow> renderWindow;
+
+    void freezeBus (int bus)
+    {
+        if (render != nullptr) return;
+        deviceManager.removeAudioCallback (this);   // the render drives the engine itself
+        render = std::make_unique<BusRender> (console, bus);
+        juce::String err;
+        if (! render->start (err))
+        {
+            render.reset();
+            deviceManager.addAudioCallback (this);
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Freeze", err);
+            return;
+        }
+        renderWindow = std::make_unique<RenderWindow> (*render, [this]
+        {
+            juce::String e;
+            const bool ok = render->finish (e);
+            deviceManager.addAudioCallback (this);
+            if (! ok && e.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Freeze", e);
+            juce::MessageManager::callAsync ([this] { renderWindow.reset(); render.reset(); structureChanged(); });
+        });
+        renderWindow->launchThread();
     }
 
     void structureChanged()

@@ -15,6 +15,7 @@
 #include "engine/ConsoleModules.h"
 #include "engine/GraphiteE.h"
 #include "TapeDeck.h"
+#include "Freeze.h"
 #include "InsertRack.h"
 
 struct Console
@@ -40,7 +41,8 @@ struct Console
         std::shared_ptr<mdaw::GraphiteStrip> strip;
         std::shared_ptr<InsertRack> rack;
         std::shared_ptr<mdaw::PlainChannel> dsp;
-        int sumNode = -1, stripNode = -1, rackNode = -1, node = -1, inPair = -1, outPair = -1;
+        std::shared_ptr<FreezePlayer> freeze;   // plays the bus's render in place of its strip and inserts when frozen
+        int sumNode = -1, stripNode = -1, rackNode = -1, freezeNode = -1, node = -1, inPair = -1, outPair = -1;
     };
     static constexpr int kMaxBuses = 8;
     std::vector<Bus> buses;
@@ -167,14 +169,17 @@ struct Console
         b.strip = std::make_shared<mdaw::GraphiteStrip>();
         b.rack = std::make_shared<InsertRack>();
         b.dsp = std::make_shared<mdaw::PlainChannel>();
+        b.freeze = std::make_shared<FreezePlayer> (deck.transport);
         auto& g = engine.graph();
         b.sumNode = engine.add (b.sum, "Bus in");
         b.stripNode = engine.add (b.strip, "Bus strip");
         b.rackNode = engine.add (b.rack, "Bus inserts");
+        b.freezeNode = engine.add (b.freeze, "Bus freeze");
         b.node = engine.add (b.dsp, "Bus fader");
         g.connect ({ { b.sumNode, 0 }, { b.stripNode, 0 } });
         g.connect ({ { b.stripNode, 0 }, { b.rackNode, 0 } });
-        g.connect ({ { b.rackNode, 0 }, { b.node, 0 } });
+        g.connect ({ { b.rackNode, 0 }, { b.freezeNode, 0 } });
+        g.connect ({ { b.freezeNode, 0 }, { b.node, 0 } });
         b.inPair = bay.addPair ({ "", { -1, 0 }, { b.sumNode, 0 }, mdaw::Normal::open });
         b.outPair = bay.addPair ({ "", { b.node, 0 }, { mixSum, 0 }, mdaw::Normal::normalled });
         buses.push_back (b);
@@ -187,7 +192,7 @@ struct Console
         if (i < 0 || i >= (int) buses.size()) return;
         auto& b = buses[(size_t) i];
         bay.removePair (b.inPair); bay.removePair (b.outPair);
-        for (int id : { b.sumNode, b.stripNode, b.rackNode, b.node }) engine.graph().remove (id);
+        for (int id : { b.sumNode, b.stripNode, b.rackNode, b.freezeNode, b.node }) engine.graph().remove (id);
         bay.dropDeadCords();
         buses.erase (buses.begin() + i);
         renumber();
@@ -258,7 +263,7 @@ struct Console
     void collect()
     {
         for (auto& s : sections) for (auto& c : s.channels) c.rack->collect();
-        for (auto& b : buses) b.rack->collect();
+        for (auto& b : buses) { b.rack->collect(); b.freeze->collect(); }
     }
 
 private:

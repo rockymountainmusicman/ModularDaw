@@ -101,6 +101,79 @@ static void trackCopy (const juce::File& ir)
     std::printf ("track copy: pasted onto %d tracks\n", (int) c.allChannels().size());
 }
 
+// tape output at the main outs for the first `blocks` blocks from the top, started from silence
+static std::vector<float> playFromTop (Console& c, int blocks)
+{
+    constexpr int N = 256;
+    c.engine.prepare (48000.0, N);
+    c.commit();
+    c.deck.setReadTimeouts (5000);
+    for (auto& b : c.buses) if (auto* r = dynamic_cast<juce::BufferingAudioReader*> (b.freeze->currentReader())) r->setReadTimeout (5000);
+    std::vector<float> zeros (N, 0.0f), l (N), r (N), all;
+    std::vector<const float*> in (Console::kDeviceInputs, zeros.data());
+    float* out[] = { l.data(), r.data() };
+    c.deck.transport.position = 0;
+    c.deck.transport.state = Transport::playing;
+    for (int k = 0; k < blocks; ++k)
+    {
+        c.engine.process (in.data(), (int) in.size(), out, 2, N);
+        c.deck.transport.advance (N);
+        all.insert (all.end(), l.begin(), l.end());
+    }
+    c.deck.transport.state = Transport::stopped;
+    c.deck.setReadTimeouts (0);
+    return all;
+}
+
+// freezing a bus renders it to a file; playing the file must sound exactly like the bus played live
+static void freezeBus (const juce::File& dir, const juce::File& take, const juce::File& ir)
+{
+    const auto file = dir.getChildFile (session::kFileName);
+    {
+        Console c; InsertHost host;
+        c.engine.prepare (48000.0, 256);
+        c.deck.setFolder (dir.getChildFile ("Reel 1"));
+        auto& ch = c.sections[0].channels[0];
+        auto t = c.deck.restoreTake (take, 2000, 0, 48000, 0, 0, false);
+        auto list = std::make_shared<TakeList>(); list->takes.push_back (t); ch.tape->publish (list);
+        ch.dsp->faderDb = -90.0f;                         // only the bus is heard
+        ch.sends->levelDb[0] = -3.0f; ch.sends->pre[0] = true;
+        c.addBus ("Verb");
+        auto& b = c.buses[0];
+        b.rack->set (0, std::make_shared<IrUnit> (ir));
+        b.strip->hmfDb = 5.0f;
+        for (int k = 0; k < 20; ++k) { ch.tape->collect(); b.rack->collect(); playFromTop (c, 1); }   // hand the takes and insert over
+
+        const auto live = playFromTop (c, 260);
+        BusRender r (c, 0, 0.5);
+        juce::String err;
+        CHECK (r.start (err), "render start: %s", err.toRawUTF8());
+        CHECK (r.run(), "render run");
+        CHECK (r.finish (err), "render finish: %s", err.toRawUTF8());
+        CHECK (b.freeze->frozen() && b.strip->bypassed.load() && b.rack->bypassed.load(), "bus frozen, strip and inserts bypassed");
+        CHECK (r.output().existsAsFile(), "render written");
+        for (int k = 0; k < 20; ++k) { b.freeze->collect(); playFromTop (c, 1); }
+        const auto frozen = playFromTop (c, 260);
+        float diff = 0.0f, peak = 0.0f;
+        for (size_t i = 0; i < live.size(); ++i) { diff = std::max (diff, std::abs (live[i] - frozen[i])); peak = std::max (peak, std::abs (live[i])); }
+        CHECK (peak > 0.05f && diff < 1e-5f, "frozen bus plays like the live bus (peak %g, difference %g)", peak, diff);
+        std::printf ("freeze: live peak %.4f, frozen vs live difference %.2g\n", peak, diff);
+        CHECK (session::save (c, host, file, err), "save frozen: %s", err.toRawUTF8());
+    }
+    {
+        Console c; InsertHost host;
+        c.engine.prepare (48000.0, 256);
+        juce::String err; juce::StringArray warnings;
+        CHECK (session::load (c, host, file, err, warnings) && warnings.isEmpty(), "load frozen: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
+        CHECK (c.buses.size() == 1 && c.buses[0].freeze->frozen() && c.buses[0].rack->bypassed.load(), "bus still frozen after open");
+        if (! c.buses.empty())
+        {
+            BusRender::unfreeze (c, 0);
+            CHECK (! c.buses[0].freeze->frozen() && ! c.buses[0].rack->bypassed.load() && ! c.buses[0].strip->bypassed.load(), "unfreeze");
+        }
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -171,6 +244,7 @@ int main()
         CHECK (c.deck.reelFolder() == dir.getChildFile ("Reel 1"), "new takes go to the session's reel");
     }
     trackCopy (ir);
+    freezeBus (dir, take, ir);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

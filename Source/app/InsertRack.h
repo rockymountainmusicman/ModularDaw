@@ -150,6 +150,7 @@ private:
 // ------------------------------------------------------------------------------------------------------------------ IR
 struct IrUnit final : InsertUnit
 {
+    bool loaded = false;
     explicit IrUnit (juce::File f) : source (std::move (f)) {}
 
     juce::String kind() const override { return "IR"; }
@@ -158,10 +159,17 @@ struct IrUnit final : InsertUnit
 
     void prepare (double sr, int block) override
     {
+        // the IR keeps its own level (cabinet IRs are usually levelled already); the Output knob trims it.
+        // Loaded before the first prepare, it is ready at once (prepare builds it) instead of fading in on a background
+        // thread a few blocks later; later prepares rebuild it from the copy the convolution keeps.
+        if (! loaded)
+        {
+            conv.loadImpulseResponse (source, juce::dsp::Convolution::Stereo::yes, juce::dsp::Convolution::Trim::yes, 0,
+                                      juce::dsp::Convolution::Normalise::no);
+            loaded = true;
+        }
         conv.prepare ({ sr, (juce::uint32) block, 2 });
-        // the IR keeps its own level (cabinet IRs are usually levelled already); the Output knob trims it
-        conv.loadImpulseResponse (source, juce::dsp::Convolution::Stereo::yes, juce::dsp::Convolution::Trim::yes, 0,
-                                  juce::dsp::Convolution::Normalise::no);
+        conv.reset();
         dry.setSize (2, block, false, true, false);
     }
 

@@ -372,6 +372,24 @@ public:
         folder.createDirectory();
     }
 
+    // while a render runs faster than real time, tape reads wait for the disk instead of playing silence
+    void setReadTimeouts (int ms)
+    {
+        for (auto& r : tracks)
+            for (auto& t : r.track->takes->takes)
+                if (auto* b = dynamic_cast<juce::BufferingAudioReader*> (t->reader.get())) b->setReadTimeout (ms);
+    }
+
+    std::shared_ptr<juce::AudioFormatReader> openReader (const juce::File& file)
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> r (wav.createReaderFor (file.createInputStream().release(), true));
+        if (r == nullptr || r->lengthInSamples <= 0) return nullptr;
+        auto* buffered = new juce::BufferingAudioReader (r.release(), io, (int) (4 * transport.sampleRate.load()));
+        buffered->setReadTimeout (0);
+        return std::shared_ptr<juce::AudioFormatReader> (buffered);
+    }
+
 private:
 
     juce::File nextTakeFile (const std::string& name) const
@@ -388,16 +406,6 @@ private:
     {
         const auto b0 = transport.blocks.load();
         for (int i = 0; i < 200 && transport.blocks.load() - b0 < 2; ++i) juce::Thread::sleep (1);
-    }
-
-    std::shared_ptr<juce::AudioFormatReader> openReader (const juce::File& file)
-    {
-        juce::WavAudioFormat wav;
-        std::unique_ptr<juce::AudioFormatReader> r (wav.createReaderFor (file.createInputStream().release(), true));
-        if (r == nullptr || r->lengthInSamples <= 0) return nullptr;
-        auto* buffered = new juce::BufferingAudioReader (r.release(), io, (int) (4 * transport.sampleRate.load()));
-        buffered->setReadTimeout (0);
-        return std::shared_ptr<juce::AudioFormatReader> (buffered);
     }
 
     void addTake (TapeTrack& track, const juce::File& file, int64_t start)

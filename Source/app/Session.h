@@ -2,8 +2,8 @@
 
 // Sessions: one folder per session, with Session.mdaw (XML), Reel 1 (the takes) and Assets (copies of NAM and IR files).
 // A session holds the sections and every control on every strip, the inserts (VST3 with their state), the bus
-// compressor and master, the aux sends and buses, the patchbay cords, and every take with its edits.
-#include "Console.h"
+// compressor and master, the aux sends and buses (and their freezes), the patchbay cords, and every take with its edits.
+#include "Render.h"
 #include "InsertHost.h"
 
 namespace session
@@ -99,6 +99,7 @@ namespace session
             auto* fx = bx->createNewChildElement ("Fader");
             fx->setAttribute ("db", b.dsp->faderDb.load()); fx->setAttribute ("pan", b.dsp->pan.load()); fx->setAttribute ("mute", b.dsp->mute.load());
             saveInserts (*b.rack, host, dir, *bx);
+            if (b.freeze->frozen()) bx->setAttribute ("frozen", b.freeze->file.getRelativePathFrom (dir));
         }
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
         root.createNewChildElement ("Master")->setAttribute ("db", c.master->faderDb.load());
@@ -171,6 +172,11 @@ namespace session
                 b.dsp->mute = x->getBoolAttribute ("mute");
             }
             restoreInserts (*b.rack, host, dir, *bx, warnings);
+            if (bx->hasAttribute ("frozen"))
+            {
+                const auto f = dir.getChildFile (bx->getStringAttribute ("frozen"));
+                if (! BusRender::freeze (c, (int) c.buses.size() - 1, f)) warnings.add (f.getFileName() + ": frozen render not found, the bus plays live");
+            }
         }
 
         if (auto* x = root->getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
