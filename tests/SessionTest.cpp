@@ -67,7 +67,7 @@ static void routing()
 // copy one track's settings and paste them onto others, in parts and whole
 static void trackCopy (const juce::File& ir)
 {
-    Console c; InsertHost host;
+    InsertHost host; Console c;
     c.engine.prepare (48000.0, 256);
     c.addBus(); c.addBus();
     auto& a = c.sections[0].channels[0];
@@ -130,7 +130,7 @@ static void freezeBus (const juce::File& dir, const juce::File& take, const juce
 {
     const auto file = dir.getChildFile (session::kFileName);
     {
-        Console c; InsertHost host;
+        InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         c.deck.setFolder (dir.getChildFile ("Reel 1"));
         auto& ch = c.sections[0].channels[0];
@@ -161,7 +161,7 @@ static void freezeBus (const juce::File& dir, const juce::File& take, const juce
         CHECK (session::save (c, host, file, err), "save frozen: %s", err.toRawUTF8());
     }
     {
-        Console c; InsertHost host;
+        InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         juce::String err; juce::StringArray warnings;
         CHECK (session::load (c, host, file, err, warnings) && warnings.isEmpty(), "load frozen: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
@@ -187,7 +187,7 @@ static void outboard (const juce::File& dir)
     }
     const auto file = dir.getChildFile ("outboard.mdaw");
     {
-        Console c; InsertHost host;
+        InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         for (int k = 0; k < 3; ++k) CHECK (c.addOutboard(), "add outboard unit");
         auto tone = std::make_shared<ToneUnit>(); tone->freq = 440.0f; tone->level = -6.0f;
@@ -211,7 +211,7 @@ static void outboard (const juce::File& dir)
         CHECK (session::save (c, host, file, err), "save outboard: %s", err.toRawUTF8());
     }
     {
-        Console c; InsertHost host;
+        InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         juce::String err; juce::StringArray warnings;
         CHECK (session::load (c, host, file, err, warnings) && warnings.isEmpty(), "load outboard: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
@@ -241,7 +241,7 @@ static void instruments (const juce::File& dir)
     if (found.isEmpty()) return;
     const auto file = dir.getChildFile ("instrument.mdaw");
     {
-        Console c; InsertHost host;
+        InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         c.sections[0].channels[0].dsp->faderDb = -90.0f;
         CHECK (c.addInstrument(), "add instrument track");
@@ -276,7 +276,7 @@ static void instruments (const juce::File& dir)
         CHECK (session::save (c, host, file, err), "save instrument: %s", err.toRawUTF8());
     }
     {
-        Console c; InsertHost host;
+        InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         juce::String err; juce::StringArray warnings;
         CHECK (session::load (c, host, file, err, warnings) && warnings.isEmpty(), "load instrument: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
@@ -297,7 +297,7 @@ int main()
     const auto file = dir.getChildFile (session::kFileName);
 
     {
-        Console c; InsertHost host;
+        InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         c.addSection ("Drums", 3);
         auto& ch = c.sections[1].channels[1];
@@ -324,7 +324,7 @@ int main()
         CHECK (session::save (c, host, file, err), "save: %s", err.toRawUTF8());
     }
     {
-        Console c; InsertHost host;
+        InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         juce::String err; juce::StringArray warnings;
         CHECK (session::load (c, host, file, err, warnings), "load: %s", err.toRawUTF8());

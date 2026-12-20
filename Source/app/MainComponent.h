@@ -482,6 +482,7 @@ public:
     ~MainComponent() override
     {
         saveDeviceState();
+        inserts.closeAll();   // plugin windows close before their plugins
         keyState.removeListener (this);
         deviceManager.removeMidiInputDeviceCallback ({}, this);
         deviceManager.removeAudioCallback (this);
@@ -566,8 +567,8 @@ public:
     }
 
 private:
+    InsertHost inserts;   // before the console: plugin instances must go before the plugin formats that made them
     Console console;
-    InsertHost inserts;
     std::unique_ptr<BusCompView> busComp;
     juce::AudioDeviceManager deviceManager;
     std::unique_ptr<FrameView> frame;

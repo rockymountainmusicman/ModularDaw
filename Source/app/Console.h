@@ -86,6 +86,9 @@ struct Console
 
     ~Console()
     {
+        // a frozen bus reads its file through the deck's disk thread, and the deck is destroyed before the buses
+        // (members go in reverse order), so the buses let go of their readers first
+        buses.clear();
         auto& ph = HostPlayHead::get();
         if (ph.state.load() == &deck.transport.state) { ph.state = nullptr; ph.position = nullptr; ph.sampleRate = nullptr; }
     }
