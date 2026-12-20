@@ -16,9 +16,28 @@
 
 #include <array>
 
+// a control a unit shows on its settings window and its rack faceplate
+struct UnitParam
+{
+    juce::String key, label;                 // key: saved in sessions, never change it
+    std::atomic<float>* value;
+    float lo, hi, def, mid = 0.0f;           // mid > lo: the knob's centre sits there (frequency knobs)
+    std::function<juce::String (double)> text;
+    bool isSwitch = false;                   // 0 / 1, shown as a button
+};
+
+namespace unittext
+{
+    inline juce::String db (double v)  { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; }
+    inline juce::String pct (double v) { return juce::String ((int) std::round (v * 100)) + "% wet"; }
+    inline juce::String hz (double v)  { return v >= 1000 ? juce::String (v / 1000, 2) + " kHz" : juce::String ((int) std::round (v)) + " Hz"; }
+    inline juce::String ms (double v)  { return juce::String (v, 2) + " ms"; }
+}
+
 struct InsertUnit
 {
     virtual ~InsertUnit() = default;
+    virtual std::vector<UnitParam> params() { return {}; }      // VST3 plugins have their own editor instead
     virtual juce::String kind() const = 0;
     virtual juce::String name() const = 0;
     virtual void prepare (double sampleRate, int maxBlock) = 0;   // message thread, audio not using this unit
@@ -92,6 +111,10 @@ struct NamUnit final : InsertUnit
     }
 
     juce::String kind() const override { return "NAM"; }
+    std::vector<UnitParam> params() override
+    {
+        return { { "in", "Input", &inDb, -24, 24, 0, 0, unittext::db }, { "out", "Output", &outDb, -24, 24, 0, 0, unittext::db } };
+    }
     juce::String name() const override { return source.getFileNameWithoutExtension(); }
     juce::File file() const override { return source; }
 
@@ -154,6 +177,10 @@ struct IrUnit final : InsertUnit
     explicit IrUnit (juce::File f) : source (std::move (f)) {}
 
     juce::String kind() const override { return "IR"; }
+    std::vector<UnitParam> params() override
+    {
+        return { { "mix", "Mix", &mix, 0, 1, 1, 0, unittext::pct }, { "out", "Output", &outDb, -24, 24, 0, 0, unittext::db } };
+    }
     juce::String name() const override { return source.getFileNameWithoutExtension(); }
     juce::File file() const override { return source; }
 

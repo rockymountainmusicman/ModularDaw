@@ -18,9 +18,10 @@ This is an independent design. It is not affiliated with or endorsed by any cons
 | Graphite E (`Source/engine/GraphiteE.h`, `Source/app/StripView.h`) | Channel strip: input and phase, HPF 18 dB/oct, LPF 12 dB/oct, compressor and gate / expander, 4-band EQ with Soft and Hard voicings, light console drive. Mix-bus compressor. `tests/StripTest.cpp` measures each section |
 | Insert slots (`Source/app/InsertRack.h`, `InsertHost.h`) | Two per channel, each a VST3, NAM capture or IR, with latency compensation. `tests/InsertTest.cpp` checks IR and NAM |
 | Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Four sends per channel, each pre or post fader, feeding up to 8 aux buses with their own Graphite E strip, inserts and fader. A bus can be frozen (rendered faster than real time) to save CPU. `tests/SessionTest.cpp` checks the routing |
+| Outboard rack (`Source/app/RackView.h`, `Utilities.h`) | A 19-inch rack of up to 24 units (VST3, NAM, IR, tone generator, phase / align), each with open jacks of its own on the patchbay. `tests/SessionTest.cpp` checks patching and sessions |
 | App shell (`Source/app`) | Sections you size yourself (up to 64 channels in all), master, a patchbay that grows and shrinks with them, 2 mults, audio settings (WASAPI, ASIO if the SDK is in the repo) |
 
-Not yet: the 19-inch outboard rack, the other five themes, the tape machine models and tape stocks (phase 3), group routing buttons.
+Not yet: the uFx built-in units (The Workshop's effects) for the rack, the 500-series lunchbox, the other five themes, the tape machine models and tape stocks (phase 3), group routing buttons.
 
 **Multi-core:** channels and buses that do not depend on each other run on several cores at once (half the PC's cores,
 up to 8). The result is the same sample for sample as on one core. ConsoleBench prints both figures.
@@ -116,6 +117,18 @@ output, after its strip and inserts, is written to *Aux 1 freeze 1.wav* in the r
 after the last take. From then on the bus plays that file while its strip and inserts are bypassed; its fader, pan and
 mute still work, and the name turns blue. Changes to the sends or the bus's plugins are not heard until you **Unfreeze**
 (or **Freeze again** to render anew). A frozen bus stays frozen when the session is saved and opened.
+
+## Outboard rack
+
+**Rack** in the transport row opens the 19-inch rack in its own window. **+ Unit** adds an empty 1U space; **Load** on
+it puts in a VST3 plugin (2U, with **Edit** for its window), a NAM capture, an IR, or a utility: the **Tone generator**
+(sine, pink or white noise at a set level, for checking levels and routing) or **Phase / align** (polarity per side
+and up to 20 ms of delay, to line up two mics). **Byp** bypasses a unit, **^** and **v** move it, **x** takes it out.
+
+Every unit appears on the patchbay as **Rack n**: the top jack is its output, the bottom jack its input. They are open,
+so nothing reaches a unit until you patch it, as with real outboard. To use one as a channel insert, patch **Ins n**
+(top) into **Rack n** (bottom), and **Rack n** (top) back into **Ins n** (bottom). Units move with their cords when you
+reorder the rack, and the rack is saved with the session. A unit's latency is compensated like any other.
 
 ## Copy track settings
 

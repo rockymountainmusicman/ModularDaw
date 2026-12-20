@@ -28,7 +28,7 @@ static float outLevel (Console& c)
     std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
     std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
     c.commit();
-    for (int k = 0; k < 40; ++k) { c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); }
+    for (int k = 0; k < 40; ++k) { c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); c.collect(); }
     return std::abs (l[N - 1]) + std::abs (r[N - 1]);
 }
 
@@ -174,6 +174,62 @@ static void freezeBus (const juce::File& dir, const juce::File& take, const juce
     }
 }
 
+// the outboard rack: a tone generator in Rack 1 patched into channel 1's input reaches the mix; an Align unit
+// delays and flips polarity; units, their settings and their cords come back from a session
+static void outboard (const juce::File& dir)
+{
+    {
+        AlignUnit a; a.prepare (48000.0, 256);
+        a.delayMs = 1.0f; a.invertL = 1.0f;
+        std::vector<float> l (256, 0.0f), r (256, 0.0f); l[0] = r[0] = 1.0f;
+        a.process (l.data(), r.data(), 256);
+        CHECK (std::abs (l[48] + 1.0f) < 1e-6f && std::abs (r[48] - 1.0f) < 1e-6f && std::abs (l[0]) < 1e-6f, "align: 1 ms late, left flipped");
+    }
+    const auto file = dir.getChildFile ("outboard.mdaw");
+    {
+        Console c; InsertHost host;
+        c.engine.prepare (48000.0, 256);
+        for (int k = 0; k < 3; ++k) CHECK (c.addOutboard(), "add outboard unit");
+        auto tone = std::make_shared<ToneUnit>(); tone->freq = 440.0f; tone->level = -6.0f;
+        c.outboard[0].rack->set (0, tone);
+        c.outboard[2].rack->set (0, std::make_shared<AlignUnit>());
+        for (int k = 0; k < 10; ++k) c.outboard[0].rack->collect();
+        c.sections[0].channels[0].dsp->faderDb = -90.0f;   // the test signal on device input 1 is not heard
+        const float before = outLevel (c);
+        CHECK (before < 1e-6f, "silent before patching (%g)", before);
+        mdaw::Jack from, to;
+        CHECK (c.jackFromName ("rack:0", true, from) && c.jackFromName ("in:1", false, to) && c.bay.patch ({ from, to }), "patch Rack 1 into In 2");
+        float level = 0.0f;
+        for (int k = 0; k < 4; ++k) level = std::max (level, outLevel (c));
+        CHECK (level > 0.1f, "tone from the rack reaches the mix (%g, %g before patching)", level, before);
+        CHECK (c.jackFromName ("rack:2", true, from) && c.jackFromName ("rack:2", false, to) && ! c.bay.patch ({ from, to }), "a unit cannot be patched into itself");
+        c.moveOutboard (2, -1);   // Align moves to Rack 2, its cords with it
+        CHECK (c.outboard[1].rack->units()[0] != nullptr && c.outboard[1].rack->units()[0]->kind() == "Align", "moved");
+        c.jackFromName ("out:0", true, from); c.jackFromName ("rack:1", false, to);
+        CHECK (c.bay.patch ({ from, to }), "Track 1 into the Align unit");
+        juce::String err;
+        CHECK (session::save (c, host, file, err), "save outboard: %s", err.toRawUTF8());
+    }
+    {
+        Console c; InsertHost host;
+        c.engine.prepare (48000.0, 256);
+        juce::String err; juce::StringArray warnings;
+        CHECK (session::load (c, host, file, err, warnings) && warnings.isEmpty(), "load outboard: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
+        CHECK (c.outboard.size() == 3, "three rack units (%d)", (int) c.outboard.size());
+        if (c.outboard.size() == 3)
+        {
+            auto* t = dynamic_cast<ToneUnit*> (c.outboard[0].rack->units()[0].get());
+            CHECK (t != nullptr && std::abs (t->freq.load() - 440.0f) < 1e-3f && std::abs (t->level.load() + 6.0f) < 1e-4f, "tone settings");
+            CHECK (c.outboard[1].rack->units()[0] != nullptr && c.outboard[2].rack->units()[0] == nullptr, "align in Rack 2, Rack 3 empty");
+        }
+        int cords = 0;
+        for (auto& cd : c.bay.cords())
+            if ((c.jackName (cd.from) == "rack:0" && c.jackName (cd.to) == "in:1") || (c.jackName (cd.from) == "out:0" && c.jackName (cd.to) == "rack:1")) ++cords;
+        CHECK (cords == 2, "rack cords restored (%d)", cords);
+    }
+    std::printf ("outboard: rack units, patching and sessions checked\n");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -245,6 +301,7 @@ int main()
     }
     trackCopy (ir);
     freezeBus (dir, take, ir);
+    outboard (dir);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

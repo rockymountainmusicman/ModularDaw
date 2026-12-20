@@ -4,6 +4,7 @@
 // Plugins you have loaded once are remembered (AppData/uFx Audio/Modular DAW/plugins.xml) and listed in the slot menu.
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "InsertRack.h"
+#include "Utilities.h"
 #include "StripView.h"
 
 #include <map>
@@ -42,6 +43,10 @@ public:
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent VST3 plugins", recent);
         m.addItem ("NAM capture...", [this, &rack, slot] { chooseFile (rack, slot, "nam"); });
         m.addItem ("Impulse response (IR)...", [this, &rack, slot] { chooseFile (rack, slot, "ir"); });
+        juce::PopupMenu util;
+        util.addItem ("Tone generator", [this, &rack, slot] { replace (rack, slot, makeUtility ("Tone")); });
+        util.addItem ("Phase / align", [this, &rack, slot] { replace (rack, slot, makeUtility ("Align")); });
+        m.addSubMenu ("Utilities", util);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
     }
 
@@ -60,6 +65,10 @@ public:
             juce::MemoryBlock state;
             v->plugin->getStateInformation (state);
             x->setAttribute ("state", state.toBase64Encoding());
+        }
+        else if (u.file() == juce::File())
+        {
+            for (auto& p : const_cast<InsertUnit&> (u).params()) x->setAttribute ("p_" + p.key, p.value->load());   // utilities
         }
         else if (sessionDir == juce::File())
         {
@@ -91,6 +100,11 @@ public:
             juce::MemoryBlock state;
             if (state.fromBase64Encoding (x.getStringAttribute ("state"))) inst->setStateInformation (state.getData(), (int) state.getSize());
             unit = std::make_shared<Vst3Unit> (std::move (inst));
+        }
+        else if ((unit = makeUtility (kind)) != nullptr)
+        {
+            for (auto& p : unit->params())
+                if (x.hasAttribute ("p_" + p.key)) *p.value = (float) x.getDoubleAttribute ("p_" + p.key);
         }
         else
         {
@@ -229,35 +243,36 @@ private:
         std::function<void()> onClose;
     };
 
-    // NAM / IR settings
+    // the settings of a unit with no editor of its own (NAM, IR, utilities): its params() as knobs and switches
     struct Settings final : juce::Component
     {
         explicit Settings (InsertUnit& u)
         {
-            using namespace graphite;
-            setLookAndFeel (&look());
-            const bool nam = u.kind() == "NAM";
-            if (nam)
+            setLookAndFeel (&graphite::look());
+            const juce::Colour caps[] = { graphite::red, graphite::grey, graphite::blue, graphite::green };
+            int i = 0;
+            for (auto& p : u.params())
             {
-                add (u.inDb, red, -24, 24, 0, "Input", db);
-                add (u.outDb, grey, -24, 24, 0, "Output", db);
+                if (p.isSwitch)
+                {
+                    auto b = std::make_unique<juce::TextButton> (p.label);
+                    b->setClickingTogglesState (true);
+                    b->setToggleState (p.value->load() > 0.5f, juce::dontSendNotification);
+                    b->onClick = [v = p.value, bp = b.get()] { *v = bp->getToggleState() ? 1.0f : 0.0f; };
+                    addAndMakeVisible (*b);
+                    switches.push_back (std::move (b));
+                    continue;
+                }
+                auto k = std::make_unique<graphite::Knob> (*p.value, caps[i++ % 4], p.lo, p.hi, p.def, p.label, juce::String(), p.mid);
+                if (p.text) k->textFn = p.text;
+                addAndMakeVisible (*k);
+                knobs.push_back (std::move (k));
+                names.add (p.label);
             }
-            else
-            {
-                add (u.mix, blue, 0, 1, 1, "Mix", [] (double v) { return juce::String ((int) std::round (v * 100)) + "% wet"; });
-                add (u.outDb, grey, -24, 24, 0, "Output", db);
-            }
-            setSize (200, 110);
+            setSize (std::max (200, 80 * (int) knobs.size() + 20), switches.empty() ? 110 : 140);
         }
         ~Settings() override { setLookAndFeel (nullptr); }
 
-        void add (std::atomic<float>& v, juce::Colour c, double lo, double hi, double def, const juce::String& name, std::function<juce::String (double)> fn)
-        {
-            knobs.push_back (std::make_unique<graphite::Knob> (v, c, lo, hi, def, name));
-            knobs.back()->textFn = std::move (fn);
-            addAndMakeVisible (*knobs.back());
-            names.add (name);
-        }
         void paint (juce::Graphics& g) override
         {
             g.fillAll (graphite::panel);
@@ -268,13 +283,21 @@ private:
         void resized() override
         {
             auto r = getLocalBounds().reduced (10);
+            if (! switches.empty())
+            {
+                auto row = r.removeFromBottom (24);
+                const int sw = row.getWidth() / (int) switches.size();
+                for (auto& b : switches) b->setBounds (row.removeFromLeft (sw).reduced (4, 0));
+            }
             const int w = r.getWidth() / std::max (1, (int) knobs.size());
             for (auto& k : knobs) k->setBounds (r.removeFromLeft (w).removeFromTop (56).withSizeKeepingCentre (52, 52));
         }
         std::vector<std::unique_ptr<graphite::Knob>> knobs;
+        std::vector<std::unique_ptr<juce::TextButton>> switches;
         juce::StringArray names;
     };
 
+public:
     void openWindow (const std::shared_ptr<InsertUnit>& unit)
     {
         auto* key = unit.get();

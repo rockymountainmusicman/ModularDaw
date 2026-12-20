@@ -2,7 +2,7 @@
 
 // Sessions: one folder per session, with Session.mdaw (XML), Reel 1 (the takes) and Assets (copies of NAM and IR files).
 // A session holds the sections and every control on every strip, the inserts (VST3 with their state), the bus
-// compressor and master, the aux sends and buses (and their freezes), the patchbay cords, and every take with its edits.
+// compressor and master, the aux sends and buses (and their freezes), the outboard rack, the patchbay cords, and every take with its edits.
 #include "Render.h"
 #include "InsertHost.h"
 
@@ -101,6 +101,8 @@ namespace session
             saveInserts (*b.rack, host, dir, *bx);
             if (b.freeze->frozen()) bx->setAttribute ("frozen", b.freeze->file.getRelativePathFrom (dir));
         }
+        auto* ox = root.createNewChildElement ("Outboard");
+        for (auto& u : c.outboard) saveInserts (*u.rack, host, dir, *ox->createNewChildElement ("Unit"));
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
         root.createNewChildElement ("Master")->setAttribute ("db", c.master->faderDb.load());
         for (auto& cord : c.bay.cords())
@@ -179,6 +181,12 @@ namespace session
             }
         }
 
+        if (auto* ox = root->getChildByName ("Outboard"))
+            for (auto* ux : ox->getChildWithTagNameIterator ("Unit"))
+            {
+                if (! c.addOutboard()) break;
+                restoreInserts (*c.outboard.back().rack, host, dir, *ux, warnings);
+            }
         if (auto* x = root->getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
         if (auto* x = root->getChildByName ("Master")) c.master->faderDb = (float) x->getDoubleAttribute ("db");
         for (auto* x : root->getChildWithTagNameIterator ("Cord"))

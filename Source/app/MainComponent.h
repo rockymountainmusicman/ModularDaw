@@ -8,6 +8,7 @@
 #include "StripView.h"
 #include "InsertHost.h"
 #include "ReelView.h"
+#include "RackView.h"
 #include "Session.h"
 #include "Render.h"
 #include "TrackClipboard.h"
@@ -308,14 +309,16 @@ public:
         for (auto* b : { &saveB, &openB }) addAndMakeVisible (*b);
         reelB.setTooltip ("Open the reel: every take on a timeline, to move, trim, split and fade");
         reelB.onClick = [this] { showReel(); };
-        for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB }) addAndMakeVisible (*b);
+        rackB.setTooltip ("Open the outboard rack (its own window)");
+        rackB.onClick = [this] { showRack(); };
+        for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB, &rackB }) addAndMakeVisible (*b);
         clock.setFont (juce::FontOptions (20.0f, juce::Font::bold));
         clock.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         clock.setJustificationType (juce::Justification::centred);
         addAndMakeVisible (clock);
         setWantsKeyboardFocus (true);
 
-        inserts.onChanged = [this] { console.commit(); frame->refreshInserts(); updateStatus(); };
+        inserts.onChanged = [this] { console.commit(); frame->refreshInserts(); refreshRack(); updateStatus(); };
         frame = std::make_unique<FrameView> (console, inserts);
         frame->onChange = [this] { structureChanged(); };
         frame->onFreeze = [this] (int b) { freezeBus (b); };
@@ -412,6 +415,8 @@ public:
         bayB.setBounds (tbar.removeFromLeft (90));
         tbar.removeFromLeft (8);
         reelB.setBounds (tbar.removeFromLeft (70));
+        tbar.removeFromLeft (8);
+        rackB.setBounds (tbar.removeFromLeft (70));
         brand.setBounds (head.removeFromLeft (230));
         settings.setBounds (head.removeFromLeft (120));
         head.removeFromLeft (8);
@@ -449,7 +454,7 @@ private:
     juce::Viewport frameViewport, bayViewport;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, saveB { "Save" }, openB { "Open" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, saveB { "Save" }, openB { "Open" };
     juce::File sessionFile;
     std::unique_ptr<juce::FileChooser> sessionChooser;
 
@@ -503,6 +508,38 @@ private:
         ReelView* view = nullptr;
     };
     std::unique_ptr<ReelWindow> reelWindow;
+
+    struct RackWindow final : juce::DocumentWindow
+    {
+        RackWindow (Console& c, InsertHost& h) : juce::DocumentWindow ("Outboard rack", juce::Colour (0xff131416), juce::DocumentWindow::allButtons)
+        {
+            setUsingNativeTitleBar (true);
+            view = new RackView (c, h);
+            viewport.setViewedComponent (view, true);
+            viewport.setScrollBarsShown (true, false);
+            setContentNonOwned (&viewport, false);
+            setResizable (true, false);
+            setResizeLimits (view->getWidth() + 20, 200, view->getWidth() + 20, 4000);
+            centreWithSize (view->getWidth() + 20, std::min (view->getHeight(), 760));
+        }
+        void closeButtonPressed() override { setVisible (false); }
+        juce::Viewport viewport;
+        RackView* view = nullptr;
+    };
+    std::unique_ptr<RackWindow> rackWindow;
+
+    void showRack()
+    {
+        if (rackWindow == nullptr)
+        {
+            rackWindow = std::make_unique<RackWindow> (console, inserts);
+            rackWindow->view->onChange = [this] { structureChanged(); };
+        }
+        rackWindow->setVisible (true);
+        rackWindow->toFront (true);
+    }
+
+    void refreshRack() { if (rackWindow != nullptr) rackWindow->view->rebuild(); }
 
     void showReel()
     {
@@ -592,6 +629,7 @@ private:
     {
         console.commit();
         frame->rebuild();
+        refreshRack();
         sizeFrame();
         layoutBay();
         patchbay->repaint();

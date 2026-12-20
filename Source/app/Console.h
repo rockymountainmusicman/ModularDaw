@@ -46,6 +46,16 @@ struct Console
     };
     static constexpr int kMaxBuses = 8;
     std::vector<Bus> buses;
+
+    // An outboard unit in the 19-inch rack: one VST3, NAM, IR or utility, with open jacks of its own on the patchbay
+    // (top = its output, bottom = its input). Nothing reaches it until it is patched, as with real outboard.
+    struct Outboard
+    {
+        std::shared_ptr<InsertRack> rack;   // slot 0 holds the unit
+        int node = -1, pair = -1;
+    };
+    static constexpr int kMaxOutboard = 24;
+    std::vector<Outboard> outboard;
     struct Section { std::string name; std::vector<Channel> channels; };
 
     TapeDeck deck;
@@ -153,6 +163,7 @@ struct Console
         for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.outPair);
         for (auto& b : buses) v.push_back (b.inPair);
         for (auto& b : buses) v.push_back (b.outPair);
+        for (auto& u : outboard) v.push_back (u.pair);
         v.push_back (insertPair);
         return v;
     }
@@ -198,9 +209,42 @@ struct Console
         renumber();
     }
 
-    // removes every section and bus (sessions rebuild the console from scratch)
+    // ---- outboard rack ----
+    bool addOutboard()
+    {
+        if ((int) outboard.size() >= kMaxOutboard) return false;
+        Outboard u;
+        u.rack = std::make_shared<InsertRack>();
+        u.node = engine.add (u.rack, "Outboard");
+        u.pair = bay.addPair ({ "", { u.node, 0 }, { u.node, 0 }, mdaw::Normal::open });
+        outboard.push_back (u);
+        renumber();
+        return true;
+    }
+
+    void removeOutboard (int i)
+    {
+        if (i < 0 || i >= (int) outboard.size()) return;
+        bay.removePair (outboard[(size_t) i].pair);
+        engine.graph().remove (outboard[(size_t) i].node);
+        bay.dropDeadCords();
+        outboard.erase (outboard.begin() + i);
+        renumber();
+    }
+
+    // moves a unit up (-1) or down (+1) the rack; its cords go with it
+    void moveOutboard (int i, int dir)
+    {
+        const int j = i + dir;
+        if (i < 0 || j < 0 || i >= (int) outboard.size() || j >= (int) outboard.size()) return;
+        std::swap (outboard[(size_t) i], outboard[(size_t) j]);
+        renumber();
+    }
+
+    // removes every section, bus and outboard unit (sessions rebuild the console from scratch)
     void clear()
     {
+        while (! outboard.empty()) removeOutboard ((int) outboard.size() - 1);
         while (! buses.empty()) removeBus ((int) buses.size() - 1);
         while (! sections.empty()) removeSection ((int) sections.size() - 1);
         for (auto c : bay.cords()) bay.unpatch (c.from, c.to);
@@ -223,6 +267,8 @@ struct Console
             if (j.index == buses[b].inPair)  return "busin:" + std::to_string (b);
             if (j.index == buses[b].outPair) return "bus:" + std::to_string (b);
         }
+        for (size_t u = 0; u < outboard.size(); ++u)
+            if (j.index == outboard[u].pair) return "rack:" + std::to_string (u);
         int n = 0;
         for (auto* c : allChannels())
         {
@@ -250,6 +296,12 @@ struct Console
             out = { kind, role == "bus" ? buses[(size_t) n].outPair : buses[(size_t) n].inPair };
             return true;
         }
+        if (role == "rack")
+        {
+            if (n < 0 || n >= (int) outboard.size()) return false;
+            out = { kind, outboard[(size_t) n].pair };
+            return true;
+        }
         auto chans = allChannels();
         if (n < 0 || n >= (int) chans.size()) return false;
         const auto* c = chans[(size_t) n];
@@ -264,6 +316,7 @@ struct Console
     {
         for (auto& s : sections) for (auto& c : s.channels) c.rack->collect();
         for (auto& b : buses) { b.rack->collect(); b.freeze->collect(); }
+        for (auto& u : outboard) u.rack->collect();
     }
 
 private:
@@ -321,6 +374,7 @@ private:
             bay.pair (buses[b].inPair).label = "A" + std::to_string (b + 1) + " in";
             bay.pair (buses[b].outPair).label = "Aux " + std::to_string (b + 1);
         }
+        for (size_t u = 0; u < outboard.size(); ++u) bay.pair (outboard[u].pair).label = "Rack " + std::to_string (u + 1);
         rewireSends();
         bay.apply();
     }
