@@ -1,0 +1,417 @@
+#pragma once
+
+// Main window: header (audio settings, latency, CPU), transport, the sections of Graphite E strips, the bus compressor and
+// master, and the patchbay.
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "Console.h"
+#include "PatchbayView.h"
+#include "StripView.h"
+#include "InsertHost.h"
+
+// One section: its name (double-click to rename), + / - channel, remove, and its strips.
+class SectionView final : public juce::Component
+{
+public:
+    static constexpr int kStripWidth = StripView::kWidth;
+    std::function<void()> onChange;   // structure changed
+
+    SectionView (Console& c, InsertHost& h, int index) : console (c), host (h), section (index)
+    {
+        auto& s = console.sections[(size_t) section];
+        name.setText (s.name, juce::dontSendNotification);
+        name.setEditable (false, true);
+        name.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
+        name.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        name.setTooltip ("Double-click to rename");
+        name.onTextChange = [this] { console.renameSection (section, name.getText().toStdString()); if (onChange) onChange(); };
+        addAndMakeVisible (name);
+
+        add.setTooltip ("Add a channel to this section");
+        add.onClick = [this] { if (! busy() && console.addChannels (section, 1)) changed(); };
+        less.setTooltip ("Remove this section's last channel");
+        less.onClick = [this] { if (busy()) return; forgetFrom ((int) strips.size() - 1); console.removeChannel (section); changed(); };
+        close.setTooltip ("Remove this section and its channels");
+        close.onClick = [this] { if (busy()) return; forgetFrom (0); console.removeSection (section); changed(); };
+        for (auto* b : { &add, &less, &close }) addAndMakeVisible (*b);
+
+        for (size_t k = 0; k < s.channels.size(); ++k)
+        {
+            auto& ch = s.channels[k];
+            strips.push_back (std::make_unique<StripView> (juce::String ((int) k + 1), *ch.strip, *ch.rack, *ch.dsp, *ch.tape));
+            strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
+            addAndMakeVisible (*strips.back());
+        }
+    }
+
+    int idealWidth() const { return std::max (150, kStripWidth * (int) strips.size()); }
+    void tick() { for (auto& st : strips) st->tick(); }
+    void refreshInserts() { for (auto& st : strips) st->refreshInserts(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (juce::Colour (0xff2e3238));
+        g.fillRoundedRectangle (getLocalBounds().removeFromTop (26).toFloat(), 4);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto head = r.removeFromTop (26).reduced (4, 3);
+        close.setBounds (head.removeFromRight (22));
+        less.setBounds (head.removeFromRight (22));
+        add.setBounds (head.removeFromRight (22));
+        name.setBounds (head);
+        r.removeFromTop (4);
+        for (auto& st : strips) st->setBounds (r.removeFromLeft (kStripWidth));
+    }
+
+private:
+    Console& console;
+    InsertHost& host;
+    int section;
+    juce::Label name;
+    juce::TextButton add { "+" }, less { "-" }, close { "x" };
+    std::vector<std::unique_ptr<StripView>> strips;
+
+    void forgetFrom (int first)
+    {
+        auto& chans = console.sections[(size_t) section].channels;
+        for (int k = std::max (0, first); k < (int) chans.size(); ++k) host.forget (*chans[(size_t) k].rack);
+    }
+
+    void changed() { if (onChange) juce::MessageManager::callAsync ([cb = onChange] { cb(); }); }
+
+    // channels are not added or removed while the tape rolls
+    bool busy() const
+    {
+        if (! console.deck.isRolling()) return false;
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Sections", "Stop the tape before adding or removing channels.");
+        return true;
+    }
+};
+
+// All sections side by side (scrolls sideways when the console is wider than the window).
+class FrameView final : public juce::Component
+{
+public:
+    std::function<void()> onChange;
+    FrameView (Console& c, InsertHost& h) : console (c), host (h) { rebuild(); }
+
+    void rebuild()
+    {
+        sections.clear();
+        for (int i = 0; i < (int) console.sections.size(); ++i)
+        {
+            sections.push_back (std::make_unique<SectionView> (console, host, i));
+            sections.back()->onChange = [this] { if (onChange) onChange(); };
+            addAndMakeVisible (*sections.back());
+        }
+        int w = 8;
+        for (auto& s : sections) w += s->idealWidth() + 12;
+        setSize (std::max (w, 200), std::max (getHeight(), StripView::kIdealHeight));
+        resized();
+    }
+
+    void tick() { for (auto& s : sections) s->tick(); }
+    void refreshInserts() { for (auto& s : sections) s->refreshInserts(); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (8, 4);
+        for (auto& s : sections) { s->setBounds (r.removeFromLeft (s->idealWidth())); r.removeFromLeft (12); }
+    }
+
+private:
+    Console& console;
+    InsertHost& host;
+    std::vector<std::unique_ptr<SectionView>> sections;
+};
+
+class MainComponent final : public juce::Component, private juce::AudioIODeviceCallback, private juce::Timer
+{
+public:
+    MainComponent()
+    {
+        auto& deck = console.deck;
+        rtz.setTooltip ("Return to zero");            rtz.onClick = [&deck] { deck.returnToZero(); };
+        rew.setTooltip ("Back 5 seconds");            rew.onClick = [&deck] { deck.nudge (-5.0); };
+        ffw.setTooltip ("Forward 5 seconds");         ffw.onClick = [&deck] { deck.nudge (5.0); };
+        stopB.setTooltip ("Stop (Space)");            stopB.onClick = [this] { stopTape(); };
+        playB.setTooltip ("Play (Space)");            playB.onClick = [&deck] { deck.play(); };
+        recB.setTooltip ("Record the armed tracks. Press while playing to punch in.");
+        recB.onClick = [this] { startRecording(); };
+        folderB.setTooltip ("Open the folder with the recorded takes");
+        folderB.onClick = [&deck] { if (deck.reelFolder().isDirectory()) deck.reelFolder().revealToUser(); };
+        bayB.setClickingTogglesState (true);
+        bayB.setToggleState (true, juce::dontSendNotification);
+        bayB.setTooltip ("Show or hide the patchbay (hiding it gives the strips more room)");
+        bayB.onClick = [this] { bayViewport.setVisible (bayB.getToggleState()); resized(); };
+        for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB }) addAndMakeVisible (*b);
+        clock.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+        clock.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
+        clock.setJustificationType (juce::Justification::centred);
+        addAndMakeVisible (clock);
+        setWantsKeyboardFocus (true);
+
+        inserts.onChanged = [this] { console.commit(); frame->refreshInserts(); updateStatus(); };
+        frame = std::make_unique<FrameView> (console, inserts);
+        frame->onChange = [this] { structureChanged(); };
+        frameViewport.setViewedComponent (frame.get(), false);
+        frameViewport.setScrollBarsShown (true, true);
+        addAndMakeVisible (frameViewport);
+
+        masterFader.setSliderStyle (juce::Slider::LinearVertical);
+        masterFader.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 50, 16);
+        masterFader.setRange (-90.0, 10.0, 0.1); masterFader.setSkewFactorFromMidPoint (-12.0);
+        masterFader.setValue (0.0); masterFader.setDoubleClickReturnValue (true, 0.0);
+        masterFader.onValueChange = [this] { console.master->faderDb = (float) masterFader.getValue(); };
+        addAndMakeVisible (masterFader);
+        busComp = std::make_unique<BusCompView> (*console.busComp);
+        addAndMakeVisible (*busComp);
+
+        settings.onClick = [this] { showAudioSettings(); };
+        addSection.onClick = [this] { askNewSection(); };
+        addSection.setTooltip ("Add a section with as many channels as you need");
+        for (auto* b : { &settings, &addSection }) addAndMakeVisible (*b);
+        for (auto* l : { &status, &brand }) { l->setColour (juce::Label::textColourId, juce::Colour (0xffb8bec6)); addAndMakeVisible (*l); }
+        brand.setText ("Modular DAW  by uFx Audio", juce::dontSendNotification);
+        brand.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+
+        patchbay = std::make_unique<PatchbayView> (console);
+        patchbay->onChange = [this] { console.commit(); updateStatus(); };
+        bayViewport.setViewedComponent (patchbay.get(), false);
+        bayViewport.setScrollBarsShown (false, true);
+        addAndMakeVisible (bayViewport);
+
+        console.engine.prepare (48000.0, 512);
+        console.commit();
+
+        auto saved = loadDeviceState();
+        deviceManager.initialise (Console::kDeviceInputs, 2, saved.get(), true);
+        deviceManager.addAudioCallback (this);
+        startTimerHz (30);
+        setSize (1500, 980);
+    }
+
+    ~MainComponent() override
+    {
+        saveDeviceState();
+        deviceManager.removeAudioCallback (this);
+        deviceManager.closeAudioDevice();
+        console.deck.stop();   // closes any take still being recorded
+    }
+
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (k == juce::KeyPress::spaceKey)
+        {
+            if (console.deck.isRolling()) stopTape(); else console.deck.play();
+            return true;
+        }
+        return false;
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff1b1d20));
+        g.setColour (juce::Colour (0xff8a9099));
+        g.setFont (12.0f);
+        g.drawText ("Master", masterLabel, juce::Justification::centred);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto head = r.removeFromTop (40).reduced (8, 6);
+        auto tbar = r.removeFromTop (40).reduced (8, 4);
+        for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
+        tbar.removeFromLeft (8);
+        clock.setBounds (tbar.removeFromLeft (150));
+        tbar.removeFromLeft (8);
+        folderB.setBounds (tbar.removeFromLeft (110));
+        tbar.removeFromLeft (8);
+        bayB.setBounds (tbar.removeFromLeft (90));
+        brand.setBounds (head.removeFromLeft (230));
+        settings.setBounds (head.removeFromLeft (120));
+        head.removeFromLeft (8);
+        addSection.setBounds (head.removeFromLeft (110));
+        head.removeFromLeft (12);
+        status.setBounds (head);
+
+        if (bayB.getToggleState()) bayViewport.setBounds (r.removeFromBottom (170));
+        layoutBay();
+
+        auto stripsArea = r.reduced (0, 4);
+        auto masterArea = stripsArea.removeFromRight (120).reduced (4, 4);
+        busComp->setBounds (masterArea.removeFromTop (190));
+        masterArea.removeFromTop (6);
+        masterLabel = masterArea.removeFromTop (22);
+        masterFader.setBounds (masterArea);
+        frameViewport.setBounds (stripsArea);
+        sizeFrame();
+    }
+
+private:
+    Console console;
+    InsertHost inserts;
+    std::unique_ptr<BusCompView> busComp;
+    juce::AudioDeviceManager deviceManager;
+    std::unique_ptr<FrameView> frame;
+    juce::Viewport frameViewport, bayViewport;
+    juce::Slider masterFader;
+    juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" };
+    juce::Label clock;
+    int blink = 0;
+
+    void stopTape()
+    {
+        console.deck.stop();
+        updateStatus();
+    }
+
+    void startRecording()
+    {
+        if (! console.deck.record())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record",
+                                                    "Arm at least one track first: press R on its channel strip.");
+    }
+
+    void updateTransport()
+    {
+        auto& d = console.deck;
+        const double t = d.seconds();
+        const int mins = (int) (t / 60.0);
+        clock.setText (juce::String (mins).paddedLeft ('0', 2) + ":" + juce::String (t - 60.0 * mins, 2).paddedLeft ('0', 5), juce::dontSendNotification);
+        const bool rec = d.isRecording();
+        blink = (blink + 1) % 30;
+        recB.setColour (juce::TextButton::buttonColourId, rec ? (blink < 15 ? juce::Colour (0xffd0453a) : juce::Colour (0xff7a2a24)) : juce::Colour (0xff2e3238));
+        playB.setColour (juce::TextButton::buttonColourId, d.isRolling() && ! rec ? juce::Colour (0xff3f8f5a) : juce::Colour (0xff2e3238));
+        clock.setColour (juce::Label::textColourId, rec ? juce::Colour (0xffff6b5e) : juce::Colour (0xffe8ebef));
+    }
+    juce::Label status, brand;
+    std::unique_ptr<PatchbayView> patchbay;
+    juce::Rectangle<int> masterLabel;
+
+    void layoutBay()
+    {
+        patchbay->setSize (std::max (patchbay->idealWidth(), bayViewport.getWidth()), bayViewport.getHeight() - bayViewport.getScrollBarThickness());
+    }
+
+    void structureChanged()
+    {
+        console.commit();
+        frame->rebuild();
+        sizeFrame();
+        layoutBay();
+        patchbay->repaint();
+        updateStatus();
+    }
+
+    // the strips fill the height, and scroll up and down on screens too short for them
+    void sizeFrame()
+    {
+        const int h = frameViewport.getHeight() - frameViewport.getScrollBarThickness();
+        frame->setSize (frame->getWidth(), std::max (h, 650));
+    }
+
+    void askNewSection()
+    {
+        if (console.deck.isRolling())
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Sections", "Stop the tape before adding a section.");
+            return;
+        }
+        if (console.room() < 1)
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Sections", "The console is full (" + juce::String (Console::kMaxChannels) + " channels).");
+            return;
+        }
+        auto* w = new juce::AlertWindow ("New section", "Name the section and choose how many channels it needs (1 to "
+                                                        + juce::String (console.room()) + ").", juce::MessageBoxIconType::NoIcon);
+        w->addTextEditor ("name", "Section " + juce::String ((int) console.sections.size() + 1), "Name");
+        w->addTextEditor ("count", "8", "Channels");
+        w->addButton ("Add", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w] (int result)
+        {
+            if (result == 1)
+            {
+                const int count = juce::jlimit (1, std::max (1, console.room()), w->getTextEditorContents ("count").getIntValue());
+                if (console.addSection (w->getTextEditorContents ("name").trim().toStdString(), count)) structureChanged();
+            }
+        }), true);
+        if (auto* ed = w->getTextEditor ("name")) { ed->grabKeyboardFocus(); ed->selectAll(); }
+    }
+
+    // audio thread
+    void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut, int n,
+                                           const juce::AudioIODeviceCallbackContext&) override
+    {
+        console.engine.process (in, numIn, out, numOut, n);
+        console.deck.transport.advance (n);
+    }
+
+    void audioDeviceAboutToStart (juce::AudioIODevice* d) override
+    {
+        console.deck.transport.sampleRate = d->getCurrentSampleRate();
+        console.engine.prepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
+        console.commit();
+    }
+
+    void audioDeviceStopped() override {}
+
+    void timerCallback() override
+    {
+        console.engine.collectGarbage();
+        console.deck.collect();
+        console.collect();
+        updateTransport();
+        frame->tick();
+        updateStatus();
+    }
+
+    void updateStatus()
+    {
+        juce::String s;
+        if (auto* d = deviceManager.getCurrentAudioDevice())
+            s << d->getTypeName() << ": " << d->getName() << "   " << juce::String (d->getCurrentSampleRate() / 1000.0, 1) << " kHz, "
+              << d->getCurrentBufferSizeSamples() << " samples   ";
+        else
+            s << "No audio device   ";
+        s << console.totalChannels() << " channels in " << (int) console.sections.size() << ((int) console.sections.size() == 1 ? " section" : " sections") << "   latency "
+          << console.engine.latency() << " samples   CPU " << juce::String (100.0 * deviceManager.getCpuUsage(), 1) << "%";
+        status.setText (s, juce::dontSendNotification);
+    }
+
+    void showAudioSettings()
+    {
+        auto* sel = new juce::AudioDeviceSelectorComponent (deviceManager, 0, Console::kDeviceInputs, 2, 2, false, false, false, false);
+        sel->setSize (520, 440);
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (sel);
+        o.dialogTitle = "Audio settings";
+        o.dialogBackgroundColour = juce::Colour (0xff24272b);
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        o.launchAsync();
+    }
+
+    static juce::File stateFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio/Modular DAW/audio-device.xml");
+    }
+
+    std::unique_ptr<juce::XmlElement> loadDeviceState() { return juce::XmlDocument::parse (stateFile()); }
+
+    void saveDeviceState()
+    {
+        if (auto xml = deviceManager.createStateXml())
+        {
+            stateFile().getParentDirectory().createDirectory();
+            xml->writeTo (stateFile());
+        }
+    }
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
+};

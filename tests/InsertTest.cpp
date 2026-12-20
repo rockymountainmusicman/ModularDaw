@@ -1,0 +1,76 @@
+// Insert slots: an IR with a single impulse must pass audio unchanged, a NAM capture must load and play,
+// and the rack must swap units while "audio" runs.
+#include <JuceHeader.h>
+#include "app/InsertRack.h"
+#include <cstdio>
+
+static int fails = 0;
+#define CHECK(c, ...) do { if (! (c)) { std::printf ("FAIL: "); std::printf (__VA_ARGS__); std::printf ("\n"); ++fails; } } while (0)
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    constexpr int N = 256;
+    const double sr = 48000.0;
+    std::vector<float> il (N), ir (N), ol (N), orr (N);
+    mdaw::StereoBuf in { il.data(), ir.data() }, out { ol.data(), orr.data() };
+    auto fill = [&] (int k) { for (int i = 0; i < N; ++i) il[(size_t) i] = ir[(size_t) i] = 0.25f * (float) std::sin (0.031 * (k * N + i)); };
+
+    // IR: a unit impulse, written to a temporary WAV
+    auto wav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("mdaw-delta.wav");
+    {
+        wav.deleteFile();
+        juce::WavAudioFormat fmt;
+        std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (wav.createOutputStream().release(), sr, 1, 24, {}, 0));
+        juce::AudioBuffer<float> b (1, 64); b.clear(); b.setSample (0, 0, 1.0f);
+        w->writeFromAudioSampleBuffer (b, 0, 64);
+    }
+    InsertRack rack;
+    rack.prepare (sr, N);
+    rack.set (0, std::make_shared<IrUnit> (wav));
+    juce::Thread::sleep (300);                       // the convolution loads its IR in the background
+    for (int k = 0; k < 40; ++k) { rack.collect(); fill (k); rack.process (&in, &out, N); juce::Thread::sleep (2); }
+    double err = 0;
+    for (int k = 40; k < 60; ++k)
+    {
+        fill (k); rack.process (&in, &out, N);
+        for (int i = 0; i < N; ++i) err = std::max (err, (double) std::abs (ol[(size_t) i] - il[(size_t) i]));
+    }
+    std::printf ("IR (unit impulse): max difference %g, latency %d\n", err, rack.latencySamples());
+    CHECK (err < 1e-3, "a unit-impulse IR should pass audio unchanged (%g)", err);
+
+    // NAM: one of the core library's example captures, in slot 2 after the IR
+    const juce::File model (MDAW_NAM_EXAMPLE);
+    auto dsp = nam::get_dsp (std::filesystem::path (model.getFullPathName().toStdString()));
+    CHECK (dsp != nullptr, "NAM example model should load");
+    if (dsp != nullptr)
+    {
+        rack.set (1, std::make_shared<NamUnit> (std::move (dsp), model));
+        for (int k = 0; k < 10; ++k) { rack.collect(); fill (k); rack.process (&in, &out, N); }
+        float peak = 0; bool finite = true;
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const int blocks = (int) (5 * sr / N);
+        for (int k = 0; k < blocks; ++k)
+        {
+            fill (k); rack.process (&in, &out, N);
+            for (int i = 0; i < N; ++i) { peak = std::max (peak, std::abs (ol[(size_t) i])); finite &= std::isfinite (ol[(size_t) i]); }
+        }
+        const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        std::printf ("NAM (%s): output peak %.3f, %.1f%% of one core\n", model.getFileName().toRawUTF8(), peak, 100.0 * ms / 5000.0);
+        CHECK (finite && peak > 1e-4f, "NAM should make sound (peak %g)", (double) peak);
+    }
+
+    // swap and clear while processing
+    rack.set (0, nullptr);
+    for (int k = 0; k < 5; ++k) { rack.collect(); fill (k); rack.process (&in, &out, N); }
+    rack.set (1, nullptr);
+    for (int k = 0; k < 5; ++k) { rack.collect(); fill (k); rack.process (&in, &out, N); }
+    rack.collect();
+    CHECK (rack.empty(), "rack should be empty");
+    for (int i = 0; i < N; ++i) err = std::max (err, (double) std::abs (ol[(size_t) i] - il[(size_t) i]));
+    CHECK (err < 1e-3, "an empty rack should pass audio");
+
+    wav.deleteFile();
+    std::printf (fails ? "InsertTest FAILED (%d)\n" : "InsertTest passed\n", fails);
+    return fails ? 1 : 0;
+}

@@ -1,0 +1,180 @@
+#pragma once
+
+// The console: SECTIONS of channels (Drums, Guitars, Vocals ...), each as large as it needs to be, a mix bus with an
+// insert point, a master fader, and the patchbay. Sections and channels can be added and removed while audio runs.
+//
+// Every jack is normalled so the desk plays with nothing patched:
+//   In n  > Tape n            channel n (counted across all sections, left to right) hears device input n, through its
+//   Tape n > channel n        tape track: the tape passes the input, records it, or plays it back (TapeDeck.h)
+//   Ins n                     the channel's insert send (after the Graphite E EQ and dynamics) to its insert slots
+//                             (InsertRack.h); patch it to take the channel through outboard instead
+//   channel out > Mix         patch the top jack to take the channel off the mix and send it elsewhere
+//   Mix insert send > return  half-normal: patch the top jack to mult the mix off without breaking it
+#include "engine/Engine.h"
+#include "engine/Patchbay.h"
+#include "engine/ConsoleModules.h"
+#include "engine/GraphiteE.h"
+#include "TapeDeck.h"
+#include "InsertRack.h"
+
+struct Console
+{
+    static constexpr int kDeviceInputs = 64;
+    static constexpr int kMaxChannels = 64;
+
+    struct Channel
+    {
+        std::shared_ptr<mdaw::GraphiteStrip> strip;   // input, filters, dynamics, EQ
+        std::shared_ptr<InsertRack> rack;             // insert slots
+        std::shared_ptr<mdaw::PlainChannel> dsp;      // pan, fader, mute, meter
+        std::shared_ptr<TapeTrack> tape;
+        int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
+    };
+    struct Section { std::string name; std::vector<Channel> channels; };
+
+    TapeDeck deck;
+    mdaw::Engine engine { kDeviceInputs, 1 };
+    mdaw::Patchbay bay { engine.graph() };
+    std::vector<Section> sections;
+
+    std::shared_ptr<mdaw::MasterFader> master = std::make_shared<mdaw::MasterFader>();
+    std::shared_ptr<mdaw::GraphiteBusComp> busComp = std::make_shared<mdaw::GraphiteBusComp>();
+    int mixSum = -1, busCompNode = -1, masterNode = -1, insertPair = -1, mults = 2;
+
+    Console()
+    {
+        engine.setThreads (mdaw::Engine::suggestedThreads());   // independent channels and buses run on several cores
+        auto& g = engine.graph();
+        mixSum = engine.add (std::make_shared<mdaw::SumNode>(), "Mix");
+        busCompNode = engine.add (busComp, "Bus comp");
+        masterNode = engine.add (master, "Master");
+        g.connect ({ { mixSum, 0 }, { busCompNode, 0 } });
+        g.connect ({ { masterNode, 0 }, { engine.outputNode(), 0 } });
+        insertPair = bay.addPair ({ "Mix ins", { busCompNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
+        for (int m = 0; m < mults; ++m) bay.addMult (std::make_shared<mdaw::MultNode>());
+        addSection ("Tracks", 8);
+    }
+
+    int totalChannels() const
+    {
+        int n = 0;
+        for (auto& s : sections) n += (int) s.channels.size();
+        return n;
+    }
+
+    int room() const { return kMaxChannels - totalChannels(); }
+
+    // returns false if there is no room for that many channels
+    bool addSection (const std::string& name, int count)
+    {
+        if (count < 1 || count > room()) return false;
+        sections.push_back ({ name.empty() ? "Section " + std::to_string (sections.size() + 1) : name, {} });
+        return addChannels ((int) sections.size() - 1, count);
+    }
+
+    bool addChannels (int section, int count)
+    {
+        if (section < 0 || section >= (int) sections.size() || count < 1 || count > room()) return false;
+        for (int i = 0; i < count; ++i)
+        {
+            Channel ch;
+            ch.strip = std::make_shared<mdaw::GraphiteStrip>();
+            ch.rack = std::make_shared<InsertRack>();
+            ch.dsp = std::make_shared<mdaw::PlainChannel>();
+            ch.tape = std::make_shared<TapeTrack> (deck.transport);
+            ch.stripNode = engine.add (ch.strip, "Strip");
+            ch.rackNode = engine.add (ch.rack, "Inserts");
+            ch.node = engine.add (ch.dsp, "Fader");
+            ch.tapeNode = engine.add (ch.tape, "Tape");
+            engine.graph().connect ({ { ch.rackNode, 0 }, { ch.node, 0 } });
+            ch.inPair = bay.addPair ({ "", { -1, 0 }, { ch.tapeNode, 0 }, mdaw::Normal::normalled });
+            ch.tapePair = bay.addPair ({ "", { ch.tapeNode, 0 }, { ch.stripNode, 0 }, mdaw::Normal::normalled });
+            ch.insPair = bay.addPair ({ "", { ch.stripNode, 0 }, { ch.rackNode, 0 }, mdaw::Normal::normalled });
+            ch.outPair = bay.addPair ({ "", { ch.node, 0 }, { mixSum, 0 }, mdaw::Normal::normalled });
+            sections[(size_t) section].channels.push_back (ch);
+        }
+        renumber();
+        return true;
+    }
+
+    // removes the section's last channel; an emptied section goes too
+    void removeChannel (int section)
+    {
+        if (section < 0 || section >= (int) sections.size()) return;
+        auto& chans = sections[(size_t) section].channels;
+        if (! chans.empty()) { drop (chans.back()); chans.pop_back(); }
+        if (chans.empty()) sections.erase (sections.begin() + section);
+        renumber();
+    }
+
+    void removeSection (int section)
+    {
+        if (section < 0 || section >= (int) sections.size()) return;
+        for (auto& ch : sections[(size_t) section].channels) drop (ch);
+        sections.erase (sections.begin() + section);
+        renumber();
+    }
+
+    void renameSection (int section, const std::string& name)
+    {
+        if (section < 0 || section >= (int) sections.size() || name.empty()) return;
+        sections[(size_t) section].name = name;
+        renumber();
+    }
+
+    // the order the patchbay shows its pairs: inputs, channel outs, mix insert
+    std::vector<int> displayPairs() const
+    {
+        std::vector<int> v;
+        for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.inPair);
+        for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.tapePair);
+        for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.insPair);
+        for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.outPair);
+        v.push_back (insertPair);
+        return v;
+    }
+
+    void commit() { engine.commit(); }
+
+    // message thread, from a timer: frees insert units the audio thread has let go of
+    void collect() { for (auto& s : sections) for (auto& c : s.channels) c.rack->collect(); }
+
+private:
+    void drop (const Channel& ch)
+    {
+        bay.removePair (ch.inPair);
+        bay.removePair (ch.tapePair);
+        bay.removePair (ch.insPair);
+        bay.removePair (ch.outPair);
+        engine.graph().remove (ch.node);
+        engine.graph().remove (ch.stripNode);
+        engine.graph().remove (ch.rackNode);
+        engine.graph().remove (ch.tapeNode);
+        bay.dropDeadCords();
+    }
+
+    static std::string shortName (const std::string& s)
+    {
+        return s.substr (0, std::min<size_t> (s.size(), 5));
+    }
+
+    // channel n hears device input n; labels follow the sections
+    void renumber()
+    {
+        std::vector<TapeDeck::TrackRef> refs;
+        int n = 0;
+        for (auto& s : sections)
+            for (size_t k = 0; k < s.channels.size(); ++k, ++n)
+            {
+                auto& in = bay.pair (s.channels[k].inPair);
+                in.source = { engine.inputNode(), n };
+                in.label = "In " + std::to_string (n + 1);
+                bay.pair (s.channels[k].tapePair).label = "Tape " + std::to_string (n + 1);
+                bay.pair (s.channels[k].insPair).label = "Ins " + std::to_string (n + 1);
+                bay.pair (s.channels[k].outPair).label = shortName (s.name) + " " + std::to_string (k + 1);
+                refs.push_back ({ s.channels[k].tape.get(), s.name + " " + std::to_string (k + 1) });
+            }
+        deck.setTracks (refs);
+        bay.apply();
+    }
+};

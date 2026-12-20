@@ -1,0 +1,222 @@
+#pragma once
+
+// Insert slots. Every channel has an insert point after its EQ and dynamics with two slots, and each slot holds one of:
+//   VST3   a plugin, run in the console's process (its editor opens in its own window)
+//   NAM    a Neural Amp Modeler capture, mono in and out, with input and output level
+//   IR     an impulse response (cabinet, room, reverb), mono or stereo, with a wet / dry mix
+// Slots report their latency, and the graph delays every other path to the mix to match.
+// Units are created and destroyed on the message thread; the audio thread only processes them.
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+#include "engine/Graph.h"
+#include "engine/Handoff.h"
+#include "engine/ConsoleModules.h"
+#include "NAM/get_dsp.h"
+
+#include <array>
+
+struct InsertUnit
+{
+    virtual ~InsertUnit() = default;
+    virtual juce::String kind() const = 0;
+    virtual juce::String name() const = 0;
+    virtual void prepare (double sampleRate, int maxBlock) = 0;   // message thread, audio not using this unit
+    virtual void process (float* l, float* r, int n) = 0;        // audio thread
+    virtual int latency() const { return 0; }
+    virtual juce::File file() const { return {}; }
+
+    std::atomic<bool> bypassed { false };
+    std::atomic<float> inDb { 0.0f }, outDb { 0.0f }, mix { 1.0f };   // what each kind uses is listed in its settings
+};
+
+// ---------------------------------------------------------------------------------------------------------------- VST3
+struct Vst3Unit final : InsertUnit
+{
+    explicit Vst3Unit (std::unique_ptr<juce::AudioPluginInstance> p) : plugin (std::move (p))
+    {
+        // ask for stereo in and out on the main buses; a plugin that refuses keeps its own layout
+        juce::AudioProcessor::BusesLayout st;
+        if (plugin->getBusCount (true) > 0) st.inputBuses.add (juce::AudioChannelSet::stereo());
+        st.outputBuses.add (juce::AudioChannelSet::stereo());
+        for (int b = 1; b < plugin->getBusCount (true); ++b)  st.inputBuses.add (juce::AudioChannelSet::disabled());
+        for (int b = 1; b < plugin->getBusCount (false); ++b) st.outputBuses.add (juce::AudioChannelSet::disabled());
+        plugin->setBusesLayout (st);
+    }
+    ~Vst3Unit() override { plugin->releaseResources(); }
+
+    juce::String kind() const override { return "VST3"; }
+    juce::String name() const override { return plugin->getName(); }
+
+    void prepare (double sr, int block) override
+    {
+        plugin->releaseResources();
+        plugin->setRateAndBufferSizeDetails (sr, block);
+        plugin->prepareToPlay (sr, block);
+        channels = std::max (2, std::max (plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()));
+        scratch.setSize (channels, block, false, true, false);
+        lat.store (plugin->getLatencySamples());
+    }
+
+    void process (float* l, float* r, int n) override
+    {
+        if (n > scratch.getNumSamples()) return;
+        scratch.clear (0, n);
+        scratch.copyFrom (0, 0, l, n);
+        scratch.copyFrom (1, 0, r, n);
+        juce::AudioBuffer<float> view (scratch.getArrayOfWritePointers(), channels, n);
+        midi.clear();
+        plugin->processBlock (view, midi);
+        std::memcpy (l, view.getReadPointer (0), sizeof (float) * (size_t) n);
+        std::memcpy (r, view.getReadPointer (plugin->getTotalNumOutputChannels() > 1 ? 1 : 0), sizeof (float) * (size_t) n);
+    }
+
+    int latency() const override { return lat.load(); }
+
+    std::unique_ptr<juce::AudioPluginInstance> plugin;
+
+private:
+    juce::AudioBuffer<float> scratch;
+    juce::MidiBuffer midi;
+    int channels = 2;
+    std::atomic<int> lat { 0 };
+};
+
+// ----------------------------------------------------------------------------------------------------------------- NAM
+struct NamUnit final : InsertUnit
+{
+    NamUnit (std::unique_ptr<nam::DSP> m, juce::File f) : model (std::move (m)), source (std::move (f))
+    {
+        // captures are levelled to -18 dB so swapping models does not jump in volume
+        if (model->HasLoudness()) normalise = mdaw::dbToGain (-18.0f - (float) model->GetLoudness());
+    }
+
+    juce::String kind() const override { return "NAM"; }
+    juce::String name() const override { return source.getFileNameWithoutExtension(); }
+    juce::File file() const override { return source; }
+
+    double trainedRate() const { return model->GetExpectedSampleRate(); }
+
+    void prepare (double sr, int block) override
+    {
+        model->Reset (sr, block);
+        mono.assign ((size_t) block, 0.0f);
+        wet.assign ((size_t) block, 0.0f);
+    }
+
+    void process (float* l, float* r, int n) override
+    {
+        if ((size_t) n > mono.size()) return;
+        const float gi = mdaw::dbToGain (inDb.load()), go = mdaw::dbToGain (outDb.load()) * normalise;
+        for (int i = 0; i < n; ++i) mono[(size_t) i] = 0.5f * (l[i] + r[i]) * gi;
+        float* ins[1] = { mono.data() };
+        float* outs[1] = { wet.data() };
+        model->process (ins, outs, n);
+        for (int i = 0; i < n; ++i) l[i] = r[i] = wet[(size_t) i] * go;
+    }
+
+private:
+    std::unique_ptr<nam::DSP> model;
+    juce::File source;
+    float normalise = 1.0f;
+    std::vector<float> mono, wet;
+};
+
+// ------------------------------------------------------------------------------------------------------------------ IR
+struct IrUnit final : InsertUnit
+{
+    explicit IrUnit (juce::File f) : source (std::move (f)) {}
+
+    juce::String kind() const override { return "IR"; }
+    juce::String name() const override { return source.getFileNameWithoutExtension(); }
+    juce::File file() const override { return source; }
+
+    void prepare (double sr, int block) override
+    {
+        conv.prepare ({ sr, (juce::uint32) block, 2 });
+        // the IR keeps its own level (cabinet IRs are usually levelled already); the Output knob trims it
+        conv.loadImpulseResponse (source, juce::dsp::Convolution::Stereo::yes, juce::dsp::Convolution::Trim::yes, 0,
+                                  juce::dsp::Convolution::Normalise::no);
+        dry.setSize (2, block, false, true, false);
+    }
+
+    void process (float* l, float* r, int n) override
+    {
+        if (n > dry.getNumSamples()) return;
+        const float m = std::clamp (mix.load(), 0.0f, 1.0f), go = mdaw::dbToGain (outDb.load());
+        dry.copyFrom (0, 0, l, n); dry.copyFrom (1, 0, r, n);
+        float* ch[2] = { l, r };
+        juce::dsp::AudioBlock<float> block (ch, 2, (size_t) n);
+        conv.process (juce::dsp::ProcessContextReplacing<float> (block));
+        for (int i = 0; i < n; ++i)
+        {
+            l[i] = (l[i] * m + dry.getSample (0, i) * (1.0f - m)) * go;
+            r[i] = (r[i] * m + dry.getSample (1, i) * (1.0f - m)) * go;
+        }
+    }
+
+    int latency() const override { return conv.getLatency(); }
+
+private:
+    juce::File source;
+    juce::dsp::Convolution conv;
+    juce::AudioBuffer<float> dry;
+};
+
+// ------------------------------------------------------------------------------------------------------------ the rack
+class InsertRack final : public mdaw::Processor
+{
+public:
+    static constexpr int kSlots = 2;
+    using Units = std::array<std::shared_ptr<InsertUnit>, kSlots>;
+
+    InsertRack() { slots.publish (std::make_shared<Units>()); }
+
+    // message thread
+    const Units& units() const { return *slots.published(); }
+
+    void set (int slot, std::shared_ptr<InsertUnit> u)
+    {
+        if (slot < 0 || slot >= kSlots) return;
+        if (u != nullptr) u->prepare (sr, block);
+        auto next = std::make_shared<Units> (units());
+        (*next)[(size_t) slot] = std::move (u);
+        slots.publish (next);
+    }
+
+    void collect() { slots.collect(); }
+    double sampleRate() const { return sr; }
+    int blockSize() const { return block; }
+
+    int latencySamples() const override
+    {
+        int total = 0;
+        for (auto& u : units()) if (u != nullptr && ! u->bypassed.load()) total += u->latency();
+        return total;
+    }
+
+    void prepare (double sampleRate, int maxBlock) override
+    {
+        sr = sampleRate; block = maxBlock;
+        for (auto& u : units()) if (u != nullptr) u->prepare (sr, block);
+    }
+
+    void process (const mdaw::StereoBuf* in, mdaw::StereoBuf* out, int n) override
+    {
+        std::memcpy (out[0].l, in[0].l, sizeof (float) * (size_t) n);
+        std::memcpy (out[0].r, in[0].r, sizeof (float) * (size_t) n);
+        if (auto* u = slots.current())
+            for (auto& unit : *u)
+                if (unit != nullptr && ! unit->bypassed.load()) unit->process (out[0].l, out[0].r, n);
+    }
+
+    bool empty() const
+    {
+        for (auto& u : units()) if (u != nullptr) return false;
+        return true;
+    }
+
+private:
+    mdaw::Handoff<Units> slots;
+    double sr = 48000.0;
+    int block = mdaw::kMaxBlock;
+};

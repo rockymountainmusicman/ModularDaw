@@ -1,0 +1,86 @@
+# Modular DAW by uFx Audio
+
+A standalone recording console built like a large-format analog studio: console modules in a frame, wired on a virtual
+patchbay, with VST3, IR and NAM in any insert. Design: *Modular DAW by uFx Audio: design* (project doc).
+
+This is an independent design. It is not affiliated with or endorsed by any console maker.
+
+## Status: phase 2 (Graphite E strip and inserts)
+
+| Part | State |
+|---|---|
+| Graph engine (`Source/engine/Graph.h`, `Engine.h`) | Done. Run order, summing, delay compensation, bypass that keeps latency, loop refusal, lock-free plan swap |
+| Patchbay (`Source/engine/Patchbay.h`) | Done. Normalled, half-normal and open pairs, mults, loop-safe patching |
+| Feedback pair (`Source/engine/Feedback.h`) | Done. Deliberate loops with one block of delay |
+| Tests (`tests/GraphTest.cpp`) | 42 checks, including The Workshop's lane routings rebuilt as graphs |
+| Bench (`bench/ConsoleBench.cpp`) | 48 channels x 4 sections + 16 buses + mix at 96 kHz / 128 samples |
+| Tape machine (`Source/app/TapeDeck.h`) | Clean multitrack (no tape sound yet): arm, record, play, punch-in takes as 32-bit WAV. `tests/TapeTest.cpp` checks record, playback and punch-in |
+| Graphite E (`Source/engine/GraphiteE.h`, `Source/app/StripView.h`) | Channel strip: input and phase, HPF 18 dB/oct, LPF 12 dB/oct, compressor and gate / expander, 4-band EQ with Soft and Hard voicings, light console drive. Mix-bus compressor. `tests/StripTest.cpp` measures each section |
+| Insert slots (`Source/app/InsertRack.h`, `InsertHost.h`) | Two per channel, each a VST3, NAM capture or IR, with latency compensation. `tests/InsertTest.cpp` checks IR and NAM |
+| App shell (`Source/app`) | Sections you size yourself (up to 64 channels in all), master, a patchbay that grows and shrinks with them, 2 mults, audio settings (WASAPI, ASIO if the SDK is in the repo) |
+
+Not yet: the 19-inch outboard rack, the other five themes, the tape machine models and tape stocks (phase 3), saving and
+reopening a session (plugin settings included).
+
+**Multi-core:** channels and buses that do not depend on each other run on several cores at once (half the PC's cores,
+up to 8). The result is the same sample for sample as on one core. ConsoleBench prints both figures.
+
+## Build
+
+```
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+build/Release/ConsoleBench 10        (Windows: build\Release\ConsoleBench.exe 10)
+```
+
+The app is in `build/ModularDAW_artefacts/Release`. `-DMDAW_BUILD_APP=OFF` builds only the engine tests and bench (no JUCE).
+
+**ASIO:** the Steinberg ASIO SDK headers are in `asiosdk/common`, so Windows builds (local and GitHub) include ASIO, as
+The Workshop does. The SDK is licensed under GPLv3 or Steinberg's proprietary licence (`asiosdk/common/LICENSE.txt`):
+check which applies before you share a build. Without the folder the app offers only the Windows drivers.
+
+**Bench:** the GitHub build puts `ConsoleBench.exe` next to the app. Run it from a command prompt in that folder:
+`ConsoleBench.exe 10` (in PowerShell: `.\ConsoleBench.exe 10`).
+
+## Using the shell
+
+* **Audio settings** picks the interface, inputs, rate and buffer. The header shows the graph latency and CPU.
+* **Sections:** the console starts with one section, *Tracks*, of 8 channels. **+ Section** adds another (Drums, Guitars,
+  Vocals...) with as many channels as you ask for. In a section's header, **+** adds a channel, **-** removes its last channel,
+  **x** removes the section, and double-clicking the name renames it. The patchbay follows: removed channels take their jacks
+  and cords with them.
+* Channel *n*, counted left to right across all sections, hears device input *n* (normalled). Every channel is normalled to
+  the mix, so the desk plays with nothing patched.
+* **Patchbay:** drag from a top jack (or a mult) to a bottom jack (or a mult). Patching a normalled pair breaks its normal;
+  the *Mix ins* pair is half-normal, so patching its top jack takes a copy of the mix without breaking it. Right-click a jack
+  to pull its cords. A cord that would feed a signal back into itself is refused.
+
+## Recording
+
+Every channel has a tape track between its input and the strip: *In n > Tape n > Channel n*, all normalled on the patchbay.
+
+* **R** on a strip arms its track (red). Armed tracks always let you hear the input.
+* **Rec** starts recording every armed track from where the tape is. Press it while playing to punch in.
+* **Stop** ends the take. **Play** (or the space bar) plays back: unarmed tracks play tape, tracks with nothing recorded pass their input.
+* **|<<** returns to zero, **<<** and **>>** move 5 seconds.
+* Takes are never overwritten. A punch-in is a new take that plays over older ones for its length only.
+* Files go to *Documents/Modular DAW/Sessions/<date time>/Reel 1* as `<section> <n> take <k>.wav`. **Takes folder** opens it.
+* Sections can't be changed while the tape rolls. Reopening a saved session comes later.
+
+## Graphite E strip
+
+From the top: **IN** (input gain) and **Ø** (phase), **FILTERS** (HPF and LPF, out at the ends of their travel), **DYNAMICS**
+(**DYN** in, **FST** fast attack, **PRE** puts dynamics before the EQ; RATIO, THRESH and REL for the compressor, with a
+gain-reduction meter beside REL; GATE, RANGE and G REL for the gate, **EXP** makes it a 2:1 expander), **EQ** (**EQ** in,
+**SOFT / HARD** voicing, **BEL** turns HF or LF into a bell in Hard), **INSERTS**, then R (arm), PAN, M (mute) and the fader.
+Hover over any knob for its name; drag to see its value; double-click to reset it.
+
+The **bus compressor** sits above the master fader: IN, threshold, ratio (2, 4, 10), attack (0.1 to 30 ms), release
+(0.1 to 1.2 s or Auto), makeup, and a gain-reduction needle.
+
+**Inserts:** click a slot to load a VST3 plugin (pick its .vst3), a NAM capture (.nam) or an IR (.wav, .aif, .flac). Click
+a loaded slot to open the plugin editor or the NAM / IR settings, bypass it or remove it. Plugins you have loaded once
+are listed under *Recent VST3 plugins*. The **Ins n** jacks on the patchbay are the insert send to the slots.
+
+**Patchbay** (transport row) hides the patchbay to give the strips more room.

@@ -1,0 +1,345 @@
+#pragma once
+
+// Graphite E: the first console theme (JUCE-free DSP). Inspired by the classic large-format British in-line desk of the
+// late 1970s and 80s, with original names only.
+//
+//   GraphiteStrip    one channel's processing up to the insert point:
+//                    input gain and phase > high-pass (18 dB/oct) and low-pass (12 dB/oct) >
+//                    dynamics (compressor / limiter and gate / expander) > 4-band EQ (or EQ before dynamics) >
+//                    a light console drive
+//                    The EQ has two voicings: Soft (broad, gentle, shelves only) and Hard (steeper, gain-dependent Q,
+//                    bell switches on the outer bands, a little more drive).
+//   GraphiteBusComp  the mix-bus compressor: stepped ratio, attack and release with an auto release, makeup, and a
+//                    gain-reduction meter.
+//
+// Controls are atomics written by the UI and read once per block. Filter coefficients are only rebuilt when a control
+// moved, and moving controls are smoothed per block so sweeps do not zip.
+#include "Graph.h"
+#include "ConsoleModules.h"
+
+#include <cmath>
+#include <algorithm>
+#include <array>
+
+namespace mdaw
+{
+    constexpr double kPi = 3.14159265358979323846;
+
+    // transposed direct form II biquad, one per channel
+    struct Biquad
+    {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+        double zl1 = 0, zl2 = 0, zr1 = 0, zr2 = 0;
+
+        void reset() { zl1 = zl2 = zr1 = zr2 = 0; }
+        void setIdentity() { b0 = 1; b1 = b2 = a1 = a2 = 0; }
+
+        inline float tickL (float x) { const double y = b0 * x + zl1; zl1 = b1 * x - a1 * y + zl2; zl2 = b2 * x - a2 * y; return (float) y; }
+        inline float tickR (float x) { const double y = b0 * x + zr1; zr1 = b1 * x - a1 * y + zr2; zr2 = b2 * x - a2 * y; return (float) y; }
+
+        void run (float* l, float* r, int n)
+        {
+            for (int i = 0; i < n; ++i) { l[i] = tickL (l[i]); r[i] = tickR (r[i]); }
+        }
+
+        void set (double nb0, double nb1, double nb2, double na0, double na1, double na2)
+        {
+            b0 = nb0 / na0; b1 = nb1 / na0; b2 = nb2 / na0; a1 = na1 / na0; a2 = na2 / na0;
+        }
+
+        // RBJ cookbook shapes
+        void lowPass (double sr, double f, double q)
+        {
+            const double w = 2 * kPi * f / sr, c = std::cos (w), al = std::sin (w) / (2 * q);
+            set ((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + al, -2 * c, 1 - al);
+        }
+        void highPass (double sr, double f, double q)
+        {
+            const double w = 2 * kPi * f / sr, c = std::cos (w), al = std::sin (w) / (2 * q);
+            set ((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + al, -2 * c, 1 - al);
+        }
+        void highPass1 (double sr, double f)   // first order, as a biquad
+        {
+            const double k = std::tan (kPi * f / sr);
+            set (1, -1, 0, 1 + k, k - 1, 0);
+        }
+        void bell (double sr, double f, double q, double db)
+        {
+            const double A = std::pow (10.0, db / 40.0), w = 2 * kPi * f / sr, c = std::cos (w), al = std::sin (w) / (2 * q);
+            set (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+        }
+        void lowShelf (double sr, double f, double s, double db)
+        {
+            const double A = std::pow (10.0, db / 40.0), w = 2 * kPi * f / sr, c = std::cos (w), sn = std::sin (w);
+            const double al = sn / 2 * std::sqrt ((A + 1 / A) * (1 / s - 1) + 2), sq = 2 * std::sqrt (A) * al;
+            set (A * ((A + 1) - (A - 1) * c + sq), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sq),
+                 (A + 1) + (A - 1) * c + sq, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sq);
+        }
+        void highShelf (double sr, double f, double s, double db)
+        {
+            const double A = std::pow (10.0, db / 40.0), w = 2 * kPi * f / sr, c = std::cos (w), sn = std::sin (w);
+            const double al = sn / 2 * std::sqrt ((A + 1 / A) * (1 / s - 1) + 2), sq = 2 * std::sqrt (A) * al;
+            set (A * ((A + 1) + (A - 1) * c + sq), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - sq),
+                 (A + 1) - (A - 1) * c + sq, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sq);
+        }
+    };
+
+    inline float gainToDb (float g) { return g > 1e-9f ? 20.0f * std::log10 (g) : -180.0f; }
+    // per-sample versions for the dynamics loops (float natural log / exp are cheaper than log10 / pow)
+    inline float fastToDb (float g) { return g > 1e-9f ? 8.68588964f * std::log (g) : -180.0f; }
+    inline float fastFromDb (float d) { return std::exp (0.115129255f * d); }
+    inline double coeffFor (double ms, double sr) { return ms <= 0 ? 0.0 : std::exp (-1.0 / (0.001 * ms * sr)); }
+
+    // a control smoothed once per block, flagging when the value has changed enough to rebuild coefficients
+    struct Smoothed
+    {
+        float value = 0, target = 0;
+        bool step (float t, float amount = 0.35f)
+        {
+            target = t;
+            if (std::abs (target - value) < 1e-4f) { const bool moved = std::abs (target - value) > 0.0f; value = target; return moved; }
+            value += (target - value) * amount;
+            return true;
+        }
+    };
+
+    class GraphiteStrip final : public Processor
+    {
+    public:
+        enum Voicing { soft = 0, hard = 1 };
+
+        // input
+        std::atomic<float> inputDb { 0.0f };            // -20 .. +20
+        std::atomic<bool>  phase { false };
+        // filters (0 = out)
+        std::atomic<float> hpfHz { 0.0f };              // 16 .. 350
+        std::atomic<float> lpfHz { 0.0f };              // 3k .. 22k
+        // dynamics
+        std::atomic<bool>  dynIn { false };
+        std::atomic<float> compThreshDb { 0.0f };       // -30 .. +10 (0 dBFS-ish ref)
+        std::atomic<float> compRatio { 1.0f };          // 1 (off) .. 20 (limit)
+        std::atomic<float> compReleaseS { 0.3f };       // 0.1 .. 4
+        std::atomic<bool>  compFast { false };          // fast attack
+        std::atomic<float> gateThreshDb { -80.0f };     // -80 (off) .. 0
+        std::atomic<float> gateRangeDb { 20.0f };       // 0 .. 40
+        std::atomic<float> gateReleaseS { 0.2f };       // 0.05 .. 4
+        std::atomic<bool>  expander { false };          // 2:1 downward expander instead of a gate
+        // EQ
+        std::atomic<bool>  eqIn { true };
+        std::atomic<int>   voicing { soft };
+        std::atomic<bool>  dynPreEq { false };          // dynamics after the EQ by default; true puts them first
+        std::atomic<float> lfDb { 0 }, lfHz { 100 };     // 30 .. 450
+        std::atomic<bool>  lfBell { false };
+        std::atomic<float> lmfDb { 0 }, lmfHz { 600 }, lmfQ { 1.0f };    // 200 .. 2.5k, Q 0.5 .. 2.5
+        std::atomic<float> hmfDb { 0 }, hmfHz { 3000 }, hmfQ { 1.0f };   // 600 .. 7k
+        std::atomic<float> hfDb { 0 }, hfHz { 10000 };   // 1.5k .. 16k
+        std::atomic<bool>  hfBell { false };
+
+        // meters
+        std::atomic<float> compGrDb { 0.0f }, gateGrDb { 0.0f };
+
+        void prepare (double sampleRate, int) override
+        {
+            sr = sampleRate;
+            for (auto* b : allFilters()) b->reset();
+            dirty = true;
+            compEnv = gateEnv = 0; compGain = gateGain = 1; holdLeft = 0;
+        }
+
+        void process (const StereoBuf* in, StereoBuf* out, int n) override
+        {
+            float* l = out[0].l; float* r = out[0].r;
+
+            // input gain (ramped) and phase
+            const float tIn = dbToGain (inputDb.load()) * (phase.load() ? -1.0f : 1.0f);
+            for (int i = 0; i < n; ++i)
+            {
+                const float g = inGain + (tIn - inGain) * (float) (i + 1) / (float) n;
+                l[i] = in[0].l[i] * g; r[i] = in[0].r[i] * g;
+            }
+            inGain = tIn;
+
+            updateFilters();
+
+            if (hpfOn) { hp1.run (l, r, n); hp2.run (l, r, n); }
+            if (lpfOn) lp.run (l, r, n);
+
+            const bool eq = eqIn.load(), dyn = dynIn.load();
+            if (dyn && dynPreEq.load()) dynamics (l, r, n);
+            if (eq) { lf.run (l, r, n); lmf.run (l, r, n); hmf.run (l, r, n); hf.run (l, r, n); }
+            if (dyn && ! dynPreEq.load()) dynamics (l, r, n);
+            if (! dyn) { compGrDb.store (0); gateGrDb.store (0); }
+
+            // console drive: a gentle, slightly asymmetric curve that only shows near full scale
+            const float k = voicing.load() == hard ? 0.10f : 0.06f;
+            for (int i = 0; i < n; ++i) { l[i] = drive (l[i], k); r[i] = drive (r[i], k); }
+        }
+
+    private:
+        double sr = 48000.0;
+        float inGain = 1.0f;
+        Biquad hp1, hp2, lp, lf, lmf, hmf, hf;
+        bool hpfOn = false, lpfOn = false, dirty = true;
+        Smoothed sHpf, sLpf, sLfDb, sLfHz, sLmfDb, sLmfHz, sLmfQ, sHmfDb, sHmfHz, sHmfQ, sHfDb, sHfHz;
+        int lastVoicing = -1; bool lastLfBell = false, lastHfBell = false;
+
+        double compEnv = 0, gateEnv = 0, compGain = 1, gateGain = 1;
+        int holdLeft = 0;
+
+        std::array<Biquad*, 7> allFilters() { return { &hp1, &hp2, &lp, &lf, &lmf, &hmf, &hf }; }
+
+        static float drive (float x, float k)
+        {
+            // x - k x^3 / 3: unity at low levels, a little odd-harmonic thickening near full scale, soft beyond 1.5
+            const float c = std::clamp (x, -1.5f, 1.5f);
+            return c - k * c * c * c / 3.0f + (x - c) * 0.1f;
+        }
+
+        void updateFilters()
+        {
+            bool moved = dirty;
+            dirty = false;
+            const int v = voicing.load();
+            const bool lb = lfBell.load() && v == hard, hb = hfBell.load() && v == hard;
+            if (v != lastVoicing || lb != lastLfBell || hb != lastHfBell) { moved = true; lastVoicing = v; lastLfBell = lb; lastHfBell = hb; }
+
+            const float hpf = hpfHz.load(), lpf = lpfHz.load();
+            if (sHpf.step (hpf > 0 ? hpf : 16.0f) | sLpf.step (lpf > 0 ? lpf : 22000.0f) || (hpf > 0) != hpfOn || (lpf > 0) != lpfOn)
+            {
+                hpfOn = hpf > 0; lpfOn = lpf > 0;
+                hp1.highPass1 (sr, clampF (sHpf.value));
+                hp2.highPass (sr, clampF (sHpf.value), 1.0);           // 6 + 12 = 18 dB/oct, slightly underdamped
+                lp.lowPass (sr, clampF (sLpf.value), 0.707);
+            }
+
+            bool eqMoved = moved;
+            eqMoved |= sLfDb.step (lfDb.load()); eqMoved |= sLfHz.step (lfHz.load());
+            eqMoved |= sLmfDb.step (lmfDb.load()); eqMoved |= sLmfHz.step (lmfHz.load()); eqMoved |= sLmfQ.step (lmfQ.load());
+            eqMoved |= sHmfDb.step (hmfDb.load()); eqMoved |= sHmfHz.step (hmfHz.load()); eqMoved |= sHmfQ.step (hmfQ.load());
+            eqMoved |= sHfDb.step (hfDb.load()); eqMoved |= sHfHz.step (hfHz.load());
+            if (! eqMoved) return;
+
+            // Soft: broad and gentle. Hard: Q narrows as you boost or cut further, shelves get a small overshoot.
+            auto q = [v] (float baseQ, float db) { return v == hard ? baseQ * (1.0 + std::abs (db) / 10.0) : baseQ * 0.8; };
+            const double shelfS = v == hard ? 1.25 : 0.8;
+            if (lb) lf.bell (sr, clampF (sLfHz.value), q (0.9f, sLfDb.value), sLfDb.value);
+            else    lf.lowShelf (sr, clampF (sLfHz.value), shelfS, sLfDb.value);
+            lmf.bell (sr, clampF (sLmfHz.value), q (sLmfQ.value, sLmfDb.value), sLmfDb.value);
+            hmf.bell (sr, clampF (sHmfHz.value), q (sHmfQ.value, sHmfDb.value), sHmfDb.value);
+            if (hb) hf.bell (sr, clampF (sHfHz.value), q (0.9f, sHfDb.value), sHfDb.value);
+            else    hf.highShelf (sr, clampF (sHfHz.value), shelfS, sHfDb.value);
+        }
+
+        float clampF (float f) const { return (float) std::clamp ((double) f, 10.0, sr * 0.45); }
+
+        void dynamics (float* l, float* r, int n)
+        {
+            // compressor: peak-sensing, soft knee, stereo-linked, automatic makeup
+            const float ratio = std::max (1.0f, compRatio.load()), th = compThreshDb.load();
+            const double att = coeffFor (compFast.load() ? 1.0 : 10.0, sr), rel = coeffFor (1000.0 * compReleaseS.load(), sr);
+            const float makeup = ratio > 1.0f ? std::max (0.0f, -th) * (1.0f - 1.0f / ratio) * 0.5f : 0.0f;
+            const float makeupG = dbToGain (makeup);
+            const float knee = 6.0f;
+
+            // gate / expander
+            const float gth = gateThreshDb.load(), range = gateRangeDb.load();
+            const bool gateOn = gth > -79.5f, exp = expander.load();
+            const double gAtt = coeffFor (0.1, sr), gRel = coeffFor (1000.0 * gateReleaseS.load(), sr);
+            const double envRel = coeffFor (20.0, sr);
+            const int hold = (int) (0.02 * sr);
+            const double floorG = dbToGain (-range);
+
+            float maxComp = 0, maxGate = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                const double x = std::max (std::abs (l[i]), std::abs (r[i]));
+
+                // gate first, on the raw level
+                double gg = 1.0;
+                if (gateOn)
+                {
+                    gateEnv = x > gateEnv ? x : x + (gateEnv - x) * envRel;
+                    const double envDb = fastToDb ((float) gateEnv);
+                    double want;
+                    if (envDb >= gth) { want = 1.0; holdLeft = hold; }
+                    else if (holdLeft > 0) { --holdLeft; want = 1.0; }
+                    else if (exp) want = std::max (floorG, (double) fastFromDb ((float) (envDb - gth)));   // 2:1 below threshold
+                    else want = floorG;
+                    gateGain = want > gateGain ? want + (gateGain - want) * gAtt : want + (gateGain - want) * gRel;
+                    gg = gateGain;
+                }
+
+                double cg = 1.0;
+                if (ratio > 1.0f)
+                {
+                    const double y = x * gg;
+                    compEnv = y > compEnv ? y + (compEnv - y) * att : y + (compEnv - y) * rel;
+                    const float e = fastToDb ((float) compEnv), over = e - th;
+                    float red = 0;
+                    if (over > knee * 0.5f) red = over * (1.0f - 1.0f / ratio);
+                    else if (over > -knee * 0.5f) { const float t = over + knee * 0.5f; red = (1.0f - 1.0f / ratio) * t * t / (2.0f * knee); }
+                    cg = fastFromDb (-red) * makeupG;
+                    maxComp = std::max (maxComp, red);
+                }
+                if (gateOn) maxGate = std::max (maxGate, -fastToDb ((float) gg));
+                const float g = (float) (gg * cg);
+                l[i] *= g; r[i] *= g;
+            }
+            compGrDb.store (maxComp);
+            gateGrDb.store (maxGate);
+        }
+    };
+
+    class GraphiteBusComp final : public Processor
+    {
+    public:
+        static constexpr float kAttackMs[]  = { 0.1f, 0.3f, 1.0f, 3.0f, 10.0f, 30.0f };
+        static constexpr float kReleaseS[]  = { 0.1f, 0.3f, 0.6f, 1.2f, -1.0f };   // -1 = auto
+        static constexpr float kRatios[]    = { 2.0f, 4.0f, 10.0f };
+
+        std::atomic<bool>  in { false };
+        std::atomic<float> threshDb { 0.0f };    // -20 .. +10
+        std::atomic<int>   ratio { 1 };          // index into kRatios
+        std::atomic<int>   attack { 3 };         // index into kAttackMs
+        std::atomic<int>   release { 4 };        // index into kReleaseS
+        std::atomic<float> makeupDb { 0.0f };    // 0 .. +15
+        std::atomic<float> grDb { 0.0f };        // meter
+
+        void prepare (double sampleRate, int) override { sr = sampleRate; env = slow = 0; gain = 1; }
+
+        void process (const StereoBuf* i, StereoBuf* o, int n) override
+        {
+            float* l = o[0].l; float* r = o[0].r;
+            for (int k = 0; k < n; ++k) { l[k] = i[0].l[k]; r[k] = i[0].r[k]; }
+            if (! in.load()) { grDb.store (0); return; }
+
+            const float th = threshDb.load(), ra = kRatios[std::clamp (ratio.load(), 0, 2)];
+            const double at = coeffFor (kAttackMs[std::clamp (attack.load(), 0, 5)], sr);
+            const float relS = kReleaseS[std::clamp (release.load(), 0, 4)];
+            const bool autoRel = relS < 0;
+            const double rel = coeffFor (1000.0 * (autoRel ? 0.1 : relS), sr), relSlow = coeffFor (1200.0, sr);
+            const float mk = dbToGain (makeupDb.load());
+            float peak = 0;
+            for (int k = 0; k < n; ++k)
+            {
+                const double x = std::max (std::abs (l[k]), std::abs (r[k]));
+                const double over = std::max (0.0, (double) fastToDb ((float) x) - th) * (1.0 - 1.0 / ra);   // wanted reduction, dB
+                // attack towards more reduction, release towards less; auto release blends a fast and a slow release
+                if (over > env) env = over + (env - over) * at;
+                else env = over + (env - over) * rel;
+                if (autoRel)
+                {
+                    slow = over > slow ? over + (slow - over) * at : over + (slow - over) * relSlow;
+                    env = std::max (env, slow * 0.6);
+                }
+                gain = fastFromDb ((float) -env) * mk;
+                l[k] *= (float) gain; r[k] *= (float) gain;
+                peak = std::max (peak, (float) env);
+            }
+            grDb.store (peak);
+        }
+
+    private:
+        double sr = 48000.0, env = 0, slow = 0, gain = 1;
+    };
+}

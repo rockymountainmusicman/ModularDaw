@@ -1,0 +1,166 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(ModularDAW VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+option(MDAW_BUILD_APP "Build the standalone app (fetches JUCE)" ON)
+
+# ---- engine tests and bench (no JUCE needed) ----
+enable_testing()
+find_package(Threads REQUIRED)
+add_executable(GraphTest tests/GraphTest.cpp)
+target_link_libraries(GraphTest PRIVATE Threads::Threads)
+target_include_directories(GraphTest PRIVATE Source tests)
+add_test(NAME GraphTest COMMAND GraphTest)
+
+add_executable(StripTest tests/StripTest.cpp)
+target_include_directories(StripTest PRIVATE Source)
+add_test(NAME StripTest COMMAND StripTest)
+if(MSVC)
+    target_compile_definitions(StripTest PRIVATE _USE_MATH_DEFINES)
+endif()
+
+add_executable(ConsoleBench bench/ConsoleBench.cpp)
+target_include_directories(ConsoleBench PRIVATE Source)
+target_link_libraries(ConsoleBench PRIVATE Threads::Threads)
+if(NOT MSVC)
+    target_compile_options(ConsoleBench PRIVATE -O2)
+else()
+    target_compile_definitions(ConsoleBench PRIVATE _USE_MATH_DEFINES)
+endif()
+
+if(NOT MDAW_BUILD_APP)
+    return()
+endif()
+
+# ---- standalone app ----
+include(FetchContent)
+FetchContent_Declare(
+    JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG 8.0.4
+    GIT_SHALLOW ON)
+FetchContent_MakeAvailable(JUCE)
+
+# NeuralAmpModelerCore for the NAM insert (pinned; only its Eigen submodule is needed). Same setup as The Workshop.
+FetchContent_Declare(NeuralAmpModelerCore
+    GIT_REPOSITORY https://github.com/sdatkinson/NeuralAmpModelerCore.git
+    GIT_TAG 98e6836298529c130241c3a54fc990a2c841f3ec
+    GIT_SUBMODULES Dependencies/eigen)
+FetchContent_GetProperties(NeuralAmpModelerCore)
+if(NOT neuralampmodelercore_POPULATED)
+    FetchContent_Populate(NeuralAmpModelerCore)
+endif()
+file(GLOB_RECURSE NAM_CORE_SRC ${neuralampmodelercore_SOURCE_DIR}/NAM/*.cpp)
+add_library(nam_core OBJECT ${NAM_CORE_SRC})
+target_include_directories(nam_core SYSTEM PUBLIC
+    ${neuralampmodelercore_SOURCE_DIR}
+    ${neuralampmodelercore_SOURCE_DIR}/Dependencies/eigen
+    ${neuralampmodelercore_SOURCE_DIR}/Dependencies/nlohmann)
+target_compile_definitions(nam_core PUBLIC NAM_SAMPLE_FLOAT)
+if(MSVC)
+    target_compile_options(nam_core PRIVATE /bigobj /O2)
+else()
+    target_compile_options(nam_core PRIVATE -O2 -w)
+endif()
+
+set(MDAW_ICON_ARGS "")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon.png")
+    set(MDAW_ICON_ARGS ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/icon.png")
+endif()
+
+juce_add_gui_app(ModularDAW
+    PRODUCT_NAME "Modular DAW"
+    COMPANY_NAME "uFx Audio"
+    BUNDLE_ID com.ufxaudio.modulardaw
+    VERSION ${PROJECT_VERSION}
+    ${MDAW_ICON_ARGS})
+
+target_sources(ModularDAW PRIVATE
+    Source/app/Main.cpp
+    Source/app/MainComponent.h
+    Source/app/Console.h
+    Source/app/PatchbayView.h
+    Source/app/TapeDeck.h
+    Source/app/InsertRack.h
+    Source/app/StripView.h
+    Source/engine/GraphiteE.h
+    Source/engine/Handoff.h
+    Source/engine/Graph.h
+    Source/engine/Engine.h
+    Source/engine/Patchbay.h
+    Source/engine/Feedback.h
+    Source/engine/ConsoleModules.h)
+
+target_include_directories(ModularDAW PRIVATE Source)
+
+target_compile_definitions(ModularDAW PRIVATE
+    MDAW_VERSION="${PROJECT_VERSION}"
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:ModularDAW,JUCE_PRODUCT_NAME>"
+    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:ModularDAW,JUCE_VERSION>")
+
+target_link_libraries(ModularDAW PRIVATE
+    nam_core
+    juce::juce_audio_utils
+    juce::juce_audio_processors
+    juce::juce_dsp
+    juce::juce_audio_formats
+    juce::juce_audio_devices
+    juce::juce_gui_basics
+    PUBLIC
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_warning_flags)
+
+# Headless check of recording and playback (needs JUCE)
+juce_add_console_app(TapeTest PRODUCT_NAME "TapeTest")
+target_sources(TapeTest PRIVATE tests/TapeTest.cpp)
+target_include_directories(TapeTest PRIVATE Source)
+target_compile_definitions(TapeTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+juce_generate_juce_header(TapeTest)
+target_link_libraries(TapeTest PRIVATE juce::juce_audio_formats juce::juce_events PUBLIC juce::juce_recommended_config_flags)
+add_test(NAME TapeTest COMMAND TapeTest)
+
+# Insert slots: IR and NAM (needs JUCE and the NAM core)
+juce_add_console_app(InsertTest PRODUCT_NAME "InsertTest")
+target_sources(InsertTest PRIVATE tests/InsertTest.cpp)
+target_include_directories(InsertTest PRIVATE Source)
+target_compile_definitions(InsertTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+    MDAW_NAM_EXAMPLE="${neuralampmodelercore_SOURCE_DIR}/example_models/wavenet.nam")
+juce_generate_juce_header(InsertTest)
+target_link_libraries(InsertTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats
+    PUBLIC juce::juce_recommended_config_flags)
+add_test(NAME InsertTest COMMAND InsertTest)
+
+# Optional ASIO (Windows), set up as in The Workshop: put the Steinberg ASIO SDK's "common" folder anywhere in this
+# repo. Without it the app uses the Windows drivers (WASAPI, with exclusive mode for low latency).
+if(WIN32)
+    target_compile_definitions(ModularDAW PRIVATE JUCE_WASAPI_EXCLUSIVE=1)
+    file(GLOB_RECURSE MDAW_ASIO_HDR "${CMAKE_CURRENT_SOURCE_DIR}/*iasiodrv.h")
+    list(FILTER MDAW_ASIO_HDR EXCLUDE REGEX "/build/")
+    if(MDAW_ASIO_HDR)
+        list(GET MDAW_ASIO_HDR 0 MDAW_ASIO_FIRST)
+        get_filename_component(MDAW_ASIO_DIR "${MDAW_ASIO_FIRST}" DIRECTORY)
+        set(MDAW_ASIO_PATCHED "${CMAKE_BINARY_DIR}/asio_patched")
+        file(REMOVE_RECURSE "${MDAW_ASIO_PATCHED}")
+        file(MAKE_DIRECTORY "${MDAW_ASIO_PATCHED}")
+        file(GLOB MDAW_ASIO_COPY "${MDAW_ASIO_DIR}/asio*.h" "${MDAW_ASIO_DIR}/iasiodrv.h" "${MDAW_ASIO_DIR}/combase.h" "${MDAW_ASIO_DIR}/wxdebug.h")
+        file(COPY ${MDAW_ASIO_COPY} DESTINATION "${MDAW_ASIO_PATCHED}")
+        if(EXISTS "${MDAW_ASIO_PATCHED}/asio.h")
+            file(READ "${MDAW_ASIO_PATCHED}/asio.h" MDAW_ASIO_TEXT)
+            string(REPLACE "typedef int32_t ASIOInt32;"   "typedef long ASIOInt32;"           MDAW_ASIO_TEXT "${MDAW_ASIO_TEXT}")
+            string(REPLACE "typedef uint32_t ASIOUInt32;" "typedef unsigned long ASIOUInt32;" MDAW_ASIO_TEXT "${MDAW_ASIO_TEXT}")
+            file(WRITE "${MDAW_ASIO_PATCHED}/asio.h" "${MDAW_ASIO_TEXT}")
+        endif()
+        target_compile_definitions(ModularDAW PRIVATE JUCE_ASIO=1 IEEE754_64FLOAT=1 NATIVE_INT64=0)
+        target_include_directories(ModularDAW PRIVATE "${MDAW_ASIO_PATCHED}")
+        message(STATUS "ASIO enabled (${MDAW_ASIO_DIR})")
+    else()
+        message(STATUS "ASIO SDK not found - building with the Windows drivers only")
+    endif()
+endif()
