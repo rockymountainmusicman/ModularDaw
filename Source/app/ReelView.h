@@ -8,15 +8,17 @@
 //   right-click    split at the playhead, bring to top, mute, remove, show the file
 //   keys           S split the selected take at the playhead, Delete remove it, M mute it, Space play / stop
 //   Ctrl + wheel   zoom in time; wheel scrolls tracks, Shift + wheel scrolls time
+//   drop WAVs      onto a track to add them as takes there (several files fill the tracks below)
 // Edits never change the WAV files: each one swaps in a new list of takes (TapeDeck.h).
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "TapeDeck.h"
+#include <limits>
 
 #if defined (__GNUC__) && ! defined (__clang__)
  #pragma GCC diagnostic ignored "-Wdangling-pointer"   // false positive from GCC 13 on the inlined take edits
 #endif
 
-class ReelContent final : public juce::Component
+class ReelContent final : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
     static constexpr int kRuler = 26, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
@@ -209,6 +211,34 @@ public:
         return false;
     }
 
+    // drop WAV files (earlier takes, or any recording) onto a track: each lands at the drop point, on top of that track
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        for (auto& f : files) if (f.endsWithIgnoreCase (".wav")) return true;
+        return false;
+    }
+
+    void filesDropped (const juce::StringArray& files, int x, int y) override
+    {
+        if (deck.isRecording()) return;
+        auto& tracks = deck.trackList();
+        int lane = (y - kRuler) / kLane;
+        if (tracks.empty() || y < kRuler) return;
+        int64_t at = sampleAt ((float) std::max (x, kNames));
+        for (auto& path : files)
+        {
+            if (! path.endsWithIgnoreCase (".wav") || lane >= (int) tracks.size()) continue;
+            auto t = deck.restoreTake (juce::File (path), at, 0, std::numeric_limits<int64_t>::max() / 4, 0, 0, false);
+            if (t == nullptr) continue;
+            auto& tr = *tracks[(size_t) lane].track;
+            auto list = std::make_shared<TakeList> (*tr.takes);
+            list->takes.push_back (t);
+            tr.publish (list);
+            ++lane;                                    // several files go onto consecutive tracks
+        }
+        repaint();
+    }
+
     // the selection must not outlive its take
     void validateSelection()
     {
@@ -374,7 +404,7 @@ public:
         viewport.setScrollBarsShown (true, true);
         addAndMakeVisible (viewport);
         hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click: bring to top.  "
-                      "S split, M mute, Delete remove.  Ctrl + wheel zooms.", juce::dontSendNotification);
+                      "S split, M mute, Delete remove.  Ctrl + wheel zooms.  Drop WAV files onto a track to bring them in.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
         hint.setFont (juce::FontOptions (12.0f));
         addAndMakeVisible (hint);
