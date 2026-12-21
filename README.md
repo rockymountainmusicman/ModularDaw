@@ -121,8 +121,10 @@ picks it. **Expand** shows its editor full size over the console, **Minimise** p
 **Byp** bypasses it. It is saved with the session. On the patchbay, **Mix ins** comes after it.
 
 **Solo and phase.** Every track, instrument and aux bus strip has **R S M** above its pan knob: record arm, solo and
-mute. While any track or instrument is soloed, the others fall silent, sends included; the aux buses keep playing, so
-a soloed track still has its reverb. Soloing a bus silences the other buses. Solos are saved with the session. Phase
+mute. Solo works the same on every strip: while anything is soloed, whatever is not soloed falls silent, sends
+included. Two exceptions keep a solo sounding as it does in the mix: a soloed track keeps the aux buses it sends to (or
+is patched into), so it still has its reverb, and a soloed aux bus keeps the tracks that feed it, so you hear the bus
+with its sources (their own direct sound included). Solos are saved with the session. Phase
 (polarity) invert is the **Ø** button beside the input gain at the top of each strip.
 
 ## Reel (timeline)
@@ -131,7 +133,8 @@ a soloed track still has its reverb. Soloing a bus silences the other buses. Sol
 **Studio layout** below; **Detach** puts it in its own window, for a second screen).
 Click or drag the ruler to move the tape. Drag a take to move it, also up or down onto another track; drag its left or
 right edge to trim; drag the small square at a top corner to set that fade. Double-click a take to bring it to the top
-of its stack. Right-click for split at the playhead, mute, remove and show the file. Keys: S split, M mute, Delete
+of its stack. Right-click for split at the playhead, mute, remove and show the file, and for tempo detection and
+quantize (below). Keys: S split, M mute, Delete
 remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop. Edits never change the WAV files.
 
 **Undo.** Ctrl Z undoes, Ctrl Y (or Ctrl Shift Z) redoes, up to 100 steps: moves, trims, splits, fades, mutes,
@@ -156,6 +159,21 @@ it); right-click the name to rename it or give it back its console name. Names a
 white line and the loop / render area in green. Drag the thumb to scroll, drag either end of it to zoom (the other end
 stays put), click elsewhere on the bar to jump there, double-click it to see everything recorded. Ctrl + wheel on the
 reel also zooms, around the mouse.
+
+### Tempo, time signature and quantize
+
+**Detect tempo and time signature** (right-click a take) listens to up to two minutes of it, finds the hits and how
+they repeat, and offers the tempo and whether it is in 3 or 4. A tempo within a quarter of a BPM of a whole number is
+taken as that number. **Use it** sets the session tempo and time signature; **Use it and line the take up** also moves
+the take so its first downbeat sits on the nearest bar line, so the grid, plugins that follow the tempo and quantize
+all agree with it. If the beat feels twice or half as fast, the box names the other tempo to type into the tempo box.
+It works best on drums, percussion and other music with clear hits, from at least four seconds of audio.
+
+**Quantize the hits to the grid** (right-click a take) finds each hit, cuts the take 3 ms before it and moves the
+pieces onto the nearest 1/4, 1/8 or 1/16 note or triplet at the session tempo, with 2 ms fades so the cuts don't click.
+**Gently** moves them 60% of the way, which keeps some of the feel. The WAV file is never changed, and the whole job is
+one Ctrl Z. Two hits on the same grid line stay together. For a multi-mic drum kit, quantize one take at a time for
+now (the pieces of each mic are cut at their own hits).
 
 ### Loop and bounce
 
@@ -330,6 +348,27 @@ It then checks the Windows settings that matter for audio: power plan, USB selec
 Click a module's tab (the small label at its top left with the arrow) to choose which module sits in that place: Console, Main output, Reel, Patchbay, Rack or 500 Lunchbox. The two swap places, and a module that was put away or in its own window comes back into the row. Dragging the tab still works too.
 
 The Main output stands at the right of the top row. Detach pops it out into its own window at the right edge of the screen, and Dock or closing the window puts it back.
+
+## Console models
+
+Click the Console's tab and pick a desk under **Console**: **Graphite E** (the default), **Albion A**, **Northgate 12**
+or **Marlow 73**. Every track, instrument and bus strip changes to that desk, and the choice is saved with the session
+and is one undo step. Each has its own look, with honest wear (scratches, hand marks, grime at the edges), and its own
+manners:
+
+- **Albion A**: beige-brown panel. Gentle 12 dB/oct high-pass, broad musical EQ (wide shelves, low-Q mids, ±15 dB), a
+  touch of air on top and a light, even saturation. No dynamics section.
+- **Northgate 12**: grey steel with chicken-head knobs and a rotary fader. Stepped presence EQ with bass and treble
+  shelves (±10 dB), a soft-knee compressor with a release that follows the music, no gate, and a slightly darker top.
+- **Marlow 73**: blue-grey with big class-A knobs. Stepped low shelf (35, 60, 110, 220 Hz), stepped mid (360 Hz to
+  7.2 kHz) whose width tightens as you push it, fixed 12 kHz high shelf, stepped high-pass (50 to 300 Hz), and the
+  rich drive with weight in the low end. No dynamics section.
+
+## File menu
+
+**File** (left of Open) has **New project** (offers to save first), **Open**, **Open recent** (the last ten sessions,
+and *Clear the list*), **Save**, **Save as**, **Show the session folder**, **Bounce** and **Exit**. New project keeps
+the console model, the audio settings and the layout, and starts an empty session with a fresh history.
 
 ## Backdrop and Show desktop
 

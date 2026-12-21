@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 
 // Modular DAW by uFx Audio: phase 1 stand-in modules (JUCE-free). A plain channel (trim, fader, pan, mute) and the mix
 // bus, so the engine and patchbay can be played through before the theme modules exist. Controls are atomics, set from
@@ -20,17 +21,21 @@ namespace mdaw
         std::atomic<bool> mute { false };
         std::atomic<float> meter { 0.0f };                                     // peak of the last block, after the fader
 
-        // Solo: while any channel sharing soloCount is soloed, the others fall silent (their sends too). The console
-        // gives tracks and instruments one count and the aux buses another, so a soloed track still reaches the reverb.
-        std::atomic<bool> solo { false };
+        // Solo: while any channel sharing soloCount is soloed, the others fall silent (their sends too), unless the
+        // console marks them as implied: a track that feeds a soloed aux bus, or a bus that a soloed track feeds, keeps
+        // playing (Console::recountSolos works that out). onSolo lets the console recount at once.
+        std::atomic<bool> solo { false }, implied { false };
         std::atomic<int>* soloCount = nullptr;
+        std::function<void()> onSolo;
         void setSolo (bool on)
         {
-            if (solo.exchange (on) != on && soloCount != nullptr) soloCount->fetch_add (on ? 1 : -1);
+            if (solo.exchange (on) == on) return;
+            if (onSolo) onSolo();
+            else if (soloCount != nullptr) soloCount->fetch_add (on ? 1 : -1);
         }
         bool silenced() const
         {
-            return mute.load() || (soloCount != nullptr && soloCount->load() > 0 && ! solo.load());
+            return mute.load() || (soloCount != nullptr && soloCount->load() > 0 && ! solo.load() && ! implied.load());
         }
 
         void process (const StereoBuf* in, StereoBuf* out, int n) override

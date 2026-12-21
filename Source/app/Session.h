@@ -139,6 +139,7 @@ namespace session
         }
         root.setAttribute ("bpm", HostPlayHead::get().bpm.load());
         root.setAttribute ("tapeMachine", c.deck.transport.machine.load());
+        root.setAttribute ("console", c.model);
         root.setAttribute ("tapeDrive", (double) c.deck.transport.machineDrive.load());
         root.setAttribute ("timeSig", juce::String (HostPlayHead::get().numerator.load()) + "/" + juce::String (HostPlayHead::get().denominator.load()));
 
@@ -289,6 +290,7 @@ namespace session
         }
         HostPlayHead::get().bpm = root.getDoubleAttribute ("bpm", 120.0);
         c.deck.transport.machine = juce::jlimit (0, (int) tape::models().size() - 1, root.getIntAttribute ("tapeMachine", 0));
+        c.setModel (root.getIntAttribute ("console", 0));
         c.deck.transport.machineDrive = (float) root.getDoubleAttribute ("tapeDrive", 0.0);
         {
             const auto sig = root.getStringAttribute ("timeSig", "4/4");
@@ -485,6 +487,7 @@ namespace session
             }
             for (auto* c : e.getChildIterator()) walk (*c);
         };
+        s << "console" << root.getIntAttribute ("console", 0) << ";";   // another console: the strips are drawn anew
         walk (root);
         return s;
     }

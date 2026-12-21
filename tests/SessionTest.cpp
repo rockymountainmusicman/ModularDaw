@@ -6,6 +6,7 @@
 #include "app/MidiTools.h"
 #include "app/History.h"
 #include "app/Latency.h"
+#include "app/Groove.h"
 #include <cstdio>
 
 static int fails = 0;
@@ -33,6 +34,84 @@ static float outLevel (Console& c)
     c.commit();
     for (int k = 0; k < 40; ++k) { c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); c.collect(); }
     return std::abs (l[N - 1]) + std::abs (r[N - 1]);
+}
+
+// the same with every device input playing (input n at 0.01 * (n + 1)), so each channel has its own level
+static float allLevel (Console& c)
+{
+    constexpr int N = 256;
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    for (int i = 0; i < Console::kDeviceInputs; ++i) std::fill (ins[(size_t) i].begin(), ins[(size_t) i].end(), 0.01f * (float) (i + 1));
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    c.commit();
+    for (int k = 0; k < 40; ++k) { c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); c.collect(); }
+    return std::abs (l[N - 1]) + std::abs (r[N - 1]);
+}
+
+// solo on every channel, in every section and on instruments sounds like muting all the others; soloing an aux bus
+// keeps the tracks that feed it (by send or by cord) and silences the rest; a soloed track keeps its buses
+static void soloEverywhere()
+{
+    Console c;
+    c.engine.prepare (48000.0, 256);
+    c.addSection ("More", 4);
+    c.addBus(); c.addBus();
+    c.addInstrument();
+    std::vector<mdaw::PlainChannel*> tracks;
+    for (auto& s : c.sections) for (auto& ch : s.channels) tracks.push_back (ch.dsp.get());
+    for (auto& i : c.instruments) tracks.push_back (i.dsp.get());
+    auto muteAllBut = [&] (size_t k) { for (size_t j = 0; j < tracks.size(); ++j) tracks[j]->mute = j != k; };
+    int bad = 0;
+    for (size_t k = 0; k < tracks.size(); ++k)
+    {
+        muteAllBut (k);
+        const float ref = allLevel (c);
+        for (auto* t : tracks) t->mute = false;
+        tracks[k]->setSolo (true);
+        const float so = allLevel (c);
+        tracks[k]->setSolo (false);
+        if (std::abs (ref - so) > 1e-4f) { ++bad; std::printf ("  track %d: alone %g, soloed %g\n", (int) k, ref, so); }
+    }
+    CHECK (bad == 0, "solo works on every track (%d wrong of %d)", bad, (int) tracks.size());
+    CHECK (c.soloAny.load() == 0, "no solos left");
+
+    // channel 3 sends to Aux 1, channel 5 is patched into Aux 2 by a cord; faders down so only the buses carry them
+    auto& three = c.sections[0].channels[3]; auto& five = c.sections[0].channels[5];
+    three.sends->levelDb[0] = 0.0f; three.sends->pre[0] = true; three.dsp->faderDb = -90.0f;
+    mdaw::Jack from, to;
+    CHECK (c.jackFromName ("out:5", true, from) && c.jackFromName ("busin:1", false, to), "jacks");
+    c.bay.patch ({ from, to });
+    c.recountSolos();
+    for (auto& b : c.buses) b.dsp->mute = true;
+    const float dry = allLevel (c);
+    c.buses[1].dsp->mute = false;
+    for (size_t j = 0; j < tracks.size(); ++j) tracks[j]->mute = tracks[j] != five.dsp.get();
+    const float aux2Ref = allLevel (c);                        // channel 5 direct, plus through Aux 2
+    for (auto* t : tracks) t->mute = false;
+    c.buses[0].dsp->mute = false;
+    const float everything = allLevel (c);
+    c.buses[0].dsp->setSolo (true);
+    for (size_t j = 0; j < tracks.size(); ++j) tracks[j]->mute = tracks[j] != three.dsp.get();
+    c.buses[1].dsp->mute = true;
+    c.buses[0].dsp->mute = false;
+    c.buses[0].dsp->setSolo (false);
+    const float aux1Ref = allLevel (c);                        // only channel 3 through Aux 1
+    for (auto* t : tracks) t->mute = false;
+    c.buses[1].dsp->mute = false;
+    c.buses[0].dsp->setSolo (true);
+    const float aux1Solo = allLevel (c);
+    CHECK (aux1Ref > 1e-3f && std::abs (aux1Solo - aux1Ref) < 1e-4f, "soloing Aux 1 plays just what feeds it (%g vs %g)", aux1Solo, aux1Ref);
+    c.buses[0].dsp->setSolo (false);
+    c.buses[1].dsp->setSolo (true);
+    const float aux2Solo = allLevel (c);
+    CHECK (std::abs (aux2Solo - aux2Ref) < 1e-4f, "soloing Aux 2 keeps the channel patched into it (%g vs %g)", aux2Solo, aux2Ref);
+    c.buses[1].dsp->setSolo (false);
+    three.dsp->setSolo (true);
+    CHECK (std::abs (allLevel (c) - aux1Ref) < 1e-4f, "a soloed track keeps the bus it sends to");
+    c.clearSolos();
+    CHECK (std::abs (allLevel (c) - everything) < 1e-4f && dry < everything, "solos cleared, all back");
+    std::printf ("solo: %d tracks, Aux 1 solo %.4f, Aux 2 solo %.4f\n", (int) tracks.size(), aux1Solo, aux2Solo);
 }
 
 // a channel's aux send reaches its bus, pre-fader sends ignore the fader, and the bus fader and mute work
@@ -84,7 +163,7 @@ static void routing()
     one.dsp->setSolo (false);
     CHECK (outLevel (s) < 1e-6f, "unsoloed: its sends are cut too");
     s.clearSolos();
-    CHECK (s.soloTracks.load() == 0 && std::abs (outLevel (s) - viaBus) < 1e-4f, "solos cleared");
+    CHECK (s.soloAny.load() == 0 && std::abs (outLevel (s) - viaBus) < 1e-4f, "solos cleared");
     s.addSection ("More", 2);
     CHECK (s.soloTracks.load() == 0, "recount after adding tracks");
 }
@@ -840,6 +919,88 @@ static void masterInsert (const juce::File& dir)
 // mix, and the lunchbox slots and the machine come back with the session
 static float rms (const float* x, int n) { double a = 0; for (int i = 0; i < n; ++i) a += (double) x[i] * x[i]; return (float) std::sqrt (a / juce::jmax (1, n)); }
 
+// tempo and meter from a click track, and audio quantize: the hits end up on the grid, in one undo step
+static std::vector<float> clicks (double sr, double bpm, int beatsPerBar, double seconds, double jitterMs, std::vector<int64_t>* at = nullptr)
+{
+    std::vector<float> x ((size_t) (sr * seconds), 0.0f);
+    juce::Random rnd (7);
+    const double beat = sr * 60.0 / bpm;
+    for (int k = 0; ; ++k)
+    {
+        const int64_t p = (int64_t) std::llround (sr * 0.5 + k * beat + (rnd.nextDouble() * 2 - 1) * jitterMs * 0.001 * sr);
+        if (p + 4000 >= (int64_t) x.size()) break;
+        if (at != nullptr) at->push_back (p);
+        const float amp = k % beatsPerBar == 0 ? 0.9f : 0.35f;
+        for (int i = 0; i < 3000; ++i)
+            x[(size_t) (p + i)] += amp * std::exp (-(float) i / 500.0f) * std::sin (2.0f * 3.14159265f * 900.0f * (float) i / (float) sr);
+    }
+    return x;
+}
+
+static void grooveTools (const juce::File& dir)
+{
+    const double sr = 48000.0;
+    const auto t4 = groove::detectTempo (clicks (sr, 120.0, 4, 30.0, 0.0), sr);
+    CHECK (std::abs (t4.bpm - 120.0) < 1.0 && t4.beatsPerBar == 4, "120 BPM in 4 (%.2f, %d)", t4.bpm, t4.beatsPerBar);
+    CHECK (std::abs (t4.downbeat - 24000) < 100, "the first bar line is the first accent (%lld)", (long long) t4.downbeat);
+    CHECK (groove::tidyBpm (t4.bpm) == 120.0 && std::abs (groove::tidyBpm (119.6) - 119.6) < 1e-9, "near-whole tempos round");
+    const auto t3 = groove::detectTempo (clicks (sr, 96.0, 3, 30.0, 0.0), sr);
+    CHECK (std::abs (t3.bpm - 96.0) < 1.0 && t3.beatsPerBar == 3, "96 BPM in 3 (%.2f, %d)", t3.bpm, t3.beatsPerBar);
+    CHECK (std::abs (t3.downbeat - 24000) < 100, "waltz bar line (%lld)", (long long) t3.downbeat);
+    const auto t7 = groove::detectTempo (clicks (sr, 137.0, 4, 30.0, 4.0), sr);
+    CHECK (std::abs (t7.bpm - 137.0) < 0.3, "137 BPM played loosely (%.2f)", t7.bpm);
+    const auto t8 = groove::detectTempo (clicks (sr, 118.0, 4, 20.0, 20.0), sr);
+    CHECK (std::abs (t8.bpm - 118.0) < 0.5, "118 BPM played very loosely (%.2f)", t8.bpm);
+
+    std::vector<int64_t> truth;
+    const auto loose = clicks (sr, 120.0, 4, 12.0, 18.0, &truth);
+    const auto found = groove::onsets (loose, sr);
+    int near = 0;
+    for (auto t : truth) for (auto f : found) if (std::abs (f - t) < (int64_t) (0.002 * sr)) { ++near; break; }
+    CHECK (near == (int) truth.size() && found.size() == truth.size(), "onsets: %d of %d found within 2 ms, %d found", near, (int) truth.size(), (int) found.size());
+
+    // quantize a loose take onto quarter notes at 120
+    const auto f = dir.getChildFile ("loose.wav");
+    {
+        f.deleteFile();
+        juce::WavAudioFormat fmt;
+        std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (f.createOutputStream().release(), sr, 1, 24, {}, 0));
+        juce::AudioBuffer<float> b (1, (int) loose.size());
+        b.copyFrom (0, 0, loose.data(), (int) loose.size());
+        w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+    }
+    Console c;
+    c.engine.prepare (sr, 256);
+    c.deck.transport.sampleRate = sr;
+    auto& tr = *c.sections[0].channels[0].tape;
+    auto t = c.deck.restoreTake (f, 0, 0, (int64_t) loose.size(), 0, 0, false);
+    auto list = std::make_shared<TakeList>(); list->takes.push_back (t); tr.publish (list);
+    c.deck.endEdit();
+    const int before = c.deck.undoSteps();
+    const int moved = groove::quantize (c.deck, tr, tr.takes->takes[0].get(), sr, 120.0, 1.0, 1.0);
+    c.deck.endEdit();
+    CHECK (moved > (int) truth.size() / 2, "quantize moved %d pieces", moved);
+    CHECK (c.deck.undoSteps() == before + 1, "quantize is one undo step");
+    CHECK (tr.takes->takes.size() == truth.size() + 1, "a piece per hit plus the lead-in (%d)", (int) tr.takes->takes.size());
+    // every hit now plays on a beat: render the track's takes and look again
+    std::vector<float> after (loose.size() + 4800, 0.0f);
+    for (auto& p : tr.takes->takes)
+    {
+        const auto a = latency::readTake (*p, p->start, p->end());
+        for (size_t i = 0; i < a.size() && (size_t) p->start + i < after.size(); ++i)
+            after[(size_t) p->start + i] = a[i] * p->gainAt (p->start + (int64_t) i);   // later pieces play over earlier
+    }
+    const auto hits = groove::onsets (after, sr);
+    const double beat = sr * 0.5;
+    double worst = 0;
+    for (auto h : hits) worst = std::max (worst, std::abs ((double) h - std::round ((double) h / beat) * beat));
+    CHECK (hits.size() == truth.size() && worst < 0.002 * sr, "after quantize: %d hits, worst %.2f ms off the grid", (int) hits.size(), worst / sr * 1000);
+    CHECK (c.deck.undo() && tr.takes->takes.size() == 1, "undo brings the one take back");
+    std::printf ("groove: %.2f very loose; ", t8.bpm);
+    std::printf ("groove: %.2f BPM in %d, %.2f in %d, %.2f loose; quantize moved %d, worst %.2f ms\n", t4.bpm, t4.beatsPerBar,
+                 t3.bpm, t3.beatsPerBar, t7.bpm, moved, worst / sr * 1000);
+}
+
 static void fiveHundredAndTape (const juce::File& dir)
 {
     const int n = 48000;
@@ -863,6 +1024,33 @@ static void fiveHundredAndTape (const juce::File& dir)
         CHECK (std::isfinite (peak) && peak < 2.0f, "%s: driven hard, the peaks are rounded (%g)", tape::models()[(size_t) m].name, peak);
     }
     CHECK (tape::Colour::latency (48000.0) == 24, "tape delay is 0.5 ms");
+
+    // every console model passes a tone at about unity with its EQ flat, and stays finite with everything turned up
+    for (int m = 0; m < mdaw::GraphiteStrip::kModels; ++m)
+    {
+        mdaw::GraphiteStrip st; st.model = m; st.prepare (48000.0, 256);
+        auto l = sine, r = sine;
+        std::vector<mdaw::StereoBuf> in (1), out (1);
+        std::vector<float> ol ((size_t) n), orr ((size_t) n);
+        for (int k = 0; k < n; k += 256)
+        {
+            const int len = juce::jmin (256, n - k);
+            in[0] = { l.data() + k, r.data() + k }; out[0] = { ol.data() + k, orr.data() + k };
+            st.process (in.data(), out.data(), len);
+        }
+        const float ratio = rms (ol.data() + n / 2, n / 2) / rms (sine.data() + n / 2, n / 2);
+        CHECK (ratio > 0.8f && ratio < 1.25f, "console %d flat: about unity (%g)", m, ratio);
+        st.lfDb = 12; st.lmfDb = -8; st.hmfDb = 10; st.hfDb = 14; st.hpfHz = 100; st.dynIn = true; st.compRatio = 8; st.compThreshDb = -30; st.inputDb = 18;
+        bool finite = true;
+        for (int k = 0; k < n; k += 256)
+        {
+            const int len = juce::jmin (256, n - k);
+            in[0] = { l.data() + k, r.data() + k }; out[0] = { ol.data() + k, orr.data() + k };
+            st.process (in.data(), out.data(), len);
+        }
+        for (auto v : ol) finite = finite && std::isfinite (v) && std::abs (v) < 20.0f;
+        CHECK (finite, "console %d stays finite pushed hard", m);
+    }
 
     for (auto kind : { "IronlinePre", "QuadEQ", "CascadeComp" })
     {
@@ -894,6 +1082,7 @@ static void fiveHundredAndTape (const juce::File& dir)
         c.lunchbox[7].rack->set (0, makeFiveHundred ("CascadeComp"));
         c.lunchbox[7].rack->units()[0]->bypassed = true;
         c.deck.transport.machine = 2; c.deck.transport.machineDrive = 3.0f;
+        c.setModel (mdaw::GraphiteStrip::marlow73);
         auto tone = std::make_shared<ToneUnit>(); tone->freq = 440.0f; tone->level = -6.0f;
         c.lunchbox[1].rack->set (0, std::make_shared<AlignUnit>());
         CHECK (c.addOutboard(), "add outboard unit");
@@ -920,6 +1109,7 @@ static void fiveHundredAndTape (const juce::File& dir)
         CHECK (c.lunchbox[7].rack->units()[0] != nullptr && c.lunchbox[7].rack->units()[0]->bypassed.load(), "bypassed compressor back in slot 8");
         CHECK (c.lunchbox[0].rack->units()[0] == nullptr, "slot 1 still empty");
         CHECK (c.deck.transport.machine.load() == 2 && std::abs (c.deck.transport.machineDrive.load() - 3.0f) < 1e-4f, "tape machine and drive");
+        CHECK (c.model == mdaw::GraphiteStrip::marlow73 && c.sections[0].channels[0].strip->model.load() == mdaw::GraphiteStrip::marlow73, "console model back");
         int cords = 0;
         for (auto& cd : c.bay.cords())
             if ((c.jackName (cd.from) == "rack:0" && c.jackName (cd.to) == "five:1") || (c.jackName (cd.from) == "five:1" && c.jackName (cd.to) == "in:1")) ++cords;
@@ -1007,10 +1197,12 @@ int main()
     undoRedo (dir, take);
     masterInsert (dir);
     fiveHundredAndTape (dir);
+    grooveTools (dir);
     consoleUndo (take);
     latencyCorrection (dir);
     dir.deleteRecursively();
     routing();
+    soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
     return fails ? 1 : 0;
 }

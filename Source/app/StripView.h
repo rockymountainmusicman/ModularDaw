@@ -28,6 +28,38 @@ namespace graphite
         {
             const auto cap = s.findColour (juce::Slider::rotarySliderFillColourId);
             const float d = (float) std::min (w, h) - 2.0f, cx = (float) x + (float) w * 0.5f, cy = (float) y + (float) h * 0.5f, rad = d * 0.5f;
+            const int style = (int) s.getProperties().getWithDefault ("knob", 0);
+            const float a = a0 + pos * (a1 - a0);
+            if (style == 1)   // chicken-head: a black bakelite pointer knob with a white line, on a round base
+            {
+                g.setColour (juce::Colour (0xff15161a)); g.fillEllipse (cx - rad * 0.8f, cy - rad * 0.8f, rad * 1.6f, rad * 1.6f);
+                juce::Path p;
+                p.startNewSubPath (0, -rad); p.lineTo (rad * 0.32f, rad * 0.2f); p.lineTo (0, rad * 0.55f); p.lineTo (-rad * 0.32f, rad * 0.2f); p.closeSubPath();
+                const auto t = juce::AffineTransform::rotation (a).translated (cx, cy);
+                g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3c42), cx, cy - rad, juce::Colour (0xff0b0b0d), cx, cy + rad, false));
+                g.fillPath (p, t);
+                g.setColour (cap.withAlpha (0.95f));
+                juce::Path line; line.addRectangle (-0.8f, -rad * 0.9f, 1.6f, rad * 0.65f);
+                g.fillPath (line, t);
+                return;
+            }
+            if (style == 2)   // a big knob with a coloured cap and a grey skirt marked with a scale (class-A module style)
+            {
+                g.setColour (juce::Colour (0xff6f7378)); g.fillEllipse (cx - rad, cy - rad, d, d);
+                g.setColour (juce::Colour (0xff2a2c30));
+                for (int k = 0; k <= 10; ++k)
+                {
+                    const float ta = a0 + (float) k / 10.0f * (a1 - a0);
+                    g.drawLine (cx + std::sin (ta) * rad * 0.82f, cy - std::cos (ta) * rad * 0.82f, cx + std::sin (ta) * rad, cy - std::cos (ta) * rad, 0.8f);
+                }
+                const float cr = rad * 0.6f;
+                g.setGradientFill (juce::ColourGradient (cap.brighter (0.3f), cx, cy - cr, cap.darker (0.5f), cx, cy + cr, false));
+                g.fillEllipse (cx - cr, cy - cr, cr * 2, cr * 2);
+                juce::Path p; p.addRoundedRectangle (-1.1f, -rad, 2.2f, rad * 0.5f, 1.0f);
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.fillPath (p, juce::AffineTransform::rotation (a).translated (cx, cy));
+                return;
+            }
             // skirt
             g.setColour (juce::Colour (0xff0e0f10)); g.fillEllipse (cx - rad, cy - rad, d, d);
             // cap
@@ -35,7 +67,6 @@ namespace graphite
             g.setGradientFill (juce::ColourGradient (cap.brighter (0.25f), cx, cy - cr, cap.darker (0.45f), cx, cy + cr, false));
             g.fillEllipse (cx - cr, cy - cr, cr * 2, cr * 2);
             // pointer
-            const float a = a0 + pos * (a1 - a0);
             juce::Path p; p.addRoundedRectangle (-1.1f, -rad, 2.2f, rad * 0.62f, 1.0f);
             g.setColour (juce::Colours::white.withAlpha (0.92f));
             g.fillPath (p, juce::AffineTransform::rotation (a).translated (cx, cy));
@@ -109,6 +140,60 @@ namespace graphite
         std::function<void()> onChange;
     };
 
+    // each console's look: panel, ink, knob caps by section, the knob style, and how worn it is
+    struct Theme
+    {
+        juce::String name;
+        juce::Colour panelTop, panelBottom, edge, ink, header, inputCap, filterCap, dynCap, gateCap, hfCap, hmfCap, lmfCap, lfCap, auxCap, panCap;
+        int knobStyle = 0;      // 0 Graphite, 1 chicken-head, 2 big class-A
+        float wear = 0.25f;     // scratches and rubbing, 0 .. 1
+    };
+    inline const Theme& theme (int model)
+    {
+        static const std::array<Theme, 4> t { {
+            { "Graphite E", juce::Colour (0xff2e3135), juce::Colour (0xff26292c), juce::Colour (0xff151618), juce::Colour (0xffa9b0b8), juce::Colour (0xff1f2124),
+              red, white, grey, green, red, green, blue, brown, yellow, blue, 0, 0.25f },
+            { "Albion A", juce::Colour (0xff8a7356), juce::Colour (0xff6e5a42), juce::Colour (0xff3a2d20), juce::Colour (0xfff1e6cf), juce::Colour (0xff4a3a2a),
+              juce::Colour (0xffb8432f), juce::Colour (0xffd9d2c0), grey, green, juce::Colour (0xffb8432f), juce::Colour (0xff2f6aa8), juce::Colour (0xff2f6aa8),
+              juce::Colour (0xff2a2a2a), juce::Colour (0xffe0b040), juce::Colour (0xffd9d2c0), 0, 0.75f },
+            { "Northgate 12", juce::Colour (0xff7b8288), juce::Colour (0xff626970), juce::Colour (0xff2b2f33), juce::Colour (0xfff2f0e8), juce::Colour (0xff3d4348),
+              juce::Colour (0xfff2f0e8), juce::Colour (0xfff2f0e8), juce::Colour (0xffe8c050), green, juce::Colour (0xfff2f0e8), juce::Colour (0xffe8c050),
+              juce::Colour (0xfff2f0e8), juce::Colour (0xfff2f0e8), juce::Colour (0xffe8c050), juce::Colour (0xfff2f0e8), 1, 0.8f },
+            { "Marlow 73", juce::Colour (0xff4f6275), juce::Colour (0xff3e4f60), juce::Colour (0xff1c242c), juce::Colour (0xffe9edf0), juce::Colour (0xff2c3946),
+              juce::Colour (0xffb02a2a), juce::Colour (0xff7a7f86), grey, green, juce::Colour (0xff3a3d42), juce::Colour (0xff3a3d42), juce::Colour (0xff3a63a8),
+              juce::Colour (0xffb02a2a), juce::Colour (0xff3a3d42), juce::Colour (0xff7a7f86), 2, 0.6f },
+        } };
+        return t[(size_t) juce::jlimit (0, 3, model)];
+    }
+
+    // scratches, rubbing and grime, the same every time for a given strip; drawn once per size
+    inline void paintWear (juce::Graphics& g, juce::Rectangle<float> b, float amount, juce::int64 seed)
+    {
+        juce::Random rnd (seed);
+        const int scratches = (int) (amount * b.getHeight() / 9.0f);
+        for (int i = 0; i < scratches; ++i)
+        {
+            const float x = b.getX() + rnd.nextFloat() * b.getWidth(), y = b.getY() + rnd.nextFloat() * b.getHeight();
+            const float len = 4.0f + rnd.nextFloat() * 22.0f, ang = (rnd.nextFloat() - 0.5f) * 1.2f + (rnd.nextBool() ? 0.0f : 1.57f);
+            g.setColour ((rnd.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha (0.05f + rnd.nextFloat() * 0.12f * amount));
+            g.drawLine (x, y, x + std::cos (ang) * len, y + std::sin (ang) * len, 0.5f + rnd.nextFloat() * 0.6f);
+        }
+        // hand wear: lighter patches where fingers rest, and darker grime at the edges
+        for (int i = 0; i < (int) (amount * 6); ++i)
+        {
+            const float cy = b.getY() + rnd.nextFloat() * b.getHeight(), r = 10.0f + rnd.nextFloat() * 18.0f;
+            g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.05f * amount), b.getCentreX(), cy,
+                                                     juce::Colours::transparentWhite, b.getCentreX() + r, cy, true));
+            g.fillEllipse (b.getCentreX() - r, cy - r, r * 2, r * 2);
+        }
+        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.25f * amount), b.getX(), b.getY(),
+                                                 juce::Colours::transparentBlack, b.getX() + 8, b.getY(), false));
+        g.fillRect (b.withWidth (8));
+        g.setGradientFill (juce::ColourGradient (juce::Colours::black.withAlpha (0.25f * amount), b.getRight(), b.getY(),
+                                                 juce::Colours::transparentBlack, b.getRight() - 8, b.getY(), false));
+        g.fillRect (b.withLeft (b.getRight() - 8));
+    }
+
     inline juce::String hz (double v) { return v >= 1000 ? juce::String (v / 1000.0, v >= 10000 ? 1 : 2) + " kHz" : juce::String ((int) std::round (v)) + " Hz"; }
     inline juce::String db (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; }
 }
@@ -148,11 +233,12 @@ public:
     {
         using namespace graphite;
         setLookAndFeel (&look());
+        const auto& th = theme (model);
 
         title.setText (name, juce::dontSendNotification);
         title.setJustificationType (juce::Justification::centred);
         title.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-        title.setColour (juce::Label::textColourId, text);
+        title.setColour (juce::Label::textColourId, th.ink);
         title.addMouseListener (this, false);
         addAndMakeVisible (title);
 
@@ -173,10 +259,10 @@ public:
         auto offOr = [] (double v, double off) { return v <= off ? juce::String ("Out") : hz (v); };
 
         // input and filters
-        knob (s.inputDb, red, -20, 20, 0, "Input gain", db);
+        knob (s.inputDb, th.inputCap, -20, 20, 0, "Input gain", db);
         sw (juce::CharPointer_UTF8 ("\xc3\x98"), s.phase, yellow, "Phase invert");
-        knob (s.hpfHz, white, 0, 350, 0, "High-pass filter, 18 dB/oct (fully left = out)", [offOr] (double v) { return offOr (v, 15.9); }, 80);
-        knob (s.lpfHz, white, 2900, 22000, 22000, "Low-pass filter, 12 dB/oct (fully right = out)",
+        knob (s.hpfHz, th.filterCap, 0, 350, 0, "High-pass filter, 18 dB/oct (fully left = out)", [offOr] (double v) { return offOr (v, 15.9); }, 80);
+        knob (s.lpfHz, th.filterCap, 2900, 22000, 22000, "Low-pass filter, 12 dB/oct (fully right = out)",
               [] (double v) { return v >= 21999 ? juce::String ("Out") : graphite::hz (v); }, 9000);
         // the filters switch out at the ends of their travel
         knobs[1]->onValueChange = [this] { strip.hpfHz = knobs[1]->getValue() < 16.0 ? 0.0f : (float) knobs[1]->getValue(); };
@@ -187,14 +273,14 @@ public:
         sw ("DYN", s.dynIn, yellow, "Dynamics in");
         sw ("FST", s.compFast, yellow, "Compressor fast attack");
         sw ("PRE", s.dynPreEq, yellow, "Dynamics before the EQ (off: after)");
-        knob (s.compRatio, grey, 1, 20, 1, "Compressor ratio (fully left = off, fully right = limit)",
+        knob (s.compRatio, th.dynCap, 1, 20, 1, "Compressor ratio (fully left = off, fully right = limit)",
               [] (double v) { return v < 1.05 ? juce::String ("Off") : v > 19.5 ? juce::String ("Limit") : juce::String (v, 1) + ":1"; }, 4);
-        knob (s.compThreshDb, grey, -30, 10, 0, "Compressor threshold", db);
-        knob (s.compReleaseS, grey, 0.1, 4, 0.3, "Compressor release", [] (double v) { return juce::String (v, 2) + " s"; }, 0.6);
-        knob (s.gateThreshDb, green, -80, 0, -80, "Gate / expander threshold (fully left = off)",
+        knob (s.compThreshDb, th.dynCap, -30, 10, 0, "Compressor threshold", db);
+        knob (s.compReleaseS, th.dynCap, 0.1, 4, 0.3, "Compressor release", [] (double v) { return juce::String (v, 2) + " s"; }, 0.6);
+        knob (s.gateThreshDb, th.gateCap, -80, 0, -80, "Gate / expander threshold (fully left = off)",
               [] (double v) { return v < -79.5 ? juce::String ("Off") : graphite::db (v); });
-        knob (s.gateRangeDb, green, 0, 40, 20, "Gate range", [] (double v) { return juce::String (v, 0) + " dB"; });
-        knob (s.gateReleaseS, green, 0.05, 4, 0.2, "Gate release", [] (double v) { return juce::String (v, 2) + " s"; }, 0.4);
+        knob (s.gateRangeDb, th.gateCap, 0, 40, 20, "Gate range", [] (double v) { return juce::String (v, 0) + " dB"; });
+        knob (s.gateReleaseS, th.gateCap, 0.05, 4, 0.2, "Gate release", [] (double v) { return juce::String (v, 2) + " s"; }, 0.4);
         sw ("EXP", s.expander, green, "Expander (2:1) instead of gate");
 
         // EQ
@@ -207,16 +293,16 @@ public:
         updateHardLabel (hard);
         sw ("BEL", s.hfBell, red, "HF bell (Hard voicing)");
         sw ("BEL", s.lfBell, brown, "LF bell (Hard voicing)");
-        knob (s.hfDb, red, -16, 16, 0, "HF gain", db);
-        knob (s.hfHz, red, 1500, 16000, 10000, "HF frequency", hz, 6000);
-        knob (s.hmfDb, green, -16, 16, 0, "HMF gain", db);
-        knob (s.hmfHz, green, 600, 7000, 3000, "HMF frequency", hz, 2500);
-        knob (s.hmfQ, green, 0.5, 2.5, 1, "HMF Q", [] (double v) { return "Q " + juce::String (v, 2); });
-        knob (s.lmfDb, blue, -16, 16, 0, "LMF gain", db);
-        knob (s.lmfHz, blue, 200, 2500, 600, "LMF frequency", hz, 800);
-        knob (s.lmfQ, blue, 0.5, 2.5, 1, "LMF Q", [] (double v) { return "Q " + juce::String (v, 2); });
-        knob (s.lfDb, brown, -16, 16, 0, "LF gain", db);
-        knob (s.lfHz, brown, 30, 450, 100, "LF frequency", hz, 120);
+        knob (s.hfDb, th.hfCap, -16, 16, 0, "HF gain", db);
+        knob (s.hfHz, th.hfCap, 1500, 16000, 10000, "HF frequency", hz, 6000);
+        knob (s.hmfDb, th.hmfCap, -16, 16, 0, "HMF gain", db);
+        knob (s.hmfHz, th.hmfCap, 600, 7000, 3000, "HMF frequency", hz, 2500);
+        knob (s.hmfQ, th.hmfCap, 0.5, 2.5, 1, "HMF Q", [] (double v) { return "Q " + juce::String (v, 2); });
+        knob (s.lmfDb, th.lmfCap, -16, 16, 0, "LMF gain", db);
+        knob (s.lmfHz, th.lmfCap, 200, 2500, 600, "LMF frequency", hz, 800);
+        knob (s.lmfQ, th.lmfCap, 0.5, 2.5, 1, "LMF Q", [] (double v) { return "Q " + juce::String (v, 2); });
+        knob (s.lfDb, th.lfCap, -16, 16, 0, "LF gain", db);
+        knob (s.lfHz, th.lfCap, 30, 450, 100, "LF frequency", hz, 120);
 
         // inserts
         for (int i = 0; i < InsertRack::kSlots; ++i)
@@ -231,7 +317,7 @@ public:
         // aux sends: level knobs, and switches that take a send from before the fader
         if (sn != nullptr)
             for (int k = 0; k < mdaw::SendNode::kSends; ++k)
-                knob (sn->levelDb[(size_t) k], yellow, -90, 6, -90, "Aux " + juce::String (k + 1) + " send (fully left = off)",
+                knob (sn->levelDb[(size_t) k], th.auxCap, -90, 6, -90, "Aux " + juce::String (k + 1) + " send (fully left = off)",
                       [] (double v) { return v <= -89.5 ? juce::String ("Off") : graphite::db (v); }, -12);
         if (sn != nullptr)
             for (int k = 0; k < mdaw::SendNode::kSends; ++k)
@@ -255,11 +341,11 @@ public:
         solo.setToggleState (ch.solo.load(), juce::dontSendNotification);
         solo.setColour (juce::TextButton::buttonOnColourId, yellow);
         solo.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
-        solo.setTooltip (juce::String (juce::CharPointer_UTF8 ("Solo: hear only the soloed tracks (aux buses keep playing, so their reverb stays). Phase invert is the \xc3\x98 button at the top.")));
+        solo.setTooltip (juce::String (juce::CharPointer_UTF8 ("Solo: hear only what is soloed. A soloed track keeps the aux buses it sends to (its reverb stays); a soloed aux bus keeps the tracks that feed it. Phase invert is the \xc3\x98 button at the top.")));
         solo.onClick = [this] { channel.setSolo (solo.getToggleState()); };
         addAndMakeVisible (solo);
 
-        knob (ch.pan, blue, -1, 1, 0, "Pan", [] (double v) {
+        knob (ch.pan, th.panCap, -1, 1, 0, "Pan", [] (double v) {
             return std::abs (v) < 0.005 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String ((int) std::round (std::abs (v) * 100)); });
         panKnob = knobs.back().get();
 
@@ -279,6 +365,7 @@ public:
         fader.setTooltip ("Fader (dB)");
         fader.onValueChange = [this] { channel.faderDb = (float) fader.getValue(); };
         addAndMakeVisible (fader);
+        applyModel();
     }
 
     ~StripView() override { setLookAndFeel (nullptr); }
@@ -299,6 +386,8 @@ public:
     void tick()
     {
         level = std::max (channel.meter.load(), level * 0.85f);
+        if (solo.getToggleState() != channel.solo.load()) solo.setToggleState (channel.solo.load(), juce::dontSendNotification);
+        if (mute.getToggleState() != channel.mute.load()) mute.setToggleState (channel.mute.load(), juce::dontSendNotification);
         compGr = std::max (strip.compGrDb.load(), compGr * 0.8f);
         gateGr = std::max (strip.gateGrDb.load(), gateGr * 0.8f);
         repaint (meterArea); repaint (grArea);
@@ -307,31 +396,44 @@ public:
     void paint (juce::Graphics& g) override
     {
         using namespace graphite;
-        auto b = getLocalBounds().toFloat().reduced (1);
-        g.setColour (panel); g.fillRoundedRectangle (b, 3);
-        g.setColour (panelEdge); g.drawRoundedRectangle (b, 3, 1);
+        const auto& th = theme (model);
+        if (backdrop.getWidth() != getWidth() || backdrop.getHeight() != getHeight())
+        {
+            backdrop = juce::Image (juce::Image::ARGB, std::max (1, getWidth()), std::max (1, getHeight()), true, juce::SoftwareImageType());
+            juce::Graphics bg (backdrop);
+            auto b = getLocalBounds().toFloat().reduced (1);
+            bg.setGradientFill (juce::ColourGradient (th.panelTop, 0, b.getY(), th.panelBottom, 0, b.getBottom(), false));
+            bg.fillRoundedRectangle (b, 3);
+            bg.reduceClipRegion (b.toNearestInt());
+            paintWear (bg, b, th.wear, title.getText().hashCode64() + model * 7919);
+            bg.setColour (th.edge); bg.drawRoundedRectangle (b, 3, 1);
+        }
+        g.drawImageAt (backdrop, 0, 0);
 
         g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
         for (auto& [r, label] : headers)
         {
-            g.setColour (juce::Colour (0xff1f2124)); g.fillRect (r);
-            g.setColour (dim); g.drawText (label, r, juce::Justification::centred);
+            g.setColour (th.header.withAlpha (0.85f)); g.fillRect (r);
+            g.setColour (th.ink); g.drawText (label, r, juce::Justification::centred);
         }
-        for (auto& [r, label] : rowLabels) { g.setColour (dim); g.drawText (label, r, juce::Justification::centred); }
+        for (auto& [r, label] : rowLabels) { g.setColour (th.ink); g.drawText (label, r, juce::Justification::centred); }
         g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
-        g.setColour (dim);
+        g.setColour (th.ink.withAlpha (0.85f));
         for (int i = 0; i < (int) knobs.size() && i < knobLabels.size(); ++i)
         {
+            if (! shownK ((size_t) i)) continue;
             auto kb = knobs[(size_t) i]->getBounds();
             g.drawText (knobLabels[i], kb.getX() - 8, kb.getBottom(), kb.getWidth() + 16, 10, juce::Justification::centred);
         }
 
         // gain reduction: comp (yellow) and gate (green), 0 to 20 dB down
+        if (! grArea.isEmpty()) {
         g.setColour (juce::Colour (0xff101113)); g.fillRect (grArea);
         auto gr = grArea.toFloat().reduced (1);
         auto top = gr.removeFromTop (gr.getHeight() * 0.5f);
         g.setColour (yellow); g.fillRect (top.withWidth (top.getWidth() * juce::jlimit (0.0f, 1.0f, compGr / 20.0f)));
         g.setColour (green);  g.fillRect (gr.withWidth (gr.getWidth() * juce::jlimit (0.0f, 1.0f, gateGr / 20.0f)));
+        }
 
         g.setColour (juce::Colour (0xff101113)); g.fillRect (meterArea);
         const float d = level > 0 ? 20.0f * std::log10 (level) : -90.0f;
@@ -352,50 +454,57 @@ public:
         title.setBounds (r.removeFromTop (18));
 
         // knob rows shrink on short screens, and the fader always keeps at least kMinFader
-        const int row = std::clamp ((getHeight() - fixedHeight()) / knobRows(), kMinRow, 40);
+        // the vintage desks have fewer controls, so their knobs get the room and come out bigger
+        const int rowsUsed = model == mdaw::GraphiteStrip::albionA ? 10 : model == mdaw::GraphiteStrip::northgate12 ? 11
+                           : model == mdaw::GraphiteStrip::marlow73 ? 9 : knobRows();
+        const int row = std::clamp ((getHeight() - fixedHeight()) / rowsUsed, kMinRow, model == mdaw::GraphiteStrip::graphiteE ? 40 : 52);
         const int lab = 10;                                                // room for the label under each knob
         int ki = 0, si = 0;
         auto header = [&] (const juce::String& s) { headers.push_back ({ r.removeFromTop (12), s }); r.removeFromTop (1); };
+        // a row of knobs (or switches); the ones this console lacks are skipped, and a row with none takes no room
         auto knobRow = [&] (int count, const juce::String& label = {})
         {
+            std::vector<size_t> on;
+            for (int c = 0; c < count; ++c) { const auto k = (size_t) ki++; if (shownK (k)) on.push_back (k); else knobs[k]->setBounds ({}); }
+            if (on.empty()) return juce::Rectangle<int>();
             auto line = r.removeFromTop (row);
             if (label.isNotEmpty()) rowLabels.push_back ({ line.removeFromLeft (14).toNearestInt(), label });
             const int w = line.getWidth() / 2;
-            for (int c = 0; c < count; ++c) knobs[(size_t) ki++]->setBounds (line.removeFromLeft (w).withTrimmedBottom (lab).reduced (1));
+            for (auto k : on) knobs[k]->setBounds (line.removeFromLeft (w).withTrimmedBottom (lab).reduced (1));
             return line;
         };
         auto switchRow = [&] (int count)
         {
+            std::vector<size_t> on;
+            for (int c = 0; c < count; ++c) { const auto k = (size_t) si++; if (shownS (k)) on.push_back (k); else switches[k]->setBounds ({}); }
+            if (on.empty()) return;
             auto line = r.removeFromTop (16);
-            const int w = line.getWidth() / count;
-            for (int c = 0; c < count; ++c) switches[(size_t) si++]->setBounds (line.removeFromLeft (w).reduced (1, 0));
+            const int w = line.getWidth() / (int) on.size();
+            for (auto k : on) switches[k]->setBounds (line.removeFromLeft (w).reduced (1, 0));
             r.removeFromTop (2);
         };
-
-        // input: gain knob + phase switch
+        auto knobAndSwitch = [&] (int width)
         {
+            const auto k = (size_t) ki++, w = (size_t) si++;
+            if (! shownK (k) && ! shownS (w)) { knobs[k]->setBounds ({}); switches[w]->setBounds ({}); return; }
             auto line = r.removeFromTop (row);
-            knobs[(size_t) ki++]->setBounds (line.removeFromLeft (line.getWidth() / 2).withTrimmedBottom (lab).reduced (1));
-            switches[(size_t) si++]->setBounds (line.withTrimmedBottom (lab).withSizeKeepingCentre (26, 16));
-        }
-        header ("FILTERS");
+            knobs[k]->setBounds (line.removeFromLeft (line.getWidth() / 2).withTrimmedBottom (lab).reduced (1));
+            switches[w]->setBounds (line.withTrimmedBottom (lab).withSizeKeepingCentre (width, 16));
+        };
+
+        knobAndSwitch (26);                            // input: gain knob + phase switch
+        header (shownK (2) ? "FILTERS" : "FILTER");
         knobRow (2);
-        header ("DYNAMICS");
+        grArea = {};
+        if (shownS (1)) header (dynHeader);
         switchRow (3);
         knobRow (2);                                   // ratio, threshold
-        {
-            auto rest = knobRow (1);                   // release ...
-            (void) rest;
-            auto line = juce::Rectangle<int> (knobs[(size_t) ki - 1]->getRight() + 4, knobs[(size_t) ki - 1]->getBounds().getCentreY() - 6, 30, 12);
-            grArea = line;                             // ... and the gain-reduction meter beside it
-        }
+        knobRow (1);                                   // release ...
+        if (shownK (5))                                // ... and the gain-reduction meter beside it
+            grArea = juce::Rectangle<int> (knobs[5]->getRight() + 4, knobs[5]->getBounds().getCentreY() - 6, 30, 12);
         knobRow (2);                                   // gate threshold, range
-        {
-            auto line = r.removeFromTop (row);
-            knobs[(size_t) ki++]->setBounds (line.removeFromLeft (line.getWidth() / 2).withTrimmedBottom (lab).reduced (1));
-            switches[(size_t) si++]->setBounds (line.withTrimmedBottom (lab).withSizeKeepingCentre (30, 16));
-        }
-        header ("EQ");
+        knobAndSwitch (30);                            // gate release, expander
+        header (eqHeader);
         switchRow (2);                                 // EQ in, voicing
         switchRow (2);                                 // HF bell, LF bell
         knobRow (2);                                   // HF
@@ -431,6 +540,61 @@ public:
 
 private:
     mdaw::GraphiteStrip& strip;
+    const int model = juce::jlimit (0, mdaw::GraphiteStrip::kModels - 1, strip.model.load());
+    std::vector<bool> knobOff, switchOff;   // parts this console doesn't have
+    juce::String dynHeader = "DYNAMICS", eqHeader = "EQ";
+    juce::Image backdrop;                   // the worn panel, drawn once per size
+
+    // the console's own layout of the same controls: what it lacks is hidden, its names and its steps are shown
+    void applyModel()
+    {
+        using M = mdaw::GraphiteStrip;
+        knobOff.assign (knobs.size(), false); switchOff.assign (switches.size(), false);
+        auto hideK = [this] (std::initializer_list<int> ks) { for (int k : ks) { knobOff[(size_t) k] = true; knobs[(size_t) k]->setVisible (false); } };
+        auto hideS = [this] (std::initializer_list<int> ks) { for (int k : ks) { switchOff[(size_t) k] = true; switches[(size_t) k]->setVisible (false); } };
+        auto label = [this] (int k, const juce::String& t) { knobLabels.set (k, t); };
+        // knobs: 0 in, 1 hpf, 2 lpf, 3 ratio, 4 thresh, 5 rel, 6 gate, 7 range, 8 g rel, 9 hf, 10 hf Hz, 11 hmf, 12 hmf Hz,
+        // 13 hmf Q, 14 lmf, 15 lmf Hz, 16 lmf Q, 17 lf, 18 lf Hz. Switches: 0 phase, 1 dyn, 2 fast, 3 pre, 4 exp, 5 eq,
+        // 6 voicing, 7 hf bell, 8 lf bell
+        const auto& th = graphite::theme (model);
+        for (auto& k : knobs) k->getProperties().set ("knob", th.knobStyle);
+        if (model == M::albionA)
+        {
+            hideK ({ 3, 4, 5, 6, 7, 8, 13, 16 }); hideS ({ 1, 2, 3, 4, 6, 7, 8 });
+            label (9, "HIGH"); label (11, "HI MID"); label (14, "LO MID"); label (17, "LOW");
+            eqHeader = "EQUALISER";
+        }
+        else if (model == M::northgate12)
+        {
+            hideK ({ 6, 7, 8, 13, 14, 15, 16 }); hideS ({ 3, 4, 6, 7, 8 });
+            label (3, "RATIO"); label (4, "LEVEL"); label (5, "RECOV");
+            label (9, "TREBLE"); label (11, "PRES"); label (12, "STEP"); label (17, "BASS");
+            switches[1]->setButtonText ("LIMIT"); switches[2]->setButtonText ("FAST");
+            knobs[12]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kPresenceHz, (float) v)); };
+            dynHeader = "LIMITER"; eqHeader = "TONE";
+        }
+        else if (model == M::marlow73)
+        {
+            hideK ({ 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 16 }); hideS ({ 1, 2, 3, 4, 6, 7, 8 });
+            label (9, "12K"); label (14, "MID"); label (15, "kHz"); label (17, "LOW"); label (18, "Hz");
+            knobs[15]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kMarlowMidHz, (float) v)); };
+            knobs[18]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kMarlowLfHz, (float) v)); };
+            knobs[1]->textFn = [] (double v) { return v < 16 ? juce::String ("Out") : graphite::hz (M::nearest (M::kMarlowHpfHz, (float) v)); };
+        }
+        if (model == M::northgate12)   // its chunky rotary channel fader
+        {
+            fader.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+            fader.getProperties().set ("knob", 1);
+            fader.setColour (juce::Slider::rotarySliderFillColourId, th.ink);
+        }
+        for (auto& b : switches)
+        {
+            b->setColour (juce::TextButton::buttonColourId, th.header.brighter (0.15f));
+            b->setColour (juce::TextButton::textColourOffId, th.ink);
+        }
+    }
+    bool shownK (size_t k) const { return k >= knobOff.size() || ! knobOff[k]; }
+    bool shownS (size_t k) const { return k >= switchOff.size() || ! switchOff[k]; }
     InsertRack& rack;
     mdaw::PlainChannel& channel;
     TapeTrack* tape;

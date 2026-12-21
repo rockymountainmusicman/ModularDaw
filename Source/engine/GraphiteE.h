@@ -138,6 +138,32 @@ namespace mdaw
     {
     public:
         enum Voicing { soft = 0, hard = 1 };
+        // The console the strip sounds like (picked for the whole console, not saved per strip):
+        //   Graphite E   the in-line desk above
+        //   Albion A     a 1970s British studio desk: no dynamics, broad sweepable mids, shelves with a
+        //                musical overshoot, 12 dB/oct high-pass, a rich transformer preamp
+        //   Northgate 12 a late-60s studio desk in the British large-studio style: Bass and Treble shelves, a
+        //                stepped Presence boost or cut, a limiter-compressor on every channel, crisp solid-state drive
+        //   Marlow 73    a classic class-A module style: stepped inductor EQ (LF shelf, one mid bell, a fixed 12 kHz
+        //                shelf), stepped high-pass, heavy transformer colour with a low-end bump, no dynamics
+        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3 };
+        static constexpr int kModels = 4;
+        std::atomic<int> model { graphiteE };
+
+        // the stepped switch positions of the models that have them
+        static constexpr std::array<float, 8> kPresenceHz { 500, 800, 1200, 1800, 2800, 4200, 6500, 10000 };
+        static constexpr std::array<float, 4> kMarlowLfHz { 35, 60, 110, 220 };
+        static constexpr std::array<float, 6> kMarlowMidHz { 360, 700, 1600, 3200, 4800, 7200 };
+        static constexpr std::array<float, 4> kMarlowHpfHz { 50, 80, 160, 300 };
+        template <size_t N> static float nearest (const std::array<float, N>& a, float v)
+        {
+            float best = a[0];
+            for (auto x : a) if (std::abs (std::log (x / std::max (1.0f, v))) < std::abs (std::log (best / std::max (1.0f, v)))) best = x;
+            return best;
+        }
+        // whether this model has the part at all (the panel hides what it doesn't have)
+        static bool hasDynamics (int m) { return m == graphiteE || m == northgate12; }
+        static bool hasGate (int m) { return m == graphiteE; }
 
         // input
         std::atomic<float> inputDb { 0.0f };            // -20 .. +20
@@ -187,6 +213,7 @@ namespace mdaw
             dirty = true;
             compEnv = gateEnv = 0; compGain = gateGain = 1; holdLeft = 0;
             driveL.reset(); driveR.reset();
+            lastModel = -1; dcL = dcR = 0;
         }
 
         void process (const StereoBuf* in, StereoBuf* out, int n) override
@@ -202,25 +229,39 @@ namespace mdaw
             }
             inGain = tIn;
 
+            const int m = std::clamp (model.load(), 0, kModels - 1);
+            if (m != lastModel) { lastModel = m; dirty = true; setTone (m); }
             updateFilters();
 
-            if (hpfOn) { hp1.run (l, r, n); hp2.run (l, r, n); }
+            if (hpfOn) { if (m != albionA) hp1.run (l, r, n); hp2.run (l, r, n); }   // Albion: 12 dB/oct
             if (lpfOn) lp.run (l, r, n);
 
-            const bool eq = eqIn.load(), dyn = dynIn.load();
+            const bool eq = eqIn.load(), dyn = dynIn.load() && hasDynamics (m);
             if (dyn && dynPreEq.load()) dynamics (l, r, n);
             if (eq) { lf.run (l, r, n); lmf.run (l, r, n); hmf.run (l, r, n); hf.run (l, r, n); }
             if (dyn && ! dynPreEq.load()) dynamics (l, r, n);
             if (! dyn) { compGrDb.store (0); gateGrDb.store (0); }
 
             // console drive: a gentle curve that only shows near full scale (drive (x, k)), alias-suppressed
-            const float k = voicing.load() == hard ? 0.10f : 0.06f;
+            const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? 0.14f : voicing.load() == hard ? 0.10f : 0.06f;
             for (auto* d : { &driveL, &driveR })
                 if (d->curve.k != (double) k) { d->curve.k = k; d->curveChanged(); }
             for (int i = 0; i < n; ++i)
             {
                 l[i] += (float) driveL.process (l[i]);
                 r[i] += (float) driveR.process (r[i]);
+            }
+            // the transformer models: a little even-harmonic lean (with its DC taken out) and their fixed tone
+            if (m != graphiteE)
+            {
+                const float a = m == marlow73 ? 0.07f : m == albionA ? 0.045f : 0.015f;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float yl = l[i] + a * l[i] * l[i], yr = r[i] + a * r[i] * r[i];
+                    dcL += (yl - dcL) * dcCoef; dcR += (yr - dcR) * dcCoef;
+                    l[i] = yl - dcL; r[i] = yr - dcR;
+                }
+                tone.run (l, r, n);
             }
         }
 
@@ -231,8 +272,22 @@ namespace mdaw
         bool hpfOn = false, lpfOn = false, dirty = true;
         Smoothed sHpf, sLpf, sLfDb, sLfHz, sLmfDb, sLmfHz, sLmfQ, sHmfDb, sHmfHz, sHmfQ, sHfDb, sHfHz;
         int lastVoicing = -1; bool lastLfBell = false, lastHfBell = false;
+        int lastModel = -1;
+        Biquad tone;                      // a model's fixed colour: Marlow's low bump, Albion's air, Northgate's softer top
+        float dcL = 0, dcR = 0, dcCoef = 0.0007f;
+
+        void setTone (int m)
+        {
+            tone.reset();
+            dcCoef = (float) (1.0 - std::exp (-2.0 * kPi * 5.0 / sr));
+            if (m == marlow73) tone.lowShelf (sr, 70.0, 0.9, 0.8);
+            else if (m == albionA) tone.highShelf (sr, 12000.0, 0.7, 0.6);
+            else if (m == northgate12) tone.lowPass (sr, std::min (19000.0, sr * 0.45), 0.6);
+            else tone.setIdentity();
+        }
 
         double compEnv = 0, gateEnv = 0, compGain = 1, gateGain = 1;
+        float lastRed = 0;
         int holdLeft = 0;
         ufx::adaa::Shaper<DriveResidual> driveL, driveR;
 
@@ -253,7 +308,10 @@ namespace mdaw
             const bool lb = lfBell.load() && v == hard, hb = hfBell.load() && v == hard;
             if (v != lastVoicing || lb != lastLfBell || hb != lastHfBell) { moved = true; lastVoicing = v; lastLfBell = lb; lastHfBell = hb; }
 
-            const float hpf = hpfHz.load(), lpf = lpfHz.load();
+            const int m = std::clamp (model.load(), 0, kModels - 1);
+            float hpf = hpfHz.load();
+            const float lpf = lpfHz.load();
+            if (m == marlow73 && hpf > 0) hpf = nearest (kMarlowHpfHz, hpf);
             if (sHpf.step (hpf > 0 ? hpf : 16.0f) | sLpf.step (lpf > 0 ? lpf : 22000.0f) || (hpf > 0) != hpfOn || (lpf > 0) != lpfOn)
             {
                 hpfOn = hpf > 0; lpfOn = lpf > 0;
@@ -262,12 +320,54 @@ namespace mdaw
                 lp.lowPass (sr, clampF (sLpf.value), 0.707);
             }
 
+            // each model reads the same EQ controls its own way
+            float lfF = lfHz.load(), lmfF = lmfHz.load(), hmfF = hmfHz.load(), hfF = hfHz.load();
+            float lfG = lfDb.load(), lmfG = lmfDb.load(), hmfG = hmfDb.load(), hfG = hfDb.load();
+            if (m == northgate12)
+            {
+                hmfF = nearest (kPresenceHz, hmfF); lmfG = 0;
+                lfG = std::clamp (lfG, -10.0f, 10.0f); hfG = std::clamp (hfG, -10.0f, 10.0f); hmfG = std::clamp (hmfG, -10.0f, 10.0f);
+            }
+            else if (m == marlow73)
+            {
+                lfF = nearest (kMarlowLfHz, lfF); lmfF = nearest (kMarlowMidHz, lmfF); hfF = 12000; hmfG = 0;
+            }
+            else if (m == albionA)
+            {
+                lfG = std::clamp (lfG, -15.0f, 15.0f); lmfG = std::clamp (lmfG, -15.0f, 15.0f);
+                hmfG = std::clamp (hmfG, -15.0f, 15.0f); hfG = std::clamp (hfG, -15.0f, 15.0f);
+            }
             bool eqMoved = moved;
-            eqMoved |= sLfDb.step (lfDb.load()); eqMoved |= sLfHz.step (lfHz.load());
-            eqMoved |= sLmfDb.step (lmfDb.load()); eqMoved |= sLmfHz.step (lmfHz.load()); eqMoved |= sLmfQ.step (lmfQ.load());
-            eqMoved |= sHmfDb.step (hmfDb.load()); eqMoved |= sHmfHz.step (hmfHz.load()); eqMoved |= sHmfQ.step (hmfQ.load());
-            eqMoved |= sHfDb.step (hfDb.load()); eqMoved |= sHfHz.step (hfHz.load());
+            eqMoved |= sLfDb.step (lfG); eqMoved |= sLfHz.step (lfF);
+            eqMoved |= sLmfDb.step (lmfG); eqMoved |= sLmfHz.step (lmfF); eqMoved |= sLmfQ.step (lmfQ.load());
+            eqMoved |= sHmfDb.step (hmfG); eqMoved |= sHmfHz.step (hmfF); eqMoved |= sHmfQ.step (hmfQ.load());
+            eqMoved |= sHfDb.step (hfG); eqMoved |= sHfHz.step (hfF);
             if (! eqMoved) return;
+
+            if (m == albionA)   // broad fixed-width mids, shelves that overshoot a little the way that desk's do
+            {
+                lf.lowShelf (sr, clampF (sLfHz.value), 1.4, sLfDb.value);
+                lmf.bell (sr, clampF (sLmfHz.value), 0.75, sLmfDb.value);
+                hmf.bell (sr, clampF (sHmfHz.value), 0.75, sHmfDb.value);
+                hf.highShelf (sr, clampF (sHfHz.value), 1.4, sHfDb.value);
+                return;
+            }
+            if (m == northgate12)   // gentle shelves and a broad presence lift
+            {
+                lf.lowShelf (sr, clampF (sLfHz.value), 0.6, sLfDb.value);
+                lmf.setIdentity();
+                hmf.bell (sr, clampF (sHmfHz.value), 0.9, sHmfDb.value);
+                hf.highShelf (sr, clampF (sHfHz.value), 0.6, sHfDb.value);
+                return;
+            }
+            if (m == marlow73)   // inductor-style: the shelf dips just before it lifts, the mid widens as it boosts
+            {
+                lf.lowShelf (sr, clampF (sLfHz.value), 1.6, sLfDb.value);
+                lmf.bell (sr, clampF (sLmfHz.value), 0.8 + std::abs (sLmfDb.value) / 30.0, sLmfDb.value);
+                hmf.setIdentity();
+                hf.highShelf (sr, 12000.0 > sr * 0.45 ? sr * 0.45 : 12000.0, 0.8, sHfDb.value);
+                return;
+            }
 
             // Soft: broad and gentle. Hard: Q narrows as you boost or cut further, shelves get a small overshoot.
             auto q = [v] (float baseQ, float db) { return v == hard ? baseQ * (1.0 + std::abs (db) / 10.0) : baseQ * 0.8; };
@@ -285,14 +385,16 @@ namespace mdaw
         void dynamics (float* l, float* r, int n)
         {
             // compressor: peak-sensing, soft knee, stereo-linked, automatic makeup
+            const bool ng = model.load() == northgate12;   // Northgate: a wide-kneed limiter-compressor that lets go slowly after hard work
             const float ratio = std::max (1.0f, compRatio.load()), th = compThreshDb.load();
-            const double att = coeffFor (compFast.load() ? 1.0 : 10.0, sr), rel = coeffFor (1000.0 * compReleaseS.load(), sr);
+            const double att = coeffFor (compFast.load() ? (ng ? 0.4 : 1.0) : (ng ? 4.0 : 10.0), sr);
+            const double relBase = 1000.0 * compReleaseS.load(), relFixed = coeffFor (relBase, sr);
             const float makeup = ratio > 1.0f ? std::max (0.0f, -th) * (1.0f - 1.0f / ratio) * 0.5f : 0.0f;
             const float makeupG = dbToGain (makeup);
-            const float knee = 6.0f;
+            const float knee = ng ? 12.0f : 6.0f;
 
             // gate / expander
-            const float gth = gateThreshDb.load(), range = gateRangeDb.load();
+            const float gth = ng ? -80.0f : gateThreshDb.load(), range = gateRangeDb.load();
             const bool gateOn = gth > -79.5f, exp = expander.load();
             const double gAtt = coeffFor (0.1, sr), gRel = coeffFor (1000.0 * gateReleaseS.load(), sr);
             const double envRel = coeffFor (20.0, sr);
@@ -323,12 +425,14 @@ namespace mdaw
                 if (ratio > 1.0f)
                 {
                     const double y = x * gg;
+                    const double rel = ng ? coeffFor (relBase * (1.0 + (double) lastRed / 6.0), sr) : relFixed;
                     compEnv = y > compEnv ? y + (compEnv - y) * att : y + (compEnv - y) * rel;
                     const float e = fastToDb ((float) compEnv), over = e - th;
                     float red = 0;
                     if (over > knee * 0.5f) red = over * (1.0f - 1.0f / ratio);
                     else if (over > -knee * 0.5f) { const float t = over + knee * 0.5f; red = (1.0f - 1.0f / ratio) * t * t / (2.0f * knee); }
                     cg = fastFromDb (-red) * makeupG;
+                    lastRed = red;
                     maxComp = std::max (maxComp, red);
                 }
                 if (gateOn) maxGate = std::max (maxGate, -fastToDb ((float) gg));

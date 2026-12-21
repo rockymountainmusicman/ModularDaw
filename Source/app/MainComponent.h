@@ -18,6 +18,7 @@
 #include "MasterInsert.h"
 #include "History.h"
 #include "Latency.h"
+#include "Groove.h"
 #include "Loupe.h"
 #include "LunchboxView.h"
 
@@ -443,6 +444,9 @@ public:
         autoB.onClick = [this] { autoSaveMenu(); };
         addAndMakeVisible (autoB);
         setAutoSave (loadAutoSave());
+        fileB.setTooltip ("File: new project, open, open recent, save, save as, bounce, exit");
+        fileB.onClick = [this] { fileMenu(); };
+        addAndMakeVisible (fileB);
         openB.setTooltip ("Open a saved session (Ctrl O)");
         openB.onClick = [this] { openSession(); };
         for (auto* b : { &saveB, &openB }) addAndMakeVisible (*b);
@@ -583,6 +587,7 @@ public:
         mainPanel.addAndMakeVisible (masterInsert->plateView());
         addChildComponent (masterInsert->panelView());
         setupModules();
+        blankSession = session::toXml (console, inserts, juce::File::getSpecialLocation (juce::File::tempDirectory));
         history.onRestored = [this] (bool rebuilt)
         {
             if (rebuilt) editors.clear();   // the piano rolls belonged to the tracks that were rebuilt
@@ -660,6 +665,8 @@ public:
         head.removeFromLeft (4);
         latencyB.setBounds (head.removeFromLeft (76));
         head.removeFromLeft (8);
+        fileB.setBounds (head.removeFromLeft (52));
+        head.removeFromLeft (4);
         openB.setBounds (head.removeFromLeft (60));
         head.removeFromLeft (4);
         saveB.setBounds (head.removeFromLeft (60));
@@ -733,7 +740,7 @@ private:
     juce::Rectangle<int> deskArea, mainArea;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, latencyB { "Latency" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" }, fileB { "File" };
     juce::File sessionFile;
     bool sessionNamed = false;   // opened, or saved under a name (until then, auto save keeps it in a dated folder)
     std::unique_ptr<juce::FileChooser> sessionChooser;
@@ -746,8 +753,99 @@ private:
         juce::String err;
         if (! session::save (console, inserts, sessionFile, err)) { info ("Save", err); return; }
         lastSave = juce::Time::getMillisecondCounter();
+        addRecent (sessionFile);
         flash ("Saved " + sessionFile.getParentDirectory().getFileName());
         if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + sessionFile.getParentDirectory().getFileName());
+    }
+
+    // ---- the File menu ----
+    static juce::File recentFile() { return stateFile().getSiblingFile ("recent.txt"); }
+    static juce::StringArray recentList()
+    {
+        juce::StringArray a;
+        for (auto& l : juce::StringArray::fromLines (recentFile().loadFileAsString()))
+            if (l.trim().isNotEmpty() && juce::File (l.trim()).existsAsFile()) a.addIfNotAlreadyThere (l.trim());
+        return a;
+    }
+    static void addRecent (const juce::File& f)
+    {
+        auto a = recentList();
+        a.removeString (f.getFullPathName());
+        a.insert (0, f.getFullPathName());
+        while (a.size() > 10) a.remove (a.size() - 1);
+        recentFile().getParentDirectory().createDirectory();
+        recentFile().replaceWithText (a.joinIntoString ("\n"));
+    }
+
+    void fileMenu()
+    {
+        juce::PopupMenu m, recent;
+        for (auto& path : recentList())
+        {
+            const juce::File f (path);
+            recent.addItem (f.getParentDirectory().getFileName() + "   (" + f.getParentDirectory().getParentDirectory().getFullPathName() + ")",
+                            [this, f] { if (! console.deck.isRecording()) openSessionFile (f); });
+        }
+        if (recent.getNumItems() > 0) { recent.addSeparator(); recent.addItem ("Clear the list", [] { recentFile().deleteFile(); }); }
+        m.addItem ("New project", [this] { askNewProject(); });
+        m.addItem ("Open...    Ctrl O", [this] { openSession(); });
+        m.addSubMenu ("Open recent", recent, recent.getNumItems() > 0);
+        m.addSeparator();
+        m.addItem ("Save    Ctrl S", [this] { saveSession(); });
+        m.addItem ("Save as...    Ctrl Shift S", [this] { saveSessionAs(); });
+        m.addItem ("Show the session folder", sessionFile.existsAsFile(), false, [this] { sessionFile.revealToUser(); });
+        m.addSeparator();
+        m.addItem ("Bounce...", [this] { bounceMenu(); });
+        m.addSeparator();
+        m.addItem ("Exit", [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileB));
+    }
+
+    void askNewProject()
+    {
+        if (console.deck.isRecording()) { info ("New project", "Stop recording first."); return; }
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "New project",
+            "Start a new, empty project? Save the current one first?", "Save, then new", "New without saving", "Cancel", this,
+            juce::ModalCallbackFunction::create ([this] (int r)
+            {
+                if (r == 0) return;   // cancel
+                if (r == 1)
+                {
+                    if (sessionFile == juce::File()) sessionFile = session::folderFor (console).getChildFile (session::kFileName);
+                    juce::String err;
+                    if (! session::save (console, inserts, sessionFile, err)) { info ("New project", "Couldn't save first: " + err); return; }
+                    addRecent (sessionFile);
+                }
+                newProject();
+            }));
+    }
+
+    // the console as it was when the app opened: eight tracks, nothing loaded; takes go in a new dated folder
+    std::unique_ptr<juce::XmlElement> blankSession;
+    void newProject()
+    {
+        if (blankSession == nullptr) return;
+        const int keepModel = console.model;
+        console.deck.stop();
+        inserts.closeAll();
+        juce::StringArray warnings;
+        session::fromXml (console, inserts, *blankSession, juce::File::getSpecialLocation (juce::File::tempDirectory), warnings);
+        console.deck.setFolder (juce::File());
+        console.deck.transport.loopOn = false;
+        console.deck.transport.loopStart = 0; console.deck.transport.loopEnd = 0;
+        console.deck.locate (0);
+        console.deck.clearHistory();
+        console.setModel (keepModel);
+        updateTransport();
+        history.reset();
+        sessionFile = juce::File();
+        sessionNamed = false;
+        lastSave = juce::Time::getMillisecondCounter();
+        structureChanged();
+        masterFader.setValue (console.master->faderDb.load(), juce::dontSendNotification);
+        busComp->refresh();
+        if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio");
+        flash ("New project");
     }
 
     void saveSessionAs()
@@ -770,6 +868,7 @@ private:
             history.reset();
             sessionFile = file;
             sessionNamed = true;
+            addRecent (file);
             lastSave = juce::Time::getMillisecondCounter();
             structureChanged();
             flash ("Saved as " + dir.getFileName() + " (you are working in the new session now)");
@@ -853,6 +952,7 @@ public:
         history.reset();
         sessionFile = f;
         sessionNamed = true;
+        addRecent (f);
         structureChanged();
         if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + f.getParentDirectory().getFileName());
         if (! warnings.isEmpty()) info ("Opened with problems", warnings.joinIntoString ("\n"));
@@ -1279,20 +1379,34 @@ private:
     void pickModule (Mod here)
     {
         juce::PopupMenu menu;
+        if (here == Mod::console)   // the console itself: which desk it is
+        {
+            menu.addSectionHeader ("Console");
+            for (int m = 0; m < mdaw::GraphiteStrip::kModels; ++m)
+                menu.addItem (graphite::theme (m).name, true, console.model == m, [this, m] { setConsoleModel (m); });
+            menu.addSeparator();
+        }
         menu.addSectionHeader ("Put in this place");
         for (auto m : allMods)
         {
             juce::String name = modName (m);
-            if (m == Mod::console) name = "Console: Graphite E";
+            if (m == Mod::console) name = "Console: " + graphite::theme (console.model).name;
             if (m == Mod::lunchbox) name = "500 Lunchbox";
             if (! shownMod (m)) name << (m == Mod::reel && reelModule.shown ? "  (in its own window)" : m == Mod::rack && rackModule.shown ? "  (in its own window)"
                                        : m == Mod::mainOut ? "  (in its own window)" : "  (put away)");
             menu.addItem (name, m != here, m == here, [this, here, m] { swapInto (here, m); });
         }
-        menu.addSeparator();
-        menu.addItem ("More consoles are on the way", false, false, nullptr);
         if (auto it = grips.find (here); it != grips.end())
             menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (it->second.get()));
+    }
+
+    // every strip takes on another console's sound and look; the settings stay, read the new console's way
+    void setConsoleModel (int m)
+    {
+        if (m == console.model) return;
+        console.setModel (m);
+        structureChanged();
+        flash ("The console is now the " + graphite::theme (m).name);
     }
 
     void swapInto (Mod here, Mod chosen)
@@ -1383,6 +1497,8 @@ private:
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
         reelView->onMachineChanged = [this] { console.commit(); };
         reelView->reel().onAlignTakes = [this] (std::vector<std::pair<TapeTrack*, Take*>> g) { alignTakes (std::move (g)); };
+        reelView->reel().onDetectTempo = [this] (TapeTrack* tr, Take* t) { detectTempo (tr, t); };
+        reelView->reel().onQuantize = [this] (TapeTrack* tr, Take* t, double d, double k) { quantizeTake (tr, t, d, k); };
         reelModule.name = "Reel";
         reelModule.frame = std::make_unique<ModuleFrame> (ModuleFrame::Style::cabinet, "Tape reel");
         reelModule.frame->setContent (reelView.get());
@@ -2101,6 +2217,76 @@ private:
     }
 
     // the reel's selected takes, lined up with the top one by their waveforms
+    // ---- tempo and time signature from a recording, and audio quantize (Groove.h) ----
+    void detectTempo (TapeTrack* tr, Take* t)
+    {
+        if (tr == nullptr || t == nullptr) return;
+        const double sr = std::max (8000.0, console.deck.transport.sampleRate.load());
+        juce::MouseCursor::showWaitCursor();
+        const auto found = groove::detectTempo (groove::takeAudio (*t, sr, 120.0), sr);
+        juce::MouseCursor::hideWaitCursor();
+        const auto name = t->file.getFileNameWithoutExtension();
+        if (found.bpm <= 0)
+        {
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Detect tempo",
+                name + " is too short or has no clear beat to go by (it needs at least four seconds with hits in it).");
+            return;
+        }
+        const double bpm = groove::tidyBpm (found.bpm);
+        const int beats = found.beatsPerBar;
+        const auto bpmText = juce::String (bpm, bpm == std::round (bpm) ? 0 : 1);
+        const auto sig = juce::String (beats) + "/4";
+        juce::String msg;
+        msg << name << " sounds like " << bpmText << " BPM in " << sig << " (" << juce::roundToInt (found.confidence * 100) << "% sure).\n\n"
+            << "If it feels twice as fast or half as fast, type " << juce::String (groove::tidyBpm (found.alt), 1)
+            << " into the tempo box instead. Lining up moves the take so its first downbeat sits on a bar line, "
+            << "so the grid, the click and quantize all agree with it.";
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                          .withTitle ("Detect tempo").withMessage (msg)
+                                          .withButton ("Use " + bpmText + " BPM, " + sig).withButton ("Use it and line the take up")
+                                          .withButton ("Cancel").withAssociatedComponent (this),
+            [this, tr, t, bpm, beats, downbeat = found.downbeat, sr] (int r)
+            {
+                if (r != 1 && r != 2) return;
+                auto& ph = HostPlayHead::get();
+                ph.bpm = bpm; ph.numerator = beats; ph.denominator = 4;
+                showTempo();
+                juce::String note = "Tempo set to " + juce::String (bpm, bpm == std::round (bpm) ? 0 : 1) + " BPM in " + juce::String (beats) + "/4";
+                if (r == 2 && downbeat >= 0 && TapeDeck::indexOf (*tr, t) >= 0)
+                {
+                    const double bar = sr * 60.0 / bpm * beats;
+                    const int64_t at = t->start + downbeat;
+                    int64_t target = (int64_t) std::llround (std::round ((double) at / bar) * bar);
+                    if (target - downbeat < 0) target += (int64_t) std::llround (bar);
+                    if (target != at)
+                    {
+                        console.deck.remember();
+                        console.deck.move (*tr, t, target - downbeat, *tr);
+                        note << ", and the take moved " << ms ((int) std::abs (target - at)) << (target > at ? " later" : " earlier") << " onto bar "
+                             << juce::String ((int) std::llround ((double) target / bar) + 1);
+                    }
+                }
+                flash (note + ". Ctrl Z puts it back.");
+                if (reelView != nullptr) reelView->repaint();
+            });
+    }
+
+    void quantizeTake (TapeTrack* tr, Take* t, double division, double strength)
+    {
+        if (tr == nullptr || t == nullptr) return;
+        if (console.deck.isRecording()) return;
+        const double sr = std::max (8000.0, console.deck.transport.sampleRate.load());
+        const double bpm = std::clamp (HostPlayHead::get().bpm.load(), 20.0, 400.0);
+        juce::MouseCursor::showWaitCursor();
+        const int moved = groove::quantize (console.deck, *tr, t, sr, bpm, division, strength);
+        juce::MouseCursor::hideWaitCursor();
+        if (reelView != nullptr) reelView->reel().clearSelection();
+        flash (moved == 0 ? juce::String ("Quantize: every hit was already on the grid (or no clear hits were found)")
+                          : "Quantized " + juce::String (moved) + " hits at " + juce::String (bpm, 1) + " BPM" + (strength < 1.0 ? " (gently)" : "")
+                                + ". Ctrl Z puts it back.");
+        if (reelView != nullptr) reelView->repaint();
+    }
+
     void alignTakes (std::vector<std::pair<TapeTrack*, Take*>> group)
     {
         if (group.size() < 2) return;
@@ -2295,7 +2481,7 @@ private:
         console.collect();
         updateTransport();
         frame->tick();
-        if (midiScan % 3 == 0) history.tick();
+        if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); }   // sends and cords decide which buses a solo keeps
         if (midiScan % 15 == 0) console.deck.recordLatency = roundTrip() + console.engine.latency();
         if (probing && probe.finished()) loopbackDone();
         updateStatus();

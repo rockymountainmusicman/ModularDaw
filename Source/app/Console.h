@@ -62,6 +62,16 @@ struct Console
 
     // The 500-series lunchbox (Lunchbox.h): ten slots, always there, each with open jacks "500 n" like outboard
     static constexpr int kLunchSlots = 10;
+
+    // which console every strip sounds and looks like (GraphiteStrip::Model): picked from the console's tab menu
+    int model = 0;
+    void setModel (int m)
+    {
+        model = std::clamp (m, 0, mdaw::GraphiteStrip::kModels - 1);
+        for (auto& sec : sections) for (auto& ch : sec.channels) ch.strip->model = model;
+        for (auto& b : buses) b.strip->model = model;
+        for (auto& t : instruments) t.strip->model = model;
+    }
     std::array<Outboard, kLunchSlots> lunchbox;
 
     // An instrument track: a VST3 instrument played from MIDI, then a full Graphite E strip, inserts, aux sends and a
@@ -149,23 +159,53 @@ struct Console
 
     void refreshNames() { renumber(); }
 
-    // how many tracks and instruments are soloed, and how many aux buses (PlainChannel::setSolo keeps them)
-    std::atomic<int> soloTracks { 0 }, soloBuses { 0 };
+    // Solo. Tracks, instruments and aux buses share one count (soloAny): while anything is soloed, whatever is not
+    // soloed falls silent, except what the solo needs to be heard as it is in the mix:
+    //   a soloed track keeps the aux buses it sends to (its reverb stays), and
+    //   a soloed aux bus keeps the tracks that send to it or are patched into it (so the bus has something to play).
+    // soloTracks and soloBuses count the solos by kind, for the UI.
+    std::atomic<int> soloAny { 0 }, soloTracks { 0 }, soloBuses { 0 };
     void clearSolos()
     {
-        for (auto& s : sections) for (auto& ch : s.channels) ch.dsp->setSolo (false);
-        for (auto& t : instruments) t.dsp->setSolo (false);
-        for (auto& b : buses) b.dsp->setSolo (false);
+        for (auto& s : sections) for (auto& ch : s.channels) ch.dsp->solo = false;
+        for (auto& t : instruments) t.dsp->solo = false;
+        for (auto& b : buses) b.dsp->solo = false;
         recountSolos();
     }
-    void recountSolos()   // after tracks come and go
+    // after a solo, a send level or a cord changes, and after tracks come and go (the app also calls it on its timer)
+    void recountSolos()
     {
-        int t = 0, b = 0;
-        for (auto& s : sections) for (auto& ch : s.channels) t += ch.dsp->solo.load() ? 1 : 0;
-        for (auto& i : instruments) t += i.dsp->solo.load() ? 1 : 0;
-        for (auto& x : buses) b += x.dsp->solo.load() ? 1 : 0;
-        soloTracks = t; soloBuses = b;
-    }   // after labels are set directly (session load)
+        int t = 0, nb = 0;
+        std::vector<char> busSolo (buses.size(), 0), busFed (buses.size(), 0);
+        for (size_t k = 0; k < buses.size(); ++k) { busSolo[k] = buses[k].dsp->solo.load() ? 1 : 0; nb += busSolo[k]; }
+
+        // which buses a track feeds: its aux sends (send k feeds bus k) and cords from its out jack into a bus in jack
+        auto feeds = [this] (const mdaw::SendNode* sends, int outPair, size_t bus)
+        {
+            if (sends != nullptr && bus < (size_t) mdaw::SendNode::kSends && sends->levelDb[bus].load() > -89.0f) return true;
+            for (auto& c : bay.cords())
+                if (c.from.kind == mdaw::Jack::top && c.from.index == outPair
+                    && c.to.kind == mdaw::Jack::bottom && c.to.index == buses[bus].inPair) return true;
+            return false;
+        };
+        auto track = [&] (mdaw::PlainChannel& dsp, const mdaw::SendNode* sends, int outPair)
+        {
+            const bool soloed = dsp.solo.load();
+            t += soloed ? 1 : 0;
+            bool implied = false;
+            for (size_t k = 0; k < buses.size(); ++k)
+                if (feeds (sends, outPair, k))
+                {
+                    if (soloed) busFed[k] = 1;
+                    if (busSolo[k]) implied = true;
+                }
+            dsp.implied = implied;
+        };
+        for (auto& s : sections) for (auto& ch : s.channels) track (*ch.dsp, ch.sends.get(), ch.outPair);
+        for (auto& i : instruments) track (*i.dsp, i.sends.get(), i.outPair);
+        for (size_t k = 0; k < buses.size(); ++k) buses[k].dsp->implied = busFed[k] != 0;
+        soloTracks = t; soloBuses = nb; soloAny = t + nb;
+    }
 
     Channel* channelAt (int index)
     {
@@ -200,7 +240,7 @@ struct Console
         for (int i = 0; i < count; ++i)
         {
             Channel ch;
-            ch.strip = std::make_shared<mdaw::GraphiteStrip>();
+            ch.strip = std::make_shared<mdaw::GraphiteStrip>(); ch.strip->model = model;
             ch.rack = std::make_shared<InsertRack>();
             ch.dsp = std::make_shared<mdaw::PlainChannel>();
             ch.tape = std::make_shared<TapeTrack> (deck.transport);
@@ -211,7 +251,7 @@ struct Console
             ch.sends = std::make_shared<mdaw::SendNode>();
             ch.sends->mute = &ch.dsp->mute;
             ch.sends->channel = ch.dsp.get();
-            ch.dsp->soloCount = &soloTracks;
+            ch.dsp->soloCount = &soloAny; ch.dsp->onSolo = [this] { recountSolos(); };
             ch.sendNode = engine.add (ch.sends, "Sends");
             ch.freeze = std::make_shared<FreezePlayer> (deck.transport);
             ch.freezeNode = engine.add (ch.freeze, "Freeze");
@@ -271,7 +311,7 @@ struct Console
         return v;
     }
 
-    void commit() { engine.commit(); }
+    void commit() { recountSolos(); engine.commit(); }
 
     // ---- aux buses ----
     bool addBus (const std::string& name = {})
@@ -280,10 +320,10 @@ struct Console
         Bus b;
         b.name = name.empty() ? "Aux " + std::to_string (buses.size() + 1) : name;
         b.sum = std::make_shared<mdaw::SumNode>();
-        b.strip = std::make_shared<mdaw::GraphiteStrip>();
+        b.strip = std::make_shared<mdaw::GraphiteStrip>(); b.strip->model = model;
         b.rack = std::make_shared<InsertRack>();
         b.dsp = std::make_shared<mdaw::PlainChannel>();
-        b.dsp->soloCount = &soloBuses;
+        b.dsp->soloCount = &soloAny; b.dsp->onSolo = [this] { recountSolos(); };
         b.freeze = std::make_shared<FreezePlayer> (deck.transport);
         auto& g = engine.graph();
         b.sumNode = engine.add (b.sum, "Bus in");
@@ -320,13 +360,13 @@ struct Console
         Instrument t;
         t.name = name.empty() ? "Inst " + std::to_string (instruments.size() + 1) : name;
         t.src = std::make_shared<InstrumentNode> (deck.transport);
-        t.strip = std::make_shared<mdaw::GraphiteStrip>();
+        t.strip = std::make_shared<mdaw::GraphiteStrip>(); t.strip->model = model;
         t.rack = std::make_shared<InsertRack>();
         t.dsp = std::make_shared<mdaw::PlainChannel>();
         t.sends = std::make_shared<mdaw::SendNode>();
         t.sends->mute = &t.dsp->mute;
         t.sends->channel = t.dsp.get();
-        t.dsp->soloCount = &soloTracks;
+        t.dsp->soloCount = &soloAny; t.dsp->onSolo = [this] { recountSolos(); };
         auto& g = engine.graph();
         t.srcNode = engine.add (t.src, "Instrument");
         t.stripNode = engine.add (t.strip, "Inst strip");

@@ -33,6 +33,9 @@ public:
     std::function<void (MidiTrack&, uint64_t clipId)> onEditClip;   // open the piano roll
     std::function<void()> onBounceArea, onLoopChanged;               // the loop bar's menu, and any change to the area
     std::function<void (std::vector<std::pair<TapeTrack*, Take*>>)> onAlignTakes;   // line up the selected takes (Latency.h)
+    std::function<void (TapeTrack*, Take*)> onDetectTempo;                           // tempo and time signature (Groove.h)
+    std::function<void (TapeTrack*, Take*, double division, double strength)> onQuantize;   // audio quantize (Groove.h)
+    void clearSelection() { selected = nullptr; selectedTrack = nullptr; groupTakes.clear(); }   // after an edit replaced the takes
     void deselectAll() { clearGroup(); repaint(); }
 
     explicit ReelContent (TapeDeck& d) : deck (d), cache (64)
@@ -1130,6 +1133,22 @@ private:
         m.addItem ("Remove from the reel  (Delete)", ! rec, false, [this, t, tr] { deck.removeTake (*tr, t); selected = nullptr; repaint(); });
         if (grouped (t) && groupTakes.size() > 1)
             m.addItem ("Line up the selected takes by waveform  (to the top one)", ! rec, false, [this] { if (onAlignTakes) onAlignTakes (groupTakes); });
+        m.addSeparator();
+        m.addItem ("Detect tempo and time signature...", ! rec, false, [this, t, tr] { if (onDetectTempo) onDetectTempo (tr, t); });
+        {
+            // divisions in beats (quarter notes)
+            const std::pair<const char*, double> divs[] = { { "1/4 notes", 1.0 }, { "1/8 notes", 0.5 }, { "1/16 notes", 0.25 },
+                                                            { "1/8 triplets", 1.0 / 3.0 }, { "1/16 triplets", 1.0 / 6.0 } };
+            juce::PopupMenu q, gentle;
+            for (auto& [name, d] : divs)
+            {
+                q.addItem (name, ! rec, false, [this, t, tr, d = d] { if (onQuantize) onQuantize (tr, t, d, 1.0); });
+                gentle.addItem (name, ! rec, false, [this, t, tr, d = d] { if (onQuantize) onQuantize (tr, t, d, 0.6); });
+            }
+            q.addSeparator();
+            q.addSubMenu ("Gently (60% of the way, keeps some feel)", gentle, ! rec);
+            m.addSubMenu ("Quantize the hits to the grid", q, ! rec);
+        }
         m.addSeparator();
         m.addItem ("Show the file", [f = t->file] { f.revealToUser(); });
         m.showMenuAsync (juce::PopupMenu::Options());
