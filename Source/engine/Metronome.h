@@ -9,7 +9,9 @@
 //   pattern    per beat of the bar: off, beat or accent (beat 1 accented to start with), up to 16 beats
 //   subdivide  none, 8ths, triplets or 16ths, at their own (softer) level
 //   level      -40 to +6 dB; accent adds 0 to +12 dB more; subdivisions sit 0 to -24 dB under the beat
-//   count-in   0 to 4 bars of click before recording starts (Rec from a stop)
+//   count-in   0 to 16 bars of click before recording starts (Rec from a stop), time to get from the console to
+//              the kit; with countOnly the click goes quiet the moment the take starts (a drum plugin's own click
+//              can take over then, since it only runs once the tape rolls)
 //   output     the main outputs, outputs 3-4 only (a headphone feed), or both
 //
 // Audio thread: process() adds the clicks for a block of tape; countIn() runs the count before a take.
@@ -32,6 +34,10 @@ public:
 
     std::atomic<int> when { recordOnly }, sound { 0 }, subdivide { 1 }, countInBars { 1 }, output { mainOuts };
     std::atomic<float> levelDb { -6.0f }, accentDb { 4.0f }, subDb { -9.0f };
+    std::atomic<bool> countOnly { false };   // the click only during the count-in, quiet once recording starts
+    // the count-off: the last two bars of the count-in become accent beeps, half notes then quarter notes
+    // ("1 ... 2 ... 1 2 3 4"), so you know the take is coming whatever the click's own sound is
+    std::atomic<bool> countOff { false };
     std::array<std::atomic<int>, kMaxBeats> pattern {};
 
     // for the UI: the beat that sounded last (0-based, -1 = none yet) and a counter that moves on every beat
@@ -46,7 +52,7 @@ public:
     {
         static const char* names[kMaxBeats] = { "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12", "b13", "b14", "b15", "b16" };
         v ("when", when); v ("sound", sound); v ("subdivide", subdivide); v ("countIn", countInBars); v ("output", output);
-        v ("level", levelDb); v ("accent", accentDb); v ("sub", subDb);
+        v ("level", levelDb); v ("accent", accentDb); v ("sub", subDb); v ("countOnly", countOnly); v ("countOff", countOff);
         for (int i = 0; i < kMaxBeats; ++i) v (names[i], pattern[(size_t) i]);
     }
 
@@ -70,7 +76,7 @@ public:
     void process (float* const* out, int numOut, int n, int64_t position, int rolling, double bpm, int num, int den)
     {
         const int w = when.load();
-        const bool on = w == always ? rolling != 0 : w == recordOnly ? rolling == 2 : false;
+        const bool on = countOnly.load() ? false : w == always ? rolling != 0 : w == recordOnly ? rolling == 2 : false;
         if (on) ticks (out, numOut, n, (double) position, bpm, num, den);
         else if (playing != nullptr) tail (out, numOut, n);   // let a hit ring out
     }
@@ -79,7 +85,7 @@ public:
     // samples of count for bars bars at this tempo (0 = no count-in)
     int64_t countInLength (double bpm, int num, int den) const
     {
-        return (int64_t) std::llround (std::max (0, countInBars.load()) * std::max (1, num) * beatLength (bpm, den));
+        return (int64_t) std::llround (std::clamp (countInBars.load(), 0, 16) * std::max (1, num) * beatLength (bpm, den));
     }
     void startCountIn (int64_t samples) { countTotal = samples; countLeft = samples; }
     void cancelCountIn() { countLeft = 0; countTotal = 0; }
@@ -125,6 +131,23 @@ private:
             const int64_t beatIndex = k / sub;
             const bool onBeat = k % sub == 0;
             const int inBar = (int) (beatIndex % num);
+            if (counting && countOff.load())
+            {
+                const int64_t bars = std::max<int64_t> (1, (int64_t) std::llround ((double) countTotal / (tick * sub * num)));
+                const int64_t bar = beatIndex / num;
+                if (bar >= bars - 2)   // the count-off bars: beeps only, no subdivisions
+                {
+                    const bool beep = onBeat && (bar == bars - 1 || inBar % 2 == 0);
+                    if (beep)
+                    {
+                        playing = &voices[1][0];   // the accent beep
+                        playPos = 0; playGain = dbToGain (levelDb.load() + accentDb.load());
+                        lastBeat = inBar; beatCount.fetch_add (1);
+                    }
+                    ++k;
+                    continue;
+                }
+            }
             const int p = pattern[(size_t) inBar].load();
             if (p != none || ! onBeat)
             {

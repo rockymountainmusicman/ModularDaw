@@ -189,6 +189,25 @@ static void clickTrack()
     int64_t ran = 0; bool over = false; const auto c1 = m.beatCount.load();
     while (! over && ran < 200000) { const int k = (int) std::min<int64_t> (512, m.countRemaining()); over = m.countIn (out, 2, k, 120.0, 4, 4); ran += k; }
     CHECK (over && ran == 96000 && ! m.counting() && m.beatCount.load() - c1 == 4, "the count-in counts four beats and ends on its last sample (ran %lld)", (long long) ran);
+    m.countOnly = true; m.when = M::recordOnly;
+    CHECK (peak (render (2)[0], 0, len) == 0.0f, "count-in only: quiet once recording starts");
+    m.countInBars = 16;
+    CHECK (m.countInLength (120.0, 4, 4) == 16 * 96000, "a 16-bar count-in");
+    {   // count-off over a 3-bar count: bar 1 the click, bar 2 two half-note beeps, bar 3 four quarter-note beeps
+        m.countInBars = 3; m.countOff = true; m.subdivide = 2;
+        m.startCountIn (m.countInLength (120.0, 4, 4));
+        std::vector<float> L (288000, 0.0f), R (288000, 0.0f);
+        const auto b0 = m.beatCount.load();
+        for (int at = 0; at < 288000; at += 512)
+        {
+            float* o2[] = { L.data() + at, R.data() + at };
+            m.countIn (o2, 2, std::min (512, 288000 - at), 120.0, 4, 4);
+        }
+        CHECK (m.beatCount.load() - b0 == 4 + 2 + 4, "count-off: 4 clicks, 2 half notes, 4 quarters (got %u)", m.beatCount.load() - b0);
+        CHECK (peak (L, 96000 + 24000, 96000 + 47000) == 0.0f && peak (L, 96000 + 48000, 96000 + 49000) > 0.05f, "half notes in the second-to-last bar, no subdivisions");
+        CHECK (peak (L, 192000 + 24000, 192000 + 25000) > 0.05f, "quarter notes in the last bar");
+        m.countOff = false; m.subdivide = 1;
+    }
 }
 
 static void rackLoop()

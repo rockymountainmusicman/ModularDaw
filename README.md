@@ -372,9 +372,12 @@ time signature, and it is only on the monitors: bounces, freezes and renders nev
   accent (higher and brighter) and a softer subdivision voice.
 - **Level** (-40 to +6 dB), **Accent** (how much louder accented beats are, 0 to +12 dB), **Subdivision** (none,
   8ths, triplets, 16ths) and **Subdivision level** (0 to -24 dB under the beat). Double-click a slider for its default.
-- **Count-in:** 0 to 4 bars of click before a take when you press Rec from a stop; the take starts on the exact sample
-  after the count, and the clock counts the beats down. Stop during the count cancels the take. Start from a bar
-  line for a seamless count-in.
+- **Count-in:** 1 to 16 bars of click before a take when you press Rec from a stop, time to get from the console to
+  the kit; the take starts on the exact sample after the count, and the clock counts the beats down. Stop during the
+  count cancels the take. Start from a bar line for a seamless count-in. **Quiet once recording starts** makes it a
+  count-in only: the click stops on the first sample of the take, so a drum plugin's own click (which starts when the
+  tape rolls) can take over. **Count-off beeps** turns the last two bars of the count-in into accent beeps, two half notes and then
+  four quarter notes ("1 ... 2 ... 1 2 3 4"), so you hear the take coming whatever the click's sound.
 - **Output:** the main outputs, outputs 3-4 only (a headphone feed that stays out of the speakers), or both.
 - **Accents:** one key per beat of the bar; click a key to step it Accent > Beat > Off (an off beat is silent,
   subdivisions too). **Reset** accents beat 1 only. The keys light as the click plays.

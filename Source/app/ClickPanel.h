@@ -35,8 +35,25 @@ public:
         addAndMakeVisible (sound);
         combo (subdivide, { "None (beats only)", "8th notes", "Triplets", "16th notes" }, click.subdivide, 1,
                "Extra clicks between the beats, at the Subdivision level");
-        combo (countIn, { "No count-in", "1 bar", "2 bars", "3 bars", "4 bars" }, click.countInBars, 0,
-               "Bars of click before recording starts (Rec from a stop). The take starts on the downbeat after them.");
+        countIn.addItem ("No count-in", 1);
+        for (int b : { 1, 2, 3, 4, 6, 8, 12, 16 }) countIn.addItem (juce::String (b) + (b == 1 ? " bar" : " bars"), b + 1);
+        countIn.setSelectedId (std::clamp (click.countInBars.load(), 0, 16) + 1, juce::dontSendNotification);
+        countIn.onChange = [this] { click.countInBars = countIn.getSelectedId() - 1; changed(); };
+        countIn.setTooltip ("Bars of click before recording starts (Rec from a stop): time to get from the console to the kit. "
+                            "The take starts on the downbeat after them.");
+        addAndMakeVisible (countIn);
+        countOnly.setToggleState (click.countOnly.load(), juce::dontSendNotification);
+        countOnly.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffc9ced4));
+        countOnly.setTooltip ("The click plays the count-in, then goes quiet the moment recording starts, so a drum plugin's own "
+                              "click (it starts with the tape) can take over");
+        countOnly.onClick = [this] { click.countOnly = countOnly.getToggleState(); changed(); };
+        addAndMakeVisible (countOnly);
+        countOff.setToggleState (click.countOff.load(), juce::dontSendNotification);
+        countOff.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffc9ced4));
+        countOff.setTooltip ("The last two bars of the count-in become accent beeps: two half notes, then four quarter notes "
+                             "(1 ... 2 ... 1 2 3 4), then the take");
+        countOff.onClick = [this] { click.countOff = countOff.getToggleState(); changed(); };
+        addAndMakeVisible (countOff);
         combo (output, { "Main outputs (1-2)", "Outputs 3-4 only (headphone feed)", "Main and 3-4" }, click.output, 0,
                "Where the click goes. Outputs 3-4 keep it out of the control room speakers.");
 
@@ -82,7 +99,7 @@ public:
         note.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (note);
         refreshKeys();
-        setSize (560, 390);
+        setSize (560, 416);
         startTimerHz (30);
     }
 
@@ -116,7 +133,18 @@ public:
         row (accentL, accentLvl);
         row (subL, subdivide);
         row (subLvlL, subLvl);
-        row (countL, countIn);
+        {
+            auto line = r.removeFromTop (26);
+            countL.setBounds (line.removeFromLeft (120));
+            countIn.setBounds (line.removeFromLeft (130));
+            line.removeFromLeft (10);
+            countOnly.setBounds (line);
+            r.removeFromTop (2);
+            auto line2 = r.removeFromTop (24);
+            line2.removeFromLeft (120);
+            countOff.setBounds (line2);
+            r.removeFromTop (6);
+        }
         row (outL, output);
         r.removeFromTop (4);
         auto line = r.removeFromTop (26);
@@ -140,6 +168,7 @@ private:
     juce::ComboBox when, sound, subdivide, countIn, output;
     juce::Slider level, accentLvl, subLvl;
     juce::TextButton reset { "Reset" };
+    juce::ToggleButton countOnly { "Quiet once recording starts" }, countOff { "Count-off beeps: 1 ... 2 ... 1 2 3 4 before the take" };
     std::array<juce::TextButton, mdaw::Metronome::kMaxBeats> keys;
     juce::Label whenL { {}, "Click" }, soundL { {}, "Sound" }, levelL { {}, "Level" }, accentL { {}, "Accent" }, subL { {}, "Subdivision" },
                 subLvlL { {}, "Subdivision level" }, countL { {}, "Count-in" }, outL { {}, "Output" }, patternL { {}, "Accents" };
