@@ -517,6 +517,7 @@ public:
         frameViewport.setScrollBarsShown (true, true);
         addAndMakeVisible (frameViewport);
 
+        masterFader.setLookAndFeel (&graphite::look());   // the console's white ridged fader cap and scale
         masterFader.setSliderStyle (juce::Slider::LinearVertical);
         masterFader.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 50, 16);
         masterFader.setRange (-90.0, 10.0, 0.1); masterFader.setSkewFactorFromMidPoint (-12.0);
@@ -608,6 +609,7 @@ public:
     {
         saveDeviceState();
         saveLayout();
+        masterFader.setLookAndFeel (nullptr);
         history.onRestored = nullptr;
         loupe.setPower (0);
         masterInsert.reset();   // its editor goes before the plugins do
@@ -1232,7 +1234,12 @@ private:
     {
         auto masterArea = mainPanel.getLocalBounds().reduced (2, 4);
         if (masterArea.isEmpty()) return;
-        busComp->setBounds (masterArea.removeFromTop (190).withSizeKeepingCentre (112, 190));
+        {
+            // the bus compressor as tall as it likes, but the master fader keeps at least 180 pixels
+            const int want = BusCompView::idealHeight (masterArea.getWidth());
+            const int h = std::max (190, std::min (want, masterArea.getHeight() - 76 - 180));
+            busComp->setBounds (masterArea.removeFromTop (h));
+        }
         masterArea.removeFromTop (6);
         if (masterInsert != nullptr)
         {

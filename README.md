@@ -106,7 +106,9 @@ gain-reduction meter beside REL; GATE, RANGE and G REL for the gate, **EXP** mak
 Hover over any knob for its name; drag to see its value; double-click to reset it.
 
 The **bus compressor** sits above the master fader: IN, threshold, ratio (2, 4, 10), attack (0.1 to 30 ms), release
-(0.1 to 1.2 s or Auto), makeup, and a gain-reduction needle.
+(0.1 to 1.2 s or Auto), makeup, and a VU-style meter of gain reduction (0 to 20 dB), on a brushed black panel with
+turquoise knobs, each with its scale printed around it. Every fader, on the strips and the master, has a white ridged
+cap with a black line to read it by, in a deep slot with a dB scale beside it.
 
 **Inserts:** click a slot to load a VST3 plugin (pick its .vst3), a NAM capture (.nam) or an IR (.wav, .aif, .flac). A NAM capture always runs at the rate it was captured at (usually 48 kHz):
 in a 44.1 or 96 kHz session it is resampled in and out, and the few dozen samples this adds are compensated. Click

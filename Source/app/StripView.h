@@ -60,6 +60,28 @@ namespace graphite
                 g.fillPath (p, juce::AffineTransform::rotation (a).translated (cx, cy));
                 return;
             }
+            if (style == 3)   // the bus compressor's knobs: a black knurled skirt and a big turquoise cap with a white line
+            {
+                g.setColour (juce::Colour (0x66000000)); g.fillEllipse (cx - rad + 1.5f, cy - rad + 2.5f, d, d);   // shadow
+                g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3c40), cx, cy - rad, juce::Colour (0xff0c0c0e), cx, cy + rad, false));
+                g.fillEllipse (cx - rad, cy - rad, d, d);
+                g.setColour (juce::Colour (0x30ffffff));
+                for (int k = 0; k < 36; ++k)   // knurling
+                {
+                    const float ta = (float) k / 36.0f * juce::MathConstants<float>::twoPi;
+                    g.drawLine (cx + std::sin (ta) * rad * 0.84f, cy - std::cos (ta) * rad * 0.84f, cx + std::sin (ta) * rad * 0.98f, cy - std::cos (ta) * rad * 0.98f, 0.7f);
+                }
+                const float cr = rad * 0.74f;
+                const juce::Colour turq (0xff3fb8d9);
+                g.setGradientFill (juce::ColourGradient (turq.brighter (0.45f), cx - cr * 0.4f, cy - cr * 0.7f, turq.darker (0.35f), cx + cr * 0.3f, cy + cr, true));
+                g.fillEllipse (cx - cr, cy - cr, cr * 2, cr * 2);
+                g.setColour (juce::Colour (0x55ffffff)); g.drawEllipse (cx - cr + 0.5f, cy - cr + 0.5f, cr * 2 - 1, cr * 2 - 1, 0.8f);
+                g.setColour (juce::Colour (0x40ffffff)); g.fillEllipse (cx - cr * 0.55f, cy - cr * 0.75f, cr * 0.9f, cr * 0.5f);   // shine
+                juce::Path p; p.addRoundedRectangle (-1.2f, -cr * 0.98f, 2.4f, cr * 0.62f, 1.0f);
+                g.setColour (juce::Colours::white);
+                g.fillPath (p, juce::AffineTransform::rotation (a).translated (cx, cy));
+                return;
+            }
             // skirt
             g.setColour (juce::Colour (0xff0e0f10)); g.fillEllipse (cx - rad, cy - rad, d, d);
             // cap
@@ -70,6 +92,71 @@ namespace graphite
             juce::Path p; p.addRoundedRectangle (-1.1f, -rad, 2.2f, rad * 0.62f, 1.0f);
             g.setColour (juce::Colours::white.withAlpha (0.92f));
             g.fillPath (p, juce::AffineTransform::rotation (a).translated (cx, cy));
+        }
+
+        // ---- faders: a deep slot, a dB scale beside it and a white ridged cap ----
+        static float capWidth (const juce::Slider& s) { return juce::jlimit (16.0f, 34.0f, (float) s.getWidth() * 0.4f); }
+        static float capHeight (const juce::Slider& s) { return juce::jlimit (24.0f, 46.0f, capWidth (s) * 1.35f); }
+        int getSliderThumbRadius (juce::Slider& s) override
+        {
+            if (s.getSliderStyle() == juce::Slider::LinearVertical) return juce::roundToInt (capHeight (s) * 0.5f);
+            return juce::LookAndFeel_V4::getSliderThumbRadius (s);
+        }
+        void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float minPos, float maxPos,
+                               juce::Slider::SliderStyle style, juce::Slider& s) override
+        {
+            if (style != juce::Slider::LinearVertical)
+            {
+                juce::LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, minPos, maxPos, style, s);
+                return;
+            }
+            const float cw = capWidth (s), ch = capHeight (s);
+            const bool room = (float) w >= cw + 30.0f;          // a scale fits beside the slot
+            const float slotX = room ? (float) x + std::max (cw * 0.5f + 2.0f, (float) w * 0.36f) : (float) x + (float) w * 0.5f;
+            const float top = (float) y, bottom = (float) (y + h);
+            // the slot: a dark groove with a lit lower lip
+            juce::Rectangle<float> slot (slotX - 3.0f, top - 4.0f, 6.0f, bottom - top + 8.0f);
+            g.setColour (juce::Colour (0xff050506)); g.fillRoundedRectangle (slot, 3.0f);
+            g.setColour (juce::Colour (0xff2c2f34)); g.drawRoundedRectangle (slot.expanded (1.0f), 3.5f, 1.0f);
+            g.setColour (juce::Colour (0x22ffffff)); g.drawLine (slot.getRight() + 1.2f, slot.getY() + 2, slot.getRight() + 1.2f, slot.getBottom() - 2, 0.8f);
+            // the scale
+            if (room && s.getMaximum() > s.getMinimum())
+            {
+                const double marks[] = { 10, 5, 0, -5, -10, -20, -30, -40, -60 };
+                g.setFont (juce::FontOptions (juce::jlimit (8.0f, 10.5f, (float) w * 0.16f), juce::Font::bold));
+                float last = -100.0f;
+                for (double m : marks)
+                {
+                    if (m > s.getMaximum() || m < s.getMinimum()) continue;
+                    const float yy = top + (float) (1.0 - s.valueToProportionOfLength (m)) * (bottom - top);
+                    if (yy - last < 11.0f && m != 0) continue;   // too close to the one above: leave it out
+                    last = yy;
+                    const bool unity = m == 0;
+                    g.setColour (unity ? juce::Colour (0xffe6e2d8) : juce::Colour (0xffa9b0b8));
+                    g.drawLine (slotX + 6, yy, slotX + (unity ? 14.0f : 10.0f), yy, unity ? 1.4f : 1.0f);
+                    g.drawLine (slotX - (unity ? 14.0f : 10.0f), yy, slotX - 6, yy, unity ? 1.4f : 1.0f);
+                    const auto t = m > 0 ? "+" + juce::String ((int) m) : juce::String ((int) m);
+                    const float lx = slotX + cw * 0.5f + 4.0f;
+                    g.drawText (unity ? juce::String ("0") : t, juce::Rectangle<float> (lx, yy - 6, (float) (x + w) - lx, 12),
+                                juce::Justification::centredLeft, false);
+                }
+            }
+            // the cap: white, ridged, with a black line at its middle (where to read the level)
+            auto cap = juce::Rectangle<float> (cw, ch).withCentre ({ slotX, pos });
+            g.setColour (juce::Colour (0x70000000)); g.fillRoundedRectangle (cap.translated (1.5f, 3.0f), 3.0f);
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff7f6f2), cap.getX(), cap.getY(), juce::Colour (0xffb9b8b2), cap.getX(), cap.getBottom(), false));
+            g.fillRoundedRectangle (cap, 3.0f);
+            const int ridges = juce::jlimit (3, 7, (int) (ch / 7.0f));
+            for (int k = 0; k < ridges; ++k)
+            {
+                const float t = (float) (k + 1) / (float) (ridges + 1);
+                const float yy = cap.getY() + t * cap.getHeight();
+                if (std::abs (yy - cap.getCentreY()) < 2.5f) continue;
+                g.setColour (juce::Colour (0x40000000)); g.drawLine (cap.getX() + 2, yy, cap.getRight() - 2, yy, 1.0f);
+                g.setColour (juce::Colour (0x90ffffff)); g.drawLine (cap.getX() + 2, yy + 1, cap.getRight() - 2, yy + 1, 0.8f);
+            }
+            g.setColour (juce::Colour (0xff141416)); g.fillRect (cap.getX() + 1.5f, cap.getCentreY() - 1.0f, cap.getWidth() - 3.0f, 2.0f);
+            g.setColour (juce::Colour (0xff6d6c68)); g.drawRoundedRectangle (cap, 3.0f, 0.8f);
         }
 
         // text uses the whole button (the default leaves wide margins, too wide for the strip's small switches)
@@ -620,23 +707,26 @@ private:
 class BusCompView final : public juce::Component, private juce::Timer
 {
 public:
+    // a brushed black module: a big VU meter of gain reduction, turquoise knobs with their scales, and a white IN key
     explicit BusCompView (mdaw::GraphiteBusComp& c) : comp (c)
     {
         using namespace graphite;
         setLookAndFeel (&look());
-        inSw = std::make_unique<Switch> ("IN", c.in, yellow, "Bus compressor in");
+        inSw = std::make_unique<Switch> ("IN", c.in, juce::Colour (0xfff4f3ee), "Bus compressor in");
+        inSw->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff4a4d52));
+        inSw->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffb8bcc2));
         addAndMakeVisible (*inSw);
         thresh = std::make_unique<Knob> (c.threshDb, grey, -20, 10, 0, "Threshold");
         thresh->textFn = db;
         makeup = std::make_unique<Knob> (c.makeupDb, grey, 0, 15, 0, "Makeup gain");
         makeup->textFn = db;
-        for (auto* k : { thresh.get(), makeup.get() }) addAndMakeVisible (*k);
+        for (auto* k : { thresh.get(), makeup.get() }) { k->getProperties().set ("knob", 3); addAndMakeVisible (*k); }
 
         auto stepped = [this] (juce::Slider& s, std::atomic<int>& v, int count, std::function<juce::String (int)> label, const juce::String& tip)
         {
             s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-            s.setColour (juce::Slider::rotarySliderFillColourId, graphite::black);
+            s.getProperties().set ("knob", 3);
             s.setRange (0, count - 1, 1);
             s.setValue (v.load(), juce::dontSendNotification);
             s.setTooltip (tip);
@@ -655,6 +745,9 @@ public:
     }
     ~BusCompView() override { setLookAndFeel (nullptr); }
 
+    // the height it looks best at for a width (the main output gives it this, or less on a short screen)
+    static int idealHeight (int width) { return juce::jlimit (230, 330, juce::roundToInt ((float) width * 1.42f)); }
+
     // after an undo set the controls behind its back
     void refresh()
     {
@@ -668,60 +761,181 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        using namespace graphite;
-        g.setColour (panel); g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1), 3);
-        g.setColour (dim); g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-        g.drawText ("BUS COMP", getLocalBounds().removeFromTop (14), juce::Justification::centred);
-        for (auto& [r, s] : labels) g.drawText (s, r, juce::Justification::centred);
-
-        // needle meter, 0 to 20 dB of gain reduction
-        auto m = meter.toFloat();
-        g.setColour (juce::Colour (0xffe9dfc4)); g.fillRoundedRectangle (m, 2);
-        g.setColour (juce::Colour (0xff3a3226));
-        const auto pivot = juce::Point<float> (m.getCentreX(), m.getBottom() + m.getHeight() * 0.6f);
-        const float a = juce::jmap (juce::jlimit (0.0f, 20.0f, gr), 0.0f, 20.0f, 0.75f, -0.75f);
-        const auto tip = pivot + juce::Point<float> (std::sin (a), -std::cos (a)) * (m.getHeight() * 1.45f);
-        g.drawLine ({ pivot, tip }, 1.4f);
-        g.setFont (juce::FontOptions (8.0f));
-        g.drawText ("GR", m.removeFromBottom (10), juce::Justification::centred);
+        if (! plate.isValid() || plate.getWidth() != getWidth() || plate.getHeight() != getHeight()) drawPlate();
+        g.drawImageAt (plate, 0, 0);
+        drawNeedle (g);
     }
 
     void resized() override
     {
-        labels.clear();
-        auto r = getLocalBounds().reduced (4);
-        r.removeFromTop (14);
-        meter = r.removeFromTop (34).reduced (4, 0);
+        cells.clear();
+        auto r = getLocalBounds().reduced (8, 6);
+        r.removeFromTop (16);                                   // title
+        r.removeFromBottom (12);                                // the name along the bottom
+        const int meterH = juce::jlimit (52, 96, r.getHeight() * 30 / 100);
+        meterBox = r.removeFromTop (meterH);
         r.removeFromTop (4);
-        inSw->setBounds (r.removeFromTop (16).withSizeKeepingCentre (40, 16));
-        r.removeFromTop (2);
-        auto pairRow = [&] (juce::Component& a, const juce::String& la, juce::Component& b, const juce::String& lb)
+        const int rowH = r.getHeight() / 3;
+        auto cell = [&] (juce::Rectangle<int> c, juce::Slider& k, const juce::String& name, juce::StringArray scale, bool stepped)
         {
-            auto line = r.removeFromTop (34);
-            auto left = line.removeFromLeft (line.getWidth() / 2);
-            a.setBounds (left.removeFromTop (26).reduced (1)); labels.push_back ({ left, la });
-            b.setBounds (line.removeFromTop (26).reduced (1)); labels.push_back ({ line, lb });
+            const int labelH = 10;
+            auto inner = c.withTrimmedTop (labelH);
+            // room around the knob for its dots and the values at the ends of its travel (low left and right)
+            const int kd = juce::jlimit (18, 46, std::min (inner.getWidth() - 40, inner.getHeight() - 28));
+            const auto kb = juce::Rectangle<int> (kd, kd).withCentre ({ inner.getCentreX(), inner.getY() + kd / 2 + 9 });
+            k.setBounds (kb);
+            cells.push_back ({ c.removeFromTop (labelH), kb, name, scale, stepped });
         };
-        pairRow (*thresh, "THR", ratio, "RATIO");
-        pairRow (attack, "ATK", release, "REL");
-        auto line = r.removeFromTop (34);
-        makeup->setBounds (line.removeFromTop (26).withSizeKeepingCentre (26, 26));
-        labels.push_back ({ line, "MAKEUP" });
+        auto row = [&] { auto x = r.removeFromTop (rowH); return x; };
+        auto r1 = row(); auto r2 = row(); auto r3 = r;
+        cell (r1.removeFromLeft (r1.getWidth() / 2), *thresh, "THRESHOLD", { "-20", "-5", "+10" }, false);
+        cell (r1, *makeup, "MAKE UP", { "0", "", "+15" }, false);
+        cell (r2.removeFromLeft (r2.getWidth() / 2), attack, "ATTACK", { ".1", ".3", "1", "3", "10", "30" }, true);
+        cell (r2, release, "RELEASE", { ".1", ".3", ".6", "1.2", "AUTO" }, true);
+        cell (r3.removeFromLeft (r3.getWidth() / 2), ratio, "RATIO", { "2", "4", "10" }, true);
+        inSw->setBounds (r3.withSizeKeepingCentre (std::min (40, r3.getWidth() - 8), 20).translated (0, 4));
+        plate = {};
     }
 
 private:
+    struct Cell { juce::Rectangle<int> label, knob; juce::String name; juce::StringArray scale; bool stepped; };
     mdaw::GraphiteBusComp& comp;
     std::unique_ptr<graphite::Switch> inSw;
     std::unique_ptr<graphite::Knob> thresh, makeup;
     juce::Slider ratio, attack, release;
-    juce::Rectangle<int> meter;
-    std::vector<std::pair<juce::Rectangle<int>, juce::String>> labels;
+    juce::Rectangle<int> meterBox;
+    std::vector<Cell> cells;
+    juce::Image plate;   // everything that doesn't move, drawn once per size
     float gr = 0;
+
+    juce::Rectangle<float> face() const { return meterBox.toFloat().reduced (5, 5).withTrimmedBottom ((float) meterBox.getHeight() * 0.18f); }
+    juce::Point<float> pivot() const { const auto f = face(); return { f.getCentreX(), f.getBottom() + f.getHeight() * 0.55f }; }
+    float needleLength() const { return face().getHeight() * 1.32f; }
+    static float angleFor (float db) { return juce::jmap (juce::jlimit (0.0f, 20.0f, db), 0.0f, 20.0f, -0.72f, 0.72f); }
+
+    void drawPlate()
+    {
+        plate = juce::Image (juce::Image::ARGB, std::max (1, getWidth()), std::max (1, getHeight()), true);
+        juce::Graphics g (plate);
+        const auto b = getLocalBounds().toFloat();
+        // brushed black panel
+        g.setColour (juce::Colour (0xff1b1c1f)); g.fillRoundedRectangle (b.reduced (0.5f), 4.0f);
+        juce::Random rnd (51);
+        for (float yy = 1; yy < b.getBottom() - 1; yy += 1.0f)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.012f + rnd.nextFloat() * 0.03f));
+            const float x0 = rnd.nextFloat() * b.getWidth() * 0.3f, x1 = b.getWidth() - rnd.nextFloat() * b.getWidth() * 0.3f;
+            g.drawHorizontalLine ((int) yy, x0, x1);
+        }
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0x18ffffff), 0, 0, juce::Colours::transparentBlack, 0, b.getHeight() * 0.5f, false));
+        g.fillRoundedRectangle (b.reduced (0.5f), 4.0f);
+        g.setColour (juce::Colour (0xff0a0a0b)); g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, 1.0f);
+        // the fine border line inset into the panel, and the four screws
+        g.setColour (juce::Colour (0x55c8ccd2)); g.drawRoundedRectangle (b.reduced (4.0f).withTrimmedTop (12), 3.0f, 0.8f);
+        for (auto p : { juce::Point<float> (7, 7), { b.getRight() - 7, 7 }, { 7, b.getBottom() - 7 }, { b.getRight() - 7, b.getBottom() - 7 } })
+        {
+            g.setColour (juce::Colour (0xff050506)); g.fillEllipse (p.x - 3, p.y - 3, 6, 6);
+            g.setColour (juce::Colour (0xff6a6e74)); g.drawEllipse (p.x - 3, p.y - 3, 6, 6, 0.8f);
+        }
+        g.setColour (juce::Colour (0xffe8e6e0));
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        g.drawText ("BUS COMP", juce::Rectangle<float> (0, 3, b.getWidth(), 14), juce::Justification::centred);
+        g.setFont (juce::FontOptions (7.5f, juce::Font::bold));
+        g.setColour (juce::Colour (0xffb8bcc2));
+        g.drawText ("STEREO BUS COMPRESSOR", juce::Rectangle<float> (0, b.getBottom() - 16, b.getWidth(), 10), juce::Justification::centred);
+
+        // the VU meter: a black box, a cream face with the scale, and glass
+        auto box = meterBox.toFloat();
+        g.setColour (juce::Colour (0xff070708)); g.fillRoundedRectangle (box, 3.0f);
+        g.setColour (juce::Colour (0xff3a3d42)); g.drawRoundedRectangle (box, 3.0f, 1.0f);
+        const auto f = face();
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff3ead0), f.getCentreX(), f.getY(), juce::Colour (0xffd9cba3), f.getCentreX(), f.getBottom(), false));
+        g.fillRoundedRectangle (f, 2.0f);
+        const auto pv = pivot();
+        const float len = needleLength();
+        g.setColour (juce::Colour (0xff1e1a14));
+        g.setFont (juce::FontOptions (juce::jlimit (7.0f, 10.0f, f.getHeight() * 0.17f), juce::Font::bold));
+        {
+            juce::Graphics::ScopedSaveState keep (g);
+            g.reduceClipRegion (f.toNearestInt());
+            juce::Path arc;
+            arc.addCentredArc (pv.x, pv.y, len * 0.86f, len * 0.86f, 0, angleFor (0), angleFor (20), true);
+            g.strokePath (arc, juce::PathStrokeType (1.0f));
+            for (int db = 0; db <= 20; db += 2)
+            {
+                const float a = angleFor ((float) db);
+                const bool major = db % 4 == 0;
+                const auto dir = juce::Point<float> (std::sin (a), -std::cos (a));
+                g.drawLine ({ pv + dir * (len * 0.86f), pv + dir * (len * (major ? 0.93f : 0.9f)) }, major ? 1.2f : 0.8f);
+                if (major)
+                {
+                    const auto at = pv + dir * (len * 1.0f);
+                    g.drawText (juce::String (db), juce::Rectangle<float> (20, 10).withCentre (at), juce::Justification::centred);
+                }
+            }
+            g.setFont (juce::FontOptions (juce::jlimit (6.0f, 8.0f, f.getHeight() * 0.13f)));
+            g.drawText ("dB  COMPRESSION", juce::Rectangle<float> (f.getX(), pv.y - len * 0.62f, f.getWidth(), 10), juce::Justification::centred);
+        }
+        // the lower part of the box with its zero screw
+        const auto lower = box.withTop (f.getBottom() + 1).reduced (5, 1);
+        g.setColour (juce::Colour (0xff141517)); g.fillRect (lower);
+        const auto sc = juce::Point<float> (lower.getCentreX(), lower.getCentreY());
+        g.setColour (juce::Colour (0xff2c2e32)); g.fillEllipse (sc.x - 4, sc.y - 4, 8, 8);
+        g.setColour (juce::Colour (0xff0a0a0b)); g.drawLine (sc.x - 2.5f, sc.y + 2.5f, sc.x + 2.5f, sc.y - 2.5f, 1.2f);
+
+        // knob names and scales: white dots at each step (or along the travel) and the values at the ends
+        for (auto& c : cells)
+        {
+            g.setColour (juce::Colour (0xffeceae4));
+            g.setFont (juce::FontOptions (8.5f, juce::Font::bold));
+            g.drawText (c.name, c.label, juce::Justification::centred);
+            const auto kc = c.knob.toFloat().getCentre();
+            const float rad = (float) c.knob.getWidth() * 0.5f;
+            const float a0 = juce::MathConstants<float>::pi * -0.8f, a1 = juce::MathConstants<float>::pi * 0.8f;   // the sliders' rotary range (JUCE default)
+            const int dots = c.stepped ? c.scale.size() : 11;
+            g.setFont (juce::FontOptions (7.5f, juce::Font::bold));
+            for (int k = 0; k < dots; ++k)
+            {
+                const float t = dots > 1 ? (float) k / (float) (dots - 1) : 0.0f;
+                const float a = a0 + t * (a1 - a0);
+                const auto dir = juce::Point<float> (std::sin (a), -std::cos (a));
+                const auto dot = kc + dir * (rad + 4.0f);
+                g.setColour (juce::Colour (0xffeceae4)); g.fillEllipse (dot.x - 1.2f, dot.y - 1.2f, 2.4f, 2.4f);
+                juce::String text;
+                if (c.stepped) text = c.scale[k];
+                else if (k == 0) text = c.scale[0];
+                else if (k == dots / 2) text = c.scale[1];
+                else if (k == dots - 1) text = c.scale[2];
+                if (text.isNotEmpty())
+                {
+                    const auto at = kc + dir * (rad + 12.0f);
+                    g.setColour (juce::Colour (0xffc9ccd1));
+                    g.drawText (text, juce::Rectangle<float> (24, 9).withCentre (at), juce::Justification::centred);
+                }
+            }
+        }
+    }
+
+    void drawNeedle (juce::Graphics& g)
+    {
+        const auto f = face();
+        juce::Graphics::ScopedSaveState keep (g);
+        g.reduceClipRegion (f.toNearestInt());
+        const auto pv = pivot();
+        const float a = angleFor (gr);
+        const auto tip = pv + juce::Point<float> (std::sin (a), -std::cos (a)) * needleLength() * 0.95f;
+        g.setColour (juce::Colour (0x30000000)); g.drawLine ({ pv.translated (1.5f, 1.5f), tip.translated (1.5f, 1.5f) }, 1.6f);
+        g.setColour (juce::Colour (0xff121010)); g.drawLine ({ pv, tip }, 1.3f);
+        // glass: a soft highlight over the face
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0x38ffffff), f.getX(), f.getY(), juce::Colours::transparentWhite, f.getX(), f.getCentreY(), false));
+        g.fillRoundedRectangle (f.withHeight (f.getHeight() * 0.5f), 2.0f);
+    }
 
     void timerCallback() override
     {
         const float now = comp.grDb.load();
-        gr = now > gr ? now : gr + (now - gr) * 0.25f;
-        repaint (meter.expanded (2));
+        const float before = gr;
+        gr = now > gr ? gr + (now - gr) * 0.6f : gr + (now - gr) * 0.18f;   // a VU's ballistics: quick up, slower back
+        if (std::abs (gr - before) > 0.005f) repaint (meterBox);
     }
 };
