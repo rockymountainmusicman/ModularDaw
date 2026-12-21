@@ -83,7 +83,7 @@ add_library(shine_mp3 STATIC
     ${shine_SOURCE_DIR}/src/lib/layer3.c ${shine_SOURCE_DIR}/src/lib/reservoir.c ${shine_SOURCE_DIR}/src/lib/tables.c)
 target_include_directories(shine_mp3 SYSTEM PUBLIC ${shine_SOURCE_DIR}/src/lib)
 if(MSVC)
-    target_compile_options(shine_mp3 PRIVATE /O2 /W0)
+    target_compile_options(shine_mp3 PRIVATE /O2 /W0 "/FI${CMAKE_CURRENT_SOURCE_DIR}/Source/compat/shine_msvc.h")
     target_compile_definitions(shine_mp3 PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
 else()
     target_compile_options(shine_mp3 PRIVATE -O2 -w -std=gnu11)   # its old C (empty-parentheses declarations) breaks under C23, the newer compilers' default
