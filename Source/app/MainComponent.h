@@ -8,6 +8,7 @@
 #include "StripView.h"
 #include "InsertHost.h"
 #include "ReelView.h"
+#include "MidiEditor.h"
 #include "RackView.h"
 #include "Session.h"
 #include "Render.h"
@@ -173,6 +174,7 @@ public:
             strips.push_back (std::make_unique<StripView> (label, *t.strip, *t.rack, *t.dsp, nullptr, t.sends.get()));
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
             strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { host.showInstrumentMenu (*console.instruments[k].src, anchor); };
+            strips.back()->setArm (t.src->midi.armed, "Record-arm: Rec records what you play onto this track's lane in the reel");
             strips.back()->setTitleColour (unit == nullptr ? juce::Colour (0xff8e959c) : t.src->listening.load() ? juce::Colour (0xff8fd6a0) : juce::Colour (0xffe8ebef));
             strips.back()->setTitleTooltip (unit == nullptr ? juce::String ("Click to load a VST3 instrument")
                                                             : unit->name() + (t.src->listening.load() ? " (playing from the keyboard)" : " (not taking notes)") + ". Click for its menu.");
@@ -491,6 +493,7 @@ public:
     ~MainComponent() override
     {
         saveDeviceState();
+        editors.clear();
         inserts.closeAll();   // plugin windows close before their plugins
         keyState.removeListener (this);
         deviceManager.removeMidiInputDeviceCallback ({}, this);
@@ -738,7 +741,46 @@ private:
         floating = front;
         for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackWindow.get(), (juce::DocumentWindow*) reelWindow.get(), (juce::DocumentWindow*) keysWindow.get() })
             if (w != nullptr) w->setAlwaysOnTop (front);
+        for (auto& [id, w] : editors) w->setAlwaysOnTop (front);
         inserts.setFloatOnTop (front);
+    }
+
+    // ---- piano roll windows, one per clip ----
+    struct EditorWindow final : juce::DocumentWindow
+    {
+        EditorWindow (const juce::String& title, std::function<void()> close)
+            : juce::DocumentWindow (title, juce::Colour (0xff17191c), juce::DocumentWindow::allButtons), onClose (std::move (close))
+        {
+            setUsingNativeTitleBar (true);
+            setResizable (true, false);
+            setResizeLimits (500, 240, 6000, 4000);
+        }
+        void closeButtonPressed() override { juce::MessageManager::callAsync (onClose); }
+        std::function<void()> onClose;
+    };
+    std::map<uint64_t, std::unique_ptr<EditorWindow>> editors;
+
+    void editClip (MidiTrack& track, uint64_t id)
+    {
+        if (auto it = editors.find (id); it != editors.end()) { it->second->toFront (true); return; }
+        auto clip = track.find (id);
+        if (clip == nullptr) return;
+        // the track is looked up each time: an instrument track can be removed while its clip is open
+        auto resolve = [this, t = &track]() -> MidiTrack* { for (auto& m : console.deck.midiList()) if (m.track == t) return t; return nullptr; };
+        InstrumentNode* node = nullptr;
+        juce::String trackName;
+        for (auto& t : console.instruments) if (&t.src->midi == &track) { node = t.src.get(); trackName = juce::String (t.name); }
+        auto* ed = new MidiEditor (resolve, id);
+        ed->pianoRoll().onAudition = [this, resolve, node] (const juce::MidiMessage& m) { if (resolve() != nullptr && node != nullptr) node->audition (m); };
+        auto close = [this, id] { editors.erase (id); };
+        ed->onGone = [close] { juce::MessageManager::callAsync (close); };
+        auto w = std::make_unique<EditorWindow> (trackName + ": " + clip->name, close);
+        w->setContentOwned (ed, true);
+        w->centreWithSize (1000, 560);
+        w->setAlwaysOnTop (floating);
+        w->setVisible (true);
+        ed->scrollToNotes();
+        editors[id] = std::move (w);
     }
 
     // ---- MIDI ----
@@ -794,6 +836,7 @@ private:
         {
             reelWindow = std::make_unique<ReelWindow> (console.deck);
             reelWindow->view->reel().onTogglePlay = [this] { if (console.deck.isRolling()) stopTape(); else console.deck.play(); };
+            reelWindow->view->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         }
         reelWindow->setAlwaysOnTop (floating);
         reelWindow->setVisible (true);

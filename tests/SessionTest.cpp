@@ -286,6 +286,109 @@ static void instruments (const juce::File& dir)
     }
 }
 
+// MIDI on the reel: a clip plays its notes with the tape, a stop lets go of them, armed tracks record what is played,
+// and clips survive sessions and MIDI files
+static void midiClips (const juce::File& dir)
+{
+    juce::AudioPluginFormatManager fm; fm.addDefaultFormats();
+    juce::OwnedArray<juce::PluginDescription> found;
+    for (auto* f : fm.getFormats()) f->findAllTypesForFile (found, MDAW_TEST_SYNTH);
+    if (found.isEmpty()) return;
+    constexpr int N = 256;
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    // runs the tape for a number of samples; returns the left output at the end (the synth gives 0.1 while a note is held)
+    auto run = [&] (Console& c, int64_t samples)
+    {
+        for (int64_t done = 0; done < samples; done += N)
+        {
+            c.engine.process (in.data(), (int) in.size(), out, 2, N);
+            c.deck.transport.advance (N);
+            c.engine.collectGarbage(); c.collect(); c.deck.collect();
+        }
+        return std::abs (l[N - 1]);
+    };
+    const auto file = dir.getChildFile ("midi.mdaw");
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, N);
+        c.deck.transport.sampleRate = 48000.0;
+        HostPlayHead::get().bpm = 120.0;   // a beat is 24000 samples
+        c.sections[0].channels[0].dsp->faderDb = -90.0f;
+        c.addInstrument();
+        auto& t = c.instruments[0];
+        juce::String err;
+        auto inst = fm.createPluginInstance (*found[0], 48000.0, N, err);
+        t.src->setUnit (std::make_shared<Vst3Unit> (std::move (inst), found[0]));
+        c.commit();
+        auto clip = std::make_shared<MidiClip>();
+        clip->name = "Groove"; clip->start = 1; clip->length = 2;
+        clip->notes.push_back ({ 0.0, 1.0, 60, 1, 0.9f });   // reel beats 1 to 2
+        t.src->midi.add (clip);
+        run (c, N * 4);
+        c.deck.transport.position = 0;
+        c.deck.play();
+        const float before = run (c, 12000), during = run (c, 24000), after = run (c, 24000);
+        CHECK (before < 1e-6f && during > 0.05f && after < 1e-6f, "a clip plays its note on its beats (%g, %g, %g)", before, during, after);
+        // stop in the middle of the note: it is let go
+        c.deck.stop(); c.deck.transport.position = 30000; c.deck.play();
+        c.deck.transport.position = 24000 - 2 * N;
+        const float held = run (c, 6000);
+        c.deck.stop();
+        const float stopped = run (c, N * 4);
+        CHECK (held > 0.05f && stopped < 1e-6f, "stopping lets go of a sounding note (%g, %g)", held, stopped);
+        // the clip follows the tempo: at 60 BPM beat 1 is 48000 samples in
+        HostPlayHead::get().bpm = 60.0;
+        c.deck.transport.position = 0; c.deck.play();
+        const float slowBefore = run (c, 36000), slowDuring = run (c, 24000);
+        c.deck.stop();
+        HostPlayHead::get().bpm = 120.0;
+        CHECK (slowBefore < 1e-6f && slowDuring > 0.05f, "clips follow the tempo (%g, %g)", slowBefore, slowDuring);
+
+        // record: arm, Rec, play a note for about half a beat starting about two beats in
+        c.deck.setFolder (dir.getChildFile ("Reel 1"));
+        t.src->midi.armed = true;
+        c.deck.transport.position = 0;
+        CHECK (c.deck.record(), "record with only an instrument track armed");
+        run (c, 48000);
+        c.midiIn (juce::MidiMessage::noteOn (1, 64, 0.7f));
+        run (c, 12000);
+        c.midiIn (juce::MidiMessage::noteOff (1, 64));
+        run (c, 12000);
+        c.deck.stop();
+        t.src->midi.armed = false;
+        auto& clips = t.src->midi.list().clips;
+        CHECK (clips.size() == 2, "the recording became a clip (%d clips)", (int) clips.size());
+        if (clips.size() == 2)
+        {
+            auto& rec = *clips[1];
+            CHECK (rec.notes.size() == 1 && rec.notes[0].note == 64 && std::abs (rec.start) < 1e-9
+                   && std::abs (rec.notes[0].beat - 2.0) < 0.1 && std::abs (rec.notes[0].length - 0.5) < 0.1 && rec.length >= 3.0,
+                   "recorded note in place (%d notes, beat %g, length %g, clip %g beats)", (int) rec.notes.size(),
+                   rec.notes.empty() ? -1.0 : rec.notes[0].beat, rec.notes.empty() ? -1.0 : rec.notes[0].length, rec.length);
+        }
+        // edits: split and trim keep the notes in place on the reel
+        auto* g = clips[0].get();
+        t.src->midi.split (g, 2.0);
+        CHECK (t.src->midi.list().clips.size() == 3, "split a clip");
+        CHECK (midifile::write (*clip, dir.getChildFile ("groove.mid"), 120.0), "write a MIDI file");
+        auto back = midifile::read (dir.getChildFile ("groove.mid"));
+        CHECK (back != nullptr && back->notes.size() == 1 && back->notes[0].note == 60 && std::abs (back->notes[0].length - 1.0) < 1e-3,
+               "MIDI file round trip");
+        CHECK (session::save (c, host, file, err), "save MIDI clips: %s", err.toRawUTF8());
+    }
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, N);
+        juce::String err; juce::StringArray warnings;
+        CHECK (session::load (c, host, file, err, warnings), "load MIDI clips: %s", err.toRawUTF8());
+        auto& clips = c.instruments[0].src->midi.list().clips;
+        CHECK (clips.size() == 3 && clips[0]->name == "Groove" && std::abs (clips[0]->length - 1.0) < 1e-9 && clips[0]->notes.size() == 1
+               && clips[2]->notes.size() == 1 && clips[2]->notes[0].note == 64, "MIDI clips restored (%d)", (int) clips.size());
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -359,6 +462,7 @@ int main()
     freezeBus (dir, take, ir);
     outboard (dir);
     instruments (dir);
+    midiClips (dir);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

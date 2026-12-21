@@ -10,8 +10,13 @@
 //   Ctrl + wheel   zoom in time; wheel scrolls tracks, Shift + wheel scrolls time
 //   drop WAVs      onto a track to add them as takes there (several files fill the tracks below)
 // Edits never change the WAV files: each one swaps in a new list of takes (TapeDeck.h).
+//
+// Below the tape tracks, each instrument track has a MIDI lane (MidiTrack.h). Its clips move, trim, split, mute and
+// delete like takes, snapping to the beat (hold Alt for no snap); double-click one to edit its notes. Right-click an
+// empty spot for a new clip or to import a MIDI file; drop .mid files onto a lane.
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "TapeDeck.h"
+#include "InsertRack.h"   // HostPlayHead: the tempo and time signature
 #include <limits>
 
 #if defined (__GNUC__) && ! defined (__clang__)
@@ -23,6 +28,7 @@ class ReelContent final : public juce::Component, public juce::FileDragAndDropTa
 public:
     static constexpr int kRuler = 26, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
     std::function<void()> onTogglePlay;
+    std::function<void (MidiTrack&, uint64_t clipId)> onEditClip;   // open the piano roll
 
     explicit ReelContent (TapeDeck& d) : deck (d), cache (64)
     {
@@ -41,7 +47,7 @@ public:
     {
         const double secs = std::max ({ 120.0, (double) deck.lastSample() / sr() + 30.0, deck.seconds() + 30.0 });
         const int w = std::max (minW, kNames + (int) (secs * pps));
-        const int h = std::max (minH, kRuler + kLane * (int) deck.trackList().size() + 8);
+        const int h = std::max (minH, kRuler + kLane * lanes() + 8);
         if (w != getWidth() || h != getHeight()) setSize (w, h);
     }
 
@@ -58,6 +64,42 @@ public:
             g.setColour (i % 2 ? juce::Colour (0xff1c1f23) : juce::Colour (0xff202328));
             g.fillRect (lane);
             if (tracks[(size_t) i].track->armed.load()) { g.setColour (juce::Colour (0x22d0453a)); g.fillRect (lane); }
+        }
+
+        // MIDI lanes, with a line at each bar
+        auto& midis = deck.midiList();
+        const double bps = deck.beatsPerSample();
+        for (int i = 0; i < (int) midis.size(); ++i)
+        {
+            auto lane = laneRect (tapeLanes() + i);
+            g.setColour (i % 2 ? juce::Colour (0xff1c231e) : juce::Colour (0xff202822));
+            g.fillRect (lane);
+            if (midis[(size_t) i].track->armed.load()) { g.setColour (juce::Colour (0x22d0453a)); g.fillRect (lane); }
+        }
+        if (! midis.empty() && bps > 0)
+        {
+            const double bpb = beatsPerBar();
+            const double first = std::floor (beatAt ((float) vis.getX()) / bpb) * bpb;
+            const float pxPerBar = (float) (bpb / bps / sr() * pps);
+            if (pxPerBar >= 6.0f)
+                for (double b = first; xOfBeat (b) < (float) vis.getRight(); b += bpb)
+                {
+                    const float x = xOfBeat (b);
+                    if (x < (float) kNames) continue;
+                    g.setColour (juce::Colour (0xff2d3a31));
+                    g.drawVerticalLine ((int) x, (float) laneRect (tapeLanes()).getY(), (float) laneRect (lanes() - 1).getBottom());
+                }
+            for (int i = 0; i < (int) midis.size(); ++i)
+                for (auto& c : midis[(size_t) i].track->list().clips)
+                {
+                    if (clipDrag.active && clipDrag.clip == c.get()) continue;
+                    drawClip (g, *c, tapeLanes() + i, c.get() == selectedClip, false, c->start, c->end(), c->offset);
+                }
+            if (clipDrag.active && clipDrag.clip != nullptr)
+            {
+                const auto p = clipPreview();
+                drawClip (g, *clipDrag.clip, tapeLanes() + p.lane, true, true, p.start, p.end, p.offset);
+            }
         }
 
         // takes, oldest first so the one that plays is drawn on top
@@ -110,6 +152,12 @@ public:
             g.setColour (tracks[(size_t) i].track->armed.load() ? juce::Colour (0xffff6b5e) : juce::Colour (0xffc9ced4));
             g.drawFittedText (juce::String (tracks[(size_t) i].name), r, juce::Justification::centredLeft, 2);
         }
+        for (int i = 0; i < (int) midis.size(); ++i)
+        {
+            auto r = juce::Rectangle<int> (vis.getX() + 6, laneRect (tapeLanes() + i).getY(), kNames - 10, kLane);
+            g.setColour (midis[(size_t) i].track->armed.load() ? juce::Colour (0xffff6b5e) : juce::Colour (0xff8fd6a0));
+            g.drawFittedText (juce::String (midis[(size_t) i].name) + "\nMIDI", r, juce::Justification::centredLeft, 2);
+        }
         g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (vis.getX(), 0, kNames, kRuler);
     }
 
@@ -118,6 +166,12 @@ public:
         grabKeyboardFocus();
         if (e.y < kRuler) { scrubbing = true; deck.locate (sampleAt ((float) e.x)); repaint(); return; }
 
+        if (laneAt (e.position.y) >= tapeLanes() && e.position.x >= (float) (visibleArea().getX() + kNames))
+        {
+            midiMouseDown (e);
+            return;
+        }
+        selectedClip = nullptr; selectedMidi = nullptr;
         const auto hit = findTake (e.position);
         selected = hit.take;
         selectedTrack = hit.track;
@@ -134,6 +188,16 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (scrubbing) { deck.locate (sampleAt ((float) e.x)); repaint(); return; }
+        if (clipDrag.clip != nullptr)
+        {
+            if (! clipDrag.active && e.getDistanceFromDragStart() < 3) return;
+            clipDrag.active = true;
+            clipDrag.dx = e.position.x - clipDrag.downX;
+            clipDrag.free = e.mods.isAltDown();
+            clipDrag.dLane = clipDrag.mode == Zone::body ? laneAt (e.position.y) - tapeLanes() - clipDrag.lane : 0;
+            repaint();
+            return;
+        }
         if (drag.take == nullptr) return;
         if (! drag.active && e.getDistanceFromDragStart() < 3) return;
         drag.active = true;
@@ -145,6 +209,21 @@ public:
     void mouseUp (const juce::MouseEvent&) override
     {
         scrubbing = false;
+        if (clipDrag.clip != nullptr)
+        {
+            if (clipDrag.active)
+            {
+                const auto p = clipPreview();
+                auto& midis = deck.midiList();
+                auto* from = clipDrag.track;
+                if (clipDrag.mode == Zone::body) from->move (clipDrag.clip, p.start, *midis[(size_t) p.lane].track);
+                else from->trim (clipDrag.clip, p.start, p.end);
+                selectedClip = nullptr;
+            }
+            clipDrag = {};
+            repaint();
+            return;
+        }
         if (! drag.active || drag.take == nullptr) { drag = {}; return; }
         const auto p = preview();
         auto& tracks = deck.trackList();
@@ -173,12 +252,23 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
+        if (const auto ch = findClip (e.position); ch.clip != nullptr)
+        {
+            clipDrag = {};
+            if (onEditClip) onEditClip (*ch.track, ch.clip->id);
+            return;
+        }
         const auto hit = findTake (e.position);
         if (hit.take != nullptr) { deck.bringToTop (*hit.track, hit.take); repaint(); }
     }
 
     void mouseMove (const juce::MouseEvent& e) override
     {
+        if (const auto ch = findClip (e.position); ch.clip != nullptr)
+        {
+            setMouseCursor (ch.zone == Zone::body ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::LeftRightResizeCursor);
+            return;
+        }
         const auto hit = findTake (e.position);
         setMouseCursor (hit.zone == Zone::trimLeft || hit.zone == Zone::trimRight ? juce::MouseCursor::LeftRightResizeCursor
                         : hit.zone == Zone::fadeIn || hit.zone == Zone::fadeOut ? juce::MouseCursor::UpDownLeftRightResizeCursor
@@ -204,6 +294,15 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::spaceKey) { if (onTogglePlay) onTogglePlay(); return true; }
+        if (selectedClip != nullptr && selectedMidi != nullptr && ! deck.isRecording())
+        {
+            const auto ch = k.getTextCharacter();
+            if (ch == 's' || ch == 'S') { selectedMidi->split (selectedClip, (double) deck.transport.position.load() * deck.beatsPerSample()); selectedClip = nullptr; repaint(); return true; }
+            if (ch == 'm' || ch == 'M') { selectedClip->muted = ! selectedClip->muted.load(); repaint(); return true; }
+            if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { selectedMidi->remove (selectedClip); selectedClip = nullptr; repaint(); return true; }
+            if (k == juce::KeyPress::returnKey) { if (onEditClip) onEditClip (*selectedMidi, selectedClip->id); return true; }
+            return false;
+        }
         if (selected == nullptr || selectedTrack == nullptr || deck.isRecording()) return false;
         if (k.getTextCharacter() == 's' || k.getTextCharacter() == 'S') { deck.split (*selectedTrack, selected, deck.transport.position.load()); selected = nullptr; repaint(); return true; }
         if (k.getTextCharacter() == 'm' || k.getTextCharacter() == 'M') { deck.toggleMute (*selected); repaint(); return true; }
@@ -214,13 +313,26 @@ public:
     // drop WAV files (earlier takes, or any recording) onto a track: each lands at the drop point, on top of that track
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
-        for (auto& f : files) if (f.endsWithIgnoreCase (".wav")) return true;
+        for (auto& f : files) if (f.endsWithIgnoreCase (".wav") || isMidiFile (f)) return true;
         return false;
     }
+    static bool isMidiFile (const juce::String& f) { return f.endsWithIgnoreCase (".mid") || f.endsWithIgnoreCase (".midi"); }
 
     void filesDropped (const juce::StringArray& files, int x, int y) override
     {
         if (deck.isRecording()) return;
+        if (y >= kRuler && laneAt ((float) y) >= tapeLanes())
+        {
+            int m = laneAt ((float) y) - tapeLanes();
+            double at = snapBeat (beatAt ((float) std::max (x, kNames)), false);
+            for (auto& path : files)
+            {
+                if (! isMidiFile (path) || m >= (int) deck.midiList().size()) continue;
+                if (auto c = midifile::read (juce::File (path))) { c->start = at; deck.midiList()[(size_t) m].track->add (c); ++m; }
+            }
+            repaint();
+            return;
+        }
         auto& tracks = deck.trackList();
         int lane = (y - kRuler) / kLane;
         if (tracks.empty() || y < kRuler) return;
@@ -242,6 +354,12 @@ public:
     // the selection must not outlive its take
     void validateSelection()
     {
+        if (selectedClip != nullptr)
+        {
+            bool found = false;
+            for (auto& m : deck.midiList()) if (m.track == selectedMidi && m.track->indexOf (selectedClip) >= 0) found = true;
+            if (! found) { selectedClip = nullptr; selectedMidi = nullptr; }
+        }
         if (selected == nullptr) return;
         for (auto& r : deck.trackList()) if (r.track == selectedTrack && TapeDeck::indexOf (*r.track, selected) >= 0) return;
         selected = nullptr; selectedTrack = nullptr;
@@ -264,6 +382,186 @@ private:
     Take* selected = nullptr;
     TapeTrack* selectedTrack = nullptr;
     Drag drag;
+
+    // ---- MIDI lanes ----
+    struct ClipHit { MidiClip* clip = nullptr; MidiTrack* track = nullptr; int lane = -1; Zone zone = Zone::none; };
+    struct ClipDrag
+    {
+        MidiClip* clip = nullptr; MidiTrack* track = nullptr; int lane = -1; Zone mode = Zone::none;
+        float downX = 0, dx = 0; int dLane = 0; bool active = false, free = false;
+    };
+    struct ClipPreview { int lane; double start, end, offset; };
+    MidiClip* selectedClip = nullptr;
+    MidiTrack* selectedMidi = nullptr;
+    ClipDrag clipDrag;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    int tapeLanes() const { return (int) deck.trackList().size(); }
+    int lanes() const { return tapeLanes() + (int) deck.midiList().size(); }
+    int laneAt (float y) const { return (int) std::floor ((y - (float) kRuler) / (float) kLane); }
+    double bps() const { return std::max (1e-12, deck.beatsPerSample()); }
+    float xOfBeat (double b) const { return xOf ((int64_t) std::llround (b / bps())); }
+    double beatAt (float x) const { return std::max (0.0, (double) (x - (float) kNames) / pps * sr() * bps()); }
+    static double beatsPerBar() { auto& ph = HostPlayHead::get(); return std::max (1, ph.numerator.load()) * 4.0 / std::max (1, ph.denominator.load()); }
+    static double snapBeat (double b, bool free) { return free ? b : std::round (b); }
+
+    ClipHit findClip (juce::Point<float> p)
+    {
+        ClipHit h;
+        if (p.y < (float) kRuler || p.x < (float) (visibleArea().getX() + kNames)) return h;
+        const int m = laneAt (p.y) - tapeLanes();
+        auto& midis = deck.midiList();
+        if (m < 0 || m >= (int) midis.size()) return h;
+        auto& clips = midis[(size_t) m].track->list().clips;
+        for (int k = (int) clips.size() - 1; k >= 0; --k)
+        {
+            auto& c = *clips[(size_t) k];
+            const float x0 = xOfBeat (c.start), x1 = xOfBeat (c.end());
+            if (p.x < x0 || p.x > x1) continue;
+            h.clip = &c; h.track = midis[(size_t) m].track; h.lane = m;
+            h.zone = p.x - x0 < (float) kEdge ? Zone::trimLeft : x1 - p.x < (float) kEdge ? Zone::trimRight : Zone::body;
+            return h;
+        }
+        return h;
+    }
+
+    ClipPreview clipPreview() const
+    {
+        auto& c = *clipDrag.clip;
+        const double db = (double) clipDrag.dx / pps * sr() * bps();
+        const int last = std::max (0, (int) deck.midiList().size() - 1);
+        ClipPreview p { clipDrag.lane, c.start, c.end(), c.offset };
+        const double zero = c.start - c.offset;
+        switch (clipDrag.mode)
+        {
+            case Zone::body:
+                p.start = std::max (0.0, snapBeat (c.start + db, clipDrag.free)); p.end = p.start + c.length;
+                p.lane = std::clamp (clipDrag.lane + clipDrag.dLane, 0, last);
+                break;
+            case Zone::trimLeft:
+                p.start = std::clamp (snapBeat (c.start + db, clipDrag.free), std::max (0.0, zero), c.end() - 1.0 / 16);
+                p.offset = p.start - zero;
+                break;
+            case Zone::trimRight: p.end = std::max (p.start + 1.0 / 16, snapBeat (c.end() + db, clipDrag.free)); break;
+            case Zone::none: case Zone::fadeIn: case Zone::fadeOut: break;
+        }
+        return p;
+    }
+
+    void midiMouseDown (const juce::MouseEvent& e)
+    {
+        selected = nullptr; selectedTrack = nullptr;
+        const auto hit = findClip (e.position);
+        selectedClip = hit.clip; selectedMidi = hit.track;
+        repaint();
+        const int m = laneAt (e.position.y) - tapeLanes();
+        if (m < 0 || m >= (int) deck.midiList().size()) return;
+        auto* track = deck.midiList()[(size_t) m].track;
+        if (e.mods.isPopupMenu()) { clipMenu (hit, *track, beatAt (e.position.x)); return; }
+        if (hit.clip == nullptr) { deck.locate ((int64_t) (beatAt (e.position.x) / bps())); return; }
+        if (deck.isRecording()) return;
+        clipDrag = {};
+        clipDrag.clip = hit.clip; clipDrag.track = hit.track; clipDrag.lane = hit.lane; clipDrag.mode = hit.zone;
+        clipDrag.downX = e.position.x;
+    }
+
+    void clipMenu (const ClipHit& h, MidiTrack& track, double beat)
+    {
+        juce::PopupMenu m;
+        const bool rec = deck.isRecording();
+        if (h.clip != nullptr)
+        {
+            auto* c = h.clip; auto* tr = h.track;
+            m.addSectionHeader (c->name);
+            m.addItem ("Edit notes  (double-click)", [this, tr, id = c->id] { if (onEditClip) onEditClip (*tr, id); });
+            m.addItem ("Split at playhead  (S)", ! rec, false, [this, c, tr] { tr->split (c, (double) deck.transport.position.load() * deck.beatsPerSample()); selectedClip = nullptr; repaint(); });
+            m.addItem ("Duplicate after it", ! rec, false, [this, c, tr]
+            {
+                auto d = c->copy(); d->id = MidiClip::nextId(); d->start = c->end();
+                tr->add (d); repaint();
+            });
+            m.addItem (c->muted.load() ? "Unmute  (M)" : "Mute  (M)", [this, c] { c->muted = ! c->muted.load(); repaint(); });
+            m.addItem ("Remove  (Delete)", ! rec, false, [this, c, tr] { tr->remove (c); selectedClip = nullptr; repaint(); });
+            m.addSeparator();
+            m.addItem ("Save as MIDI file...", [this, keep = tr->find (c->id)]
+            {
+                chooser = std::make_unique<juce::FileChooser> ("Save the clip as a MIDI file",
+                    juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (juce::File::createLegalFileName (keep->name) + ".mid"), "*.mid");
+                chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
+                                      [keep] (const juce::FileChooser& fc)
+                {
+                    auto f = fc.getResult();
+                    if (f == juce::File()) return;
+                    if (! f.hasFileExtension ("mid;midi")) f = f.withFileExtension ("mid");
+                    midifile::write (*keep, f, HostPlayHead::get().bpm.load());
+                });
+            });
+        }
+        else
+        {
+            const double at = std::floor (beat);
+            const double bar = beatsPerBar();
+            m.addItem ("New empty clip here (1 bar)", ! rec, false, [this, &track, at, bar] { addEmpty (track, at, bar); });
+            m.addItem ("New empty clip here (4 bars)", ! rec, false, [this, &track, at, bar] { addEmpty (track, at, 4 * bar); });
+            m.addItem ("Import a MIDI file here...", ! rec, false, [this, &track, at]
+            {
+                chooser = std::make_unique<juce::FileChooser> ("Import a MIDI file", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.mid;*.midi");
+                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                      [this, &track, at] (const juce::FileChooser& fc)
+                {
+                    if (auto c = midifile::read (fc.getResult())) { c->start = at; track.add (c); repaint(); }
+                    else if (fc.getResult() != juce::File())
+                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "MIDI", "No notes were found in " + fc.getResult().getFileName() + ".");
+                });
+            });
+        }
+        m.showMenuAsync (juce::PopupMenu::Options());
+    }
+
+    void addEmpty (MidiTrack& track, double at, double len)
+    {
+        auto c = std::make_shared<MidiClip>();
+        c->name = "Clip"; c->start = at; c->length = len;
+        track.add (c);
+        repaint();
+        if (onEditClip) onEditClip (track, c->id);
+    }
+
+    void drawClip (juce::Graphics& g, const MidiClip& c, int lane, bool isSelected, bool ghost, double start, double end, double offset)
+    {
+        auto lr = laneRect (lane);
+        const float x0 = xOfBeat (start), x1 = xOfBeat (end);
+        auto r = juce::Rectangle<float> (x0, (float) lr.getY() + 3, std::max (2.0f, x1 - x0), (float) kLane - 8);
+        const bool muted = c.muted.load();
+        g.setColour ((muted ? juce::Colour (0xff3a3d42) : juce::Colour (0xff2e6b45)).withAlpha (ghost ? 0.7f : 1.0f));
+        g.fillRoundedRectangle (r, 3);
+        // the notes it plays, squeezed into the clip's height
+        int lo = 127, hi = 0;
+        for (auto& n : c.notes) { lo = std::min (lo, n.note); hi = std::max (hi, n.note); }
+        if (lo <= hi)
+        {
+            const float top = r.getY() + 13, h = r.getHeight() - 16;
+            const int span = std::max (12, hi - lo + 1);
+            const float rowH = std::max (1.0f, h / (float) span);
+            g.setColour (muted ? juce::Colour (0xff70757c) : juce::Colour (0xffc8f0d4));
+            g.saveState();
+            g.reduceClipRegion (r.toNearestInt());
+            const double shift = start - offset;
+            for (auto& n : c.notes)
+            {
+                if (n.beat < offset || n.beat >= offset + (end - start)) continue;
+                const float nx0 = xOfBeat (n.beat + shift), nx1 = xOfBeat (std::min (n.beat + n.length + shift, end));
+                const float y = top + h - (float) (n.note - lo + 1) * (h / (float) span);
+                g.fillRect (nx0, y, std::max (1.5f, nx1 - nx0 - 1), rowH);
+            }
+            g.restoreState();
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.setFont (juce::FontOptions (10.0f));
+        g.drawText (c.name + (muted ? "  (muted)" : ""), r.reduced (4, 1).toNearestInt(), juce::Justification::topLeft, true);
+        g.setColour (isSelected ? juce::Colour (0xffd8b23f) : juce::Colour (0xff4f9a6a));
+        g.drawRoundedRectangle (r, 3, isSelected ? 2.0f : 1.0f);
+    }
     bool scrubbing = false;
 
     juce::Rectangle<int> visibleArea() const
@@ -404,7 +702,8 @@ public:
         viewport.setScrollBarsShown (true, true);
         addAndMakeVisible (viewport);
         hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click: bring to top.  "
-                      "S split, M mute, Delete remove.  Ctrl + wheel zooms.  Drop WAV files onto a track to bring them in.", juce::dontSendNotification);
+                      "S split, M mute, Delete remove.  Ctrl + wheel zooms.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
+                      "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
         hint.setFont (juce::FontOptions (12.0f));
         addAndMakeVisible (hint);

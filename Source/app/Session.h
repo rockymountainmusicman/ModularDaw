@@ -108,6 +108,7 @@ namespace session
             auto* ix = root.createNewChildElement ("Instrument");
             ix->setAttribute ("name", juce::String (t.name));
             ix->setAttribute ("listening", t.src->listening.load());
+            for (auto& clip : t.src->midi.list().clips) midixml::save (*clip, *ix);
             if (auto u = t.src->unit())
             {
                 auto px = host.saveUnit (*u, dir);
@@ -216,6 +217,11 @@ namespace session
             if (! c.addInstrument (ix->getStringAttribute ("name").toStdString())) break;
             auto& t = c.instruments.back();
             t.src->listening = ix->getBoolAttribute ("listening", true);
+            {
+                auto clips = std::make_shared<ClipList>();
+                for (auto* cx : ix->getChildWithTagNameIterator ("Clip")) clips->clips.push_back (midixml::load (*cx));
+                t.src->midi.publish (clips);
+            }
             if (auto* px = ix->getChildByName ("Plugin"))
             {
                 juce::String e;

@@ -121,6 +121,16 @@ public:
     // the shortest a channel strip (with sends) can be before its fader gets squeezed; the console scrolls below this
     static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + kMinFader + 15 * kMinRow;
     std::function<void (InsertRack&, int slot, juce::Component& anchor)> onInsert;
+    // an instrument track records MIDI onto the reel: its R arms that
+    void setArm (std::atomic<bool>& flag, const juce::String& tip)
+    {
+        armFlag = &flag;
+        arm.setToggleState (flag.load(), juce::dontSendNotification);
+        arm.setTooltip (tip);
+        addAndMakeVisible (arm);
+        resized();
+    }
+
     std::function<void (juce::Component& anchor)> onTrackMenu;   // right-click (or click) on the track name: copy / paste settings
 
     void setTitleTooltip (const juce::String& t) { title.setTooltip (t); }
@@ -229,10 +239,11 @@ public:
 
         // tape, mute, pan, fader
         arm.setClickingTogglesState (true);
+        armFlag = tp != nullptr ? &tp->armed : nullptr;
         arm.setToggleState (tp != nullptr && tp->armed.load(), juce::dontSendNotification);
         arm.setColour (juce::TextButton::buttonOnColourId, red);
         arm.setTooltip ("Record-arm this track");
-        arm.onClick = [this] { if (tape != nullptr) tape->armed = arm.getToggleState(); };
+        arm.onClick = [this] { if (armFlag != nullptr) *armFlag = arm.getToggleState(); };
         if (tp != nullptr) addAndMakeVisible (arm);
         mute.setClickingTogglesState (true);
         mute.setToggleState (ch.mute.load(), juce::dontSendNotification);
@@ -414,6 +425,7 @@ private:
     InsertRack& rack;
     mdaw::PlainChannel& channel;
     TapeTrack* tape;
+    std::atomic<bool>* armFlag = nullptr;
     mdaw::SendNode* sends;
     std::atomic<bool> dummy { false };
     juce::Label title;

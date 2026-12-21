@@ -18,7 +18,7 @@ This is an independent design. It is not affiliated with or endorsed by any cons
 | Graphite E (`Source/engine/GraphiteE.h`, `Source/app/StripView.h`) | Channel strip: input and phase, HPF 18 dB/oct, LPF 12 dB/oct, compressor and gate / expander, 4-band EQ with Soft and Hard voicings, light console drive. Mix-bus compressor. `tests/StripTest.cpp` measures each section |
 | Insert slots (`Source/app/InsertRack.h`, `InsertHost.h`) | Two per channel, each a VST3, NAM capture or IR, with latency compensation. `tests/InsertTest.cpp` checks IR and NAM |
 | Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Four sends per channel, each pre or post fader, feeding up to 8 aux buses with their own Graphite E strip, inserts and fader. A bus can be frozen (rendered faster than real time) to save CPU. `tests/SessionTest.cpp` checks the routing |
-| Instrument tracks (`Source/app/Instrument.h`) | Up to 16 tracks, each a VST3 instrument played from MIDI (every keyboard plugged in, or the on-screen Keys), into a Graphite E strip, inserts, sends and a fader. `tests/SessionTest.cpp` plays a small test instrument (`tests/TestSynth`) |
+| Instrument tracks (`Source/app/Instrument.h`) | Up to 16 tracks, each a VST3 instrument played from MIDI (every keyboard plugged in, or the on-screen Keys), into a Graphite E strip, inserts, sends and a fader. MIDI clips on the reel (record, import, piano roll; `Source/app/MidiTrack.h`, `MidiEditor.h`). `tests/SessionTest.cpp` plays a small test instrument (`tests/TestSynth`) |
 | Outboard rack (`Source/app/RackView.h`, `Utilities.h`) | A 19-inch rack of up to 24 units (VST3, NAM, IR, tone generator, phase / align), each with open jacks of its own on the patchbay. `tests/SessionTest.cpp` checks patching and sessions |
 | App shell (`Source/app`) | Sections you size yourself (up to 64 channels in all), master, a patchbay that grows and shrinks with them, 2 mults, audio settings (WASAPI, ASIO if the SDK is in the repo) |
 
@@ -133,7 +133,25 @@ its fader (normalled into the mix). To record an instrument, patch **Inst n** (o
 arm that track and press Rec. An instrument picked from an instrument track's insert slot loads as that track's instrument (the slot menu also has
 **Load VST3 instrument...** at the top). Instruments are refused in channel and bus insert slots and in the rack, with a
 message saying where they go.
-MIDI is not recorded yet.
+### MIDI on the reel
+
+Each instrument track has a MIDI lane in the **Reel**, below the tape tracks. Clips are in beats, so they follow the
+tempo.
+
+- **Record:** press **R** on the instrument track's strip, then Rec. What you play becomes a clip on its lane when you
+  stop (tape tracks armed at the same time record as usual).
+- **New clip:** right-click an empty spot on the lane for a 1 or 4 bar clip, or **Import a MIDI file here...**. You can
+  also drop `.mid` files onto a lane (several files fill the lanes below).
+- **On the reel:** drag a clip to move it (to another instrument lane too), drag an edge to trim it; both snap to the
+  beat, hold Alt for no snap. S splits at the playhead, M mutes, Delete removes. Right-click for duplicate and
+  **Save as MIDI file...**.
+- **Piano roll:** double-click a clip (or select it and press Enter). Click to add a note and drag right to set its
+  length, drag a note to move it, drag its right end to resize, double-click (or Delete) to remove it. Alt + wheel on a
+  note sets its velocity, Ctrl + wheel zooms, and **Snap** / **Quantize** set and apply the grid. Notes you draw are
+  heard on the track's instrument. The lit part is the clip's window on the reel; notes outside it are kept but do not
+  play.
+
+Clips are saved in the session (`Source/app/MidiTrack.h`, `Source/app/MidiEditor.h`).
 
 **Tempo.** The transport row shows the session tempo (**120.0 BPM**) and time signature (**4/4**); double-click either to
 type a new one. Every plugin sees the tape through it: tempo, time signature, play / record state and position. A

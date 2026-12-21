@@ -89,6 +89,7 @@ struct Console
         // a frozen bus reads its file through the deck's disk thread, and the deck is destroyed before the buses
         // (members go in reverse order), so the buses let go of their readers first
         buses.clear();
+        deck.setMidiTracks ({});
         auto& ph = HostPlayHead::get();
         if (ph.state.load() == &deck.transport.state) { ph.state = nullptr; ph.position = nullptr; ph.sampleRate = nullptr; }
     }
@@ -245,7 +246,7 @@ struct Console
         if ((int) instruments.size() >= kMaxInstruments) return false;
         Instrument t;
         t.name = name.empty() ? "Inst " + std::to_string (instruments.size() + 1) : name;
-        t.src = std::make_shared<InstrumentNode>();
+        t.src = std::make_shared<InstrumentNode> (deck.transport);
         t.strip = std::make_shared<mdaw::GraphiteStrip>();
         t.rack = std::make_shared<InsertRack>();
         t.dsp = std::make_shared<mdaw::PlainChannel>();
@@ -457,6 +458,9 @@ private:
                 refs.push_back ({ s.channels[k].tape.get(), s.name + " " + std::to_string (k + 1) });
             }
         deck.setTracks (refs);
+        std::vector<TapeDeck::MidiRef> midiRefs;
+        for (auto& t : instruments) midiRefs.push_back ({ &t.src->midi, t.name });
+        deck.setMidiTracks (midiRefs);
         for (size_t b = 0; b < buses.size(); ++b)
         {
             bay.pair (buses[b].inPair).label = "A" + std::to_string (b + 1) + " in";

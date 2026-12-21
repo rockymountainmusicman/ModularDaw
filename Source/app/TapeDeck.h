@@ -14,26 +14,13 @@
 // without locks and freed on the message thread.
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "engine/Graph.h"
+#include "Transport.h"
+#include "MidiTrack.h"
 
 #include <cstring>
 #include <array>
 #include <map>
 
-struct Transport
-{
-    enum State { stopped = 0, playing = 1, recording = 2 };
-    std::atomic<int> state { stopped };
-    std::atomic<int64_t> position { 0 };     // samples from the start of the reel
-    std::atomic<uint32_t> blocks { 0 };      // audio blocks processed, for hand-shakes with the message thread
-    std::atomic<double> sampleRate { 48000.0 };
-
-    // audio thread, after the engine has run the block
-    void advance (int n)
-    {
-        if (state.load() != stopped) position.fetch_add (n);
-        blocks.fetch_add (1);
-    }
-};
 
 // A take is a window onto a WAV file: it plays file samples [offset, offset + length) at tape position start, with
 // fades at either end. Edits never touch the file; they replace the take with a new one.
@@ -167,12 +154,19 @@ public:
     Transport transport;
 
     TapeDeck() { io.startThread(); }
-    ~TapeDeck() { stop(); tracks.clear(); io.stopThread (2000); }
+    ~TapeDeck() { stop(); tracks.clear(); midiTracks.clear(); io.stopThread (2000); }
 
     // the console tells the deck which tracks it has, in order, and what to call them
     struct TrackRef { TapeTrack* track; std::string name; };
     void setTracks (std::vector<TrackRef> t) { tracks = std::move (t); }
     const std::vector<TrackRef>& trackList() const { return tracks; }
+
+    // and its instrument tracks, whose MIDI clips sit on the reel below the tape tracks
+    struct MidiRef { MidiTrack* track; std::string name; };
+    void setMidiTracks (std::vector<MidiRef> t) { midiTracks = std::move (t); }
+    const std::vector<MidiRef>& midiList() const { return midiTracks; }
+
+    double beatsPerSample() const { return midiTracks.empty() ? 0.0 : midiTracks.front().track->beatsPerSample(); }
 
     void locate (int64_t samples) { if (! isRecording()) transport.position = std::max<int64_t> (0, samples); }
 
@@ -271,6 +265,7 @@ public:
     {
         int64_t e = 0;
         for (auto& r : tracks) for (auto& t : r.track->takes->takes) e = std::max (e, t->end());
+        for (auto& m : midiTracks) e = std::max (e, (int64_t) (m.track->lastBeat() / m.track->beatsPerSample()));
         return e;
     }
 
@@ -302,6 +297,7 @@ public:
         if (isRecording()) return true;
         int armedCount = 0;
         for (auto& t : tracks) if (t.track->armed.load()) ++armedCount;
+        for (auto& m : midiTracks) if (m.track->armed.load()) { ++armedCount; m.track->beginRecording(); }
         if (armedCount == 0) return false;
 
         ensureFolder();
@@ -328,6 +324,7 @@ public:
     void stop()
     {
         const bool wasRecording = isRecording();
+        const int64_t stopAt = transport.position.load();
         transport.state = Transport::stopped;
         if (! wasRecording) return;
 
@@ -342,6 +339,13 @@ public:
             delete w;   // flushes and closes the file
             addTake (*track, files[track], track->recordStart);
         }
+        for (auto& m : midiTracks)
+        {
+            if (! m.track->armed.load()) continue;
+            int k = 1;
+            for (auto& c : m.track->list().clips) if (c->name.startsWith (juce::String (m.name) + " take ")) ++k;
+            if (auto clip = m.track->finishRecording (stopAt, juce::String (m.name) + " take " + juce::String (k))) m.track->add (clip);
+        }
     }
 
     void returnToZero() { if (! isRecording()) transport.position = 0; }
@@ -354,11 +358,16 @@ public:
 
     double seconds() const { return (double) transport.position.load() / transport.sampleRate.load(); }
 
-    void collect() { for (auto& t : tracks) t.track->collect(); }
+    void collect()
+    {
+        for (auto& t : tracks) t.track->collect();
+        for (auto& m : midiTracks) m.track->collect();
+    }
 
 private:
     juce::TimeSliceThread io { "Tape I/O" };
     std::vector<TrackRef> tracks;
+    std::vector<MidiRef> midiTracks;
     std::map<TapeTrack*, juce::File> files;
     juce::File folder;
 

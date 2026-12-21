@@ -4,11 +4,14 @@
 // the MIDI thread into a collector; each audio block takes the notes for that block and the instrument renders them.
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "InsertRack.h"
+#include "MidiTrack.h"
 
 class InstrumentNode final : public mdaw::Processor
 {
 public:
-    InstrumentNode() { slot.publish (std::make_shared<Holder>()); }
+    explicit InstrumentNode (Transport& t) : midi (t, HostPlayHead::get().bpm) { slot.publish (std::make_shared<Holder>()); }
+
+    MidiTrack midi;   // its clips on the reel
 
     std::atomic<bool> listening { true };   // takes notes from the keyboard
 
@@ -19,7 +22,7 @@ public:
         if (u != nullptr) u->prepare (sr, block);
         slot.publish (std::make_shared<Holder> (Holder { std::move (u) }));
     }
-    void collect() { slot.collect(); }
+    void collect() { slot.collect(); }   // (the deck collects the MIDI track)
     double sampleRate() const { return sr; }
     int blockSize() const { return block; }
 
@@ -29,6 +32,14 @@ public:
         if (! listening.load() && ! (m.isNoteOff() || m.isAllNotesOff())) return;
         auto msg = m;
         if (msg.getTimeStamp() <= 0.0) msg.setTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001);
+        collector.addMessageToQueue (msg);
+    }
+
+    // the piano roll's notes as you draw them: heard even when the track is not taking notes from the keyboard
+    void audition (const juce::MidiMessage& m)
+    {
+        auto msg = m;
+        msg.setTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001);
         collector.addMessageToQueue (msg);
     }
 
@@ -50,6 +61,7 @@ public:
     {
         events.clear();
         collector.removeNextBlockOfMessages (events, n);
+        midi.render (events, n);   // the reel's clips with the tape, and recording when armed
         std::memset (out[0].l, 0, sizeof (float) * (size_t) n);
         std::memset (out[0].r, 0, sizeof (float) * (size_t) n);
         if (auto* h = slot.current())
