@@ -110,14 +110,16 @@ private:
         auto area = juce::Rectangle<int> (span, span).withCentre (local).getIntersection (under->getLocalBounds());
         if (area.isEmpty()) { view = {}; repaint(); return; }
         // drawn at the larger size, so it stays sharp; the part outside the window is left dark
-        auto shot = under->createComponentSnapshot (area, true, scale * juce::Desktop::getInstance().getGlobalScaleFactor());
-        view = juce::Image (juce::Image::ARGB, kSize, kSize, true);
+        // drawn into software images: on Windows, JUCE 8 draws with Direct2D, and its own snapshot images came out
+        // black in the lens there. Painting the window ourselves into a plain image avoids that.
+        const float k = (float) kSize / (float) span;
+        const auto full = juce::Rectangle<int> (span, span).withCentre (local);
+        view = juce::Image (juce::Image::ARGB, kSize, kSize, true, juce::SoftwareImageType());
         {
             juce::Graphics g (view);
-            const auto full = juce::Rectangle<int> (span, span).withCentre (local);
-            const float k = (float) kSize / (float) span;
-            g.drawImage (shot, juce::Rectangle<float> ((float) (area.getX() - full.getX()) * k, (float) (area.getY() - full.getY()) * k,
-                                                       (float) area.getWidth() * k, (float) area.getHeight() * k));
+            g.addTransform (juce::AffineTransform::translation ((float) -full.getX(), (float) -full.getY()).scaled (k));
+            g.reduceClipRegion (area);
+            under->paintEntireComponent (g, true);
         }
         repaint();
     }

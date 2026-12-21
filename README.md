@@ -313,6 +313,24 @@ Each machine adds saturation, its own low-end bump and top roll-off, wow and flu
 
 The app opens with a splash of the Modular DAW and uFx Audio logos; click it or press a key to close it sooner. The app icon comes from icon.png at the top of the project.
 
+## Installing on Windows
+
+Each GitHub build makes **ModularDAW-Setup** (under Actions, in the run's artifacts). It installs Modular DAW in Program Files with Start menu shortcuts, an optional desktop shortcut and an uninstaller under Apps. It also makes .mdaw sessions open in Modular DAW with a double-click. The C++ runtime is built into the programs, so nothing else needs installing.
+
+Before installing, Setup runs the **System Check**, which is also on the Start menu as "Modular DAW System Check". In about 20 seconds it measures:
+
+- how many console channels this computer runs at 48 and 96 kHz;
+- the short pauses that cause clicks (DPC latency), and the buffer size to start with;
+- how fast the disk records, and which ASIO drivers are installed.
+
+It then checks the Windows settings that matter for audio: power plan, USB selective suspend, minimum processor state, processor scheduling and running on battery. It also gives tips on virus scanning and OneDrive. Every suggestion has an **Open** button for the right Windows page. Settings it can change itself have an **Apply** button, which asks first and keeps the old value, so **Undo** (or **Undo all**) puts it back, even later. **Make a restore point** saves a Windows restore point before you change anything. The report is saved as System Report.html in Documents\Modular DAW.
+
+## Swapping modules
+
+Click a module's tab (the small label at its top left with the arrow) to choose which module sits in that place: Console, Main output, Reel, Patchbay, Rack or 500 Lunchbox. The two swap places, and a module that was put away or in its own window comes back into the row. Dragging the tab still works too.
+
+The Main output stands at the right of the top row. Detach pops it out into its own window at the right edge of the screen, and Dock or closing the window puts it back.
+
 ## Backdrop and Show desktop
 
 While Modular DAW runs, a dark Modular DAW wall covers every screen behind its windows, so the desktop and other apps

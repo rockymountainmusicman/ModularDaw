@@ -11,7 +11,7 @@ public:
     const juce::String getApplicationVersion() override { return MDAW_VERSION; }
     bool moreThanOneInstanceAllowed() override          { return false; }
 
-    void initialise (const juce::String&) override
+    void initialise (const juce::String& commandLine) override
     {
         crashlog::install();
         const auto last = crashlog::takeLastReport();
@@ -22,6 +22,24 @@ public:
         if (last.isNotEmpty())
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Last session crashed",
                 last + "\nThe full report is crash-previous.txt in " + crashlog::folder().getFullPathName() + ".");
+        openFromCommandLine (commandLine);
+    }
+    // a session double-clicked while the app is already open comes here (only one copy of the app runs)
+    void anotherInstanceStarted (const juce::String& commandLine) override
+    {
+        if (window != nullptr) { if (window->isMinimised()) window->setMinimised (false); window->toFront (true); }
+        openFromCommandLine (commandLine);
+    }
+    void openFromCommandLine (const juce::String& commandLine)
+    {
+        const auto path = commandLine.trim().unquoted();
+        if (! path.endsWithIgnoreCase (".mdaw")) return;
+        const juce::File f (path);
+        juce::MessageManager::callAsync ([this, f]
+        {
+            if (window != nullptr)
+                if (auto* main = dynamic_cast<MainComponent*> (window->getContentComponent())) main->openSessionFile (f);
+        });
     }
     void shutdown() override { splash.reset(); window.reset(); }
     void systemRequestedQuit() override { quit(); }

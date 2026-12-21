@@ -5,6 +5,9 @@ project(ModularDAW VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Windows: the C++ runtime built into the programs, so they run on any PC without installing Microsoft's runtime first
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 option(MDAW_BUILD_APP "Build the standalone app (fetches JUCE)" ON)
 
 # ---- engine tests and bench (no JUCE needed) ----
@@ -84,7 +87,7 @@ juce_add_binary_data(MdawAssets
 
 juce_add_gui_app(ModularDAW
     PRODUCT_NAME "Modular DAW"
-    COMPANY_NAME "uFx Audio"
+    COMPANY_NAME "uFx Audio" BUNDLE_ID com.ufxaudio.systemcheck
     BUNDLE_ID com.ufxaudio.modulardaw
     VERSION ${PROJECT_VERSION}
     ${MDAW_ICON_ARGS})
@@ -153,6 +156,16 @@ target_link_libraries(ModularDAW PRIVATE
     PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
+
+# System Check: measures the computer and suggests Windows settings for audio (the installer runs it first)
+juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAME "uFx Audio" BUNDLE_ID com.ufxaudio.systemcheck
+    VERSION ${PROJECT_VERSION} ${MDAW_ICON_ARGS})
+target_sources(SystemCheck PRIVATE Source/check/SystemCheck.cpp Source/check/Probe.h Source/check/Tweaks.h bench/BenchCore.h)
+target_include_directories(SystemCheck PRIVATE Source)
+target_compile_definitions(SystemCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 MDAW_VERSION="${PROJECT_VERSION}"
+    JUCE_APPLICATION_NAME_STRING="Modular DAW System Check" JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
+target_link_libraries(SystemCheck PRIVATE juce::juce_gui_basics Threads::Threads
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
 # Headless check of recording and playback (needs JUCE)
 juce_add_console_app(TapeTest PRODUCT_NAME "TapeTest")

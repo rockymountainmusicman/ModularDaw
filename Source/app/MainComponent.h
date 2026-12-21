@@ -517,11 +517,11 @@ public:
         masterFader.setRange (-90.0, 10.0, 0.1); masterFader.setSkewFactorFromMidPoint (-12.0);
         masterFader.setValue (0.0); masterFader.setDoubleClickReturnValue (true, 0.0);
         masterFader.onValueChange = [this] { console.master->faderDb = (float) masterFader.getValue(); };
-        addAndMakeVisible (masterFader);
+        mainPanel.addAndMakeVisible (masterFader);
         mainMeter = std::make_unique<MainOutMeter> (*console.master);
-        addAndMakeVisible (*mainMeter);
+        mainPanel.addAndMakeVisible (*mainMeter);
         busComp = std::make_unique<BusCompView> (*console.busComp);
-        addAndMakeVisible (*busComp);
+        mainPanel.addAndMakeVisible (*busComp);
 
         settings.onClick = [this] { showAudioSettings(); };
         latencyB.setTooltip ("Latency correction: measure the interface's round trip, check the plugins' latency");
@@ -580,7 +580,7 @@ public:
         startTimerHz (30);
         masterInsert = std::make_unique<MasterInsert> (*console.masterRack, inserts);
         masterInsert->onLayout = [this] { resized(); };
-        addAndMakeVisible (masterInsert->plateView());
+        mainPanel.addAndMakeVisible (masterInsert->plateView());
         addChildComponent (masterInsert->panelView());
         setupModules();
         history.onRestored = [this] (bool rebuilt)
@@ -641,7 +641,6 @@ public:
     {
         g.fillAll (juce::Colour (0xff1b1d20));
         ModuleFrame::housing (g, ModuleFrame::Style::desk, deskArea, {});   // the console sits in its desk
-        if (! mainArea.isEmpty()) ModuleFrame::housing (g, ModuleFrame::Style::chassis, mainArea, {});   // its grip names it
         if (! lunchArea.isEmpty() && shownMod (Mod::lunchbox)) ModuleFrame::housing (g, ModuleFrame::Style::chassis, lunchArea, {});
         if (! transportArea.isEmpty())   // the transport's band: gunmetal with copper edges
         {
@@ -650,9 +649,6 @@ public:
             g.fillRoundedRectangle (b, 6.0f);
             g.setColour (juce::Colour (0xffb87333)); g.drawRoundedRectangle (b.reduced (1.5f), 6.0f, 1.2f);
         }
-        g.setColour (juce::Colour (0xff8a9099));
-        g.setFont (12.0f);
-        g.drawText ("Master", masterLabel, juce::Justification::centred);
     }
 
     void resized() override
@@ -842,18 +838,26 @@ private:
         sessionChooser = std::make_unique<juce::FileChooser> ("Open a session", start, "*.mdaw");
         sessionChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
         {
-            const auto f = fc.getResult();
-            if (! f.existsAsFile()) return;
-            juce::String err; juce::StringArray warnings;
-            if (! session::load (console, inserts, f, err, warnings)) { info ("Open", err); return; }
-            history.reset();
-            sessionFile = f;
-            sessionNamed = true;
-            structureChanged();
-            if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + f.getParentDirectory().getFileName());
-            if (! warnings.isEmpty()) info ("Opened with problems", warnings.joinIntoString ("\n"));
+            openSessionFile (fc.getResult());
         });
     }
+
+public:
+    // opens a session file: from Open, or a .mdaw file double-clicked in Explorer (the installer links them to the app)
+    void openSessionFile (const juce::File& f)
+    {
+        if (! f.existsAsFile()) return;
+        if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
+        juce::String err; juce::StringArray warnings;
+        if (! session::load (console, inserts, f, err, warnings)) { info ("Open", err); return; }
+        history.reset();
+        sessionFile = f;
+        sessionNamed = true;
+        structureChanged();
+        if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + f.getParentDirectory().getFileName());
+        if (! warnings.isEmpty()) info ("Opened with problems", warnings.joinIntoString ("\n"));
+    }
+private:
 
     static void info (const juce::String& title, const juce::String& msg)
     {
@@ -921,7 +925,20 @@ private:
         for (float s : stops) if (std::abs (s - v) < dist) { dist = std::abs (s - v); best = s; }
         return best;
     }
-    Module reelModule, rackModule;
+    Module reelModule, rackModule, mainModule;
+    // the main output's controls, in its frame (docked in the row, or in a window of its own at the right of the screen)
+    struct MainPanel final : juce::Component
+    {
+        std::function<void()> onResize;
+        juce::Rectangle<int> label;
+        void resized() override { if (onResize) onResize(); }
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (juce::Colour (0xff8a9099));
+            g.setFont (12.0f);
+            g.drawText ("Master", label, juce::Justification::centred);
+        }
+    } mainPanel;
     std::unique_ptr<ReelView> reelView;
     std::unique_ptr<RackModule> rack;
     // ---- the module layout: two rows of modules, each module in any place ----
@@ -943,7 +960,7 @@ private:
                      case Mod::bay: return "bay"; case Mod::rack: return "rack"; case Mod::lunchbox: return "five"; }
         return {};
     }
-    std::array<std::vector<Mod>, 2> rows { std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
+    std::array<std::vector<Mod>, 2> rows { std::vector<Mod> { Mod::console, Mod::reel, Mod::mainOut }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
     std::map<Mod, float> weight { { Mod::console, 1.0f }, { Mod::reel, 1.0f }, { Mod::bay, 1.0f }, { Mod::rack, 1.0f }, { Mod::lunchbox, 1.0f } };
     std::map<Mod, juce::Rectangle<int>> placed;   // where each module sits now (the shown ones)
     float bottomShare = 0.24f;                    // of the modules' height, for the bottom row
@@ -956,7 +973,8 @@ private:
     {
         switch (m)
         {
-            case Mod::console: case Mod::mainOut: return true;
+            case Mod::console: return true;
+            case Mod::mainOut: return mainModule.frame == nullptr || mainModule.docked;
             case Mod::reel: return reelModule.frame != nullptr && reelModule.shown && reelModule.docked;
             case Mod::rack: return rackModule.frame != nullptr && rackModule.shown && rackModule.docked;
             case Mod::bay:  return bayB.getToggleState();
@@ -1074,16 +1092,11 @@ private:
         if (release) saveLayout();
     }
 
-    void placeModules()
+    // inside the main output's chassis: bus comp, the master insert, the master fader and meter
+    void layoutMainPanel()
     {
-        auto at = [this] (Mod m) { auto it = placed.find (m); return it == placed.end() ? juce::Rectangle<int>() : it->second; };
-        // the console's strips in their desk
-        deskArea = at (Mod::console);
-        frameViewport.setBounds (ModuleFrame::inner (ModuleFrame::Style::desk, deskArea).reduced (0, 4));
-        sizeFrame();
-        // the main output: bus comp, the master insert, the master fader and meter, in their own chassis
-        mainArea = at (Mod::mainOut);
-        auto masterArea = ModuleFrame::inner (ModuleFrame::Style::chassis, mainArea).reduced (2, 4);
+        auto masterArea = mainPanel.getLocalBounds().reduced (2, 4);
+        if (masterArea.isEmpty()) return;
         busComp->setBounds (masterArea.removeFromTop (190).withSizeKeepingCentre (112, 190));
         masterArea.removeFromTop (6);
         if (masterInsert != nullptr)
@@ -1100,8 +1113,22 @@ private:
         }
         mainMeter->setBounds (masterArea.removeFromRight (std::min (76, masterArea.getWidth() / 2)));
         masterArea.removeFromRight (4);
-        masterLabel = masterArea.removeFromTop (22);
+        mainPanel.label = masterArea.removeFromTop (22);
         masterFader.setBounds (masterArea);
+        mainPanel.repaint();
+    }
+
+    void placeModules()
+    {
+        auto at = [this] (Mod m) { auto it = placed.find (m); return it == placed.end() ? juce::Rectangle<int>() : it->second; };
+        // the console's strips in their desk
+        deskArea = at (Mod::console);
+        frameViewport.setBounds (ModuleFrame::inner (ModuleFrame::Style::desk, deskArea).reduced (0, 4));
+        sizeFrame();
+        // the main output: in its chassis here, or out in its own window
+        mainArea = at (Mod::mainOut);
+        if (shownMod (Mod::mainOut)) mainModule.frame->setBounds (mainArea);
+        layoutMainPanel();
         if (shownMod (Mod::reel)) reelModule.frame->setBounds (at (Mod::reel));
         if (shownMod (Mod::rack)) rackModule.frame->setBounds (at (Mod::rack));
         if (shownMod (Mod::bay)) bayViewport.setBounds (at (Mod::bay));
@@ -1112,7 +1139,7 @@ private:
         for (auto& [m, grip] : grips)
         {
             grip->setVisible (shownMod (m));
-            if (shownMod (m)) { const auto b = at (m); grip->setBounds (b.getX() + 4, b.getY() + 2, std::min (110, b.getWidth() - 8), 16); grip->toFront (false); }
+            if (shownMod (m)) { const auto b = at (m); grip->setBounds (b.getX() + 4, b.getY() + 2, std::min (m == Mod::mainOut ? 100 : 110, b.getWidth() - 8), 16); grip->toFront (false); }
         }
         dropMark.toFront (false);
         repaint();
@@ -1127,7 +1154,8 @@ private:
         Grip (const juce::String& t) : text (t)
         {
             setMouseCursor (juce::MouseCursor::DraggingHandCursor);
-            setTooltip ("Drag " + t + " to another place: drop it on a module to swap them, or near its left or right edge to go beside it. Right-click for the standard layout");
+            setTooltip ("Click to pick which module goes here. Drag " + t + " to another place: drop it on a module to swap them, "
+                        "or near its left or right edge to go beside it. Right-click for the standard layout");
         }
         void paint (juce::Graphics& g) override
         {
@@ -1137,12 +1165,23 @@ private:
             for (int i = 0; i < 3; ++i) for (int k = 0; k < 2; ++k)
                 g.fillEllipse (6.0f + (float) k * 4, 3.5f + (float) i * 3.5f, 2, 2);
             g.setColour (juce::Colour (0xffc9a27a)); g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-            g.drawText (text.toUpperCase(), getLocalBounds().withTrimmedLeft (18), juce::Justification::centredLeft);
+            g.drawText (text.toUpperCase(), getLocalBounds().withTrimmedLeft (18).withTrimmedRight (onPick ? 14 : 0), juce::Justification::centredLeft);
+            if (onPick)   // the drop-down mark
+            {
+                const float x = b.getRight() - 11, y = b.getCentreY() - 1.5f;
+                juce::Path p; p.addTriangle (x, y, x + 6, y, x + 3, y + 4);
+                g.fillPath (p);
+            }
         }
-        std::function<void()> onMenu;
+        std::function<void()> onMenu, onPick;   // right-click; a click without a drag
         void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && onMenu) onMenu(); }
         void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu() && onDrag && getParentComponent()) onDrag (e.getEventRelativeTo (getParentComponent()).getPosition()); }
-        void mouseUp (const juce::MouseEvent& e) override { if (onDrop && getParentComponent() && e.mouseWasDraggedSinceMouseDown()) onDrop (e.getEventRelativeTo (getParentComponent()).getPosition()); }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu()) return;
+            if (! e.mouseWasDraggedSinceMouseDown()) { if (onPick) onPick(); return; }
+            if (onDrop && getParentComponent()) onDrop (e.getEventRelativeTo (getParentComponent()).getPosition());
+        }
     };
     std::map<Mod, std::unique_ptr<Grip>> grips;
     std::unique_ptr<Grip> transportGrip;
@@ -1235,6 +1274,55 @@ private:
         flash (modName (moving) + (d == Drop::swap ? " and " + modName (target) + " swapped places" : " moved beside " + modName (target)));
     }
 
+    // the drop-down on a module's tab: put another module in this place (they swap places; one that was put away
+    // or in its own window comes back into the row)
+    void pickModule (Mod here)
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader ("Put in this place");
+        for (auto m : allMods)
+        {
+            juce::String name = modName (m);
+            if (m == Mod::console) name = "Console: Graphite E";
+            if (m == Mod::lunchbox) name = "500 Lunchbox";
+            if (! shownMod (m)) name << (m == Mod::reel && reelModule.shown ? "  (in its own window)" : m == Mod::rack && rackModule.shown ? "  (in its own window)"
+                                       : m == Mod::mainOut ? "  (in its own window)" : "  (put away)");
+            menu.addItem (name, m != here, m == here, [this, here, m] { swapInto (here, m); });
+        }
+        menu.addSeparator();
+        menu.addItem ("More consoles are on the way", false, false, nullptr);
+        if (auto it = grips.find (here); it != grips.end())
+            menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (it->second.get()));
+    }
+
+    void swapInto (Mod here, Mod chosen)
+    {
+        auto find = [this] (Mod m) -> std::pair<int, int>
+        {
+            for (int r = 0; r < 2; ++r) for (size_t i = 0; i < rows[(size_t) r].size(); ++i) if (rows[(size_t) r][i] == m) return { r, (int) i };
+            return { -1, -1 };
+        };
+        const auto [ra, ia] = find (here);
+        const auto [rb, ib] = find (chosen);
+        if (ra < 0 || rb < 0) return;
+        std::swap (rows[(size_t) ra][(size_t) ia], rows[(size_t) rb][(size_t) ib]);
+        std::swap (weight[here], weight[chosen]);
+        // bring the chosen one into the row
+        auto dock = [this] (Module& md) { md.shown = true; md.docked = true; place (md); };
+        switch (chosen)
+        {
+            case Mod::reel: dock (reelModule); break;
+            case Mod::rack: dock (rackModule); break;
+            case Mod::mainOut: dock (mainModule); break;
+            case Mod::bay: if (! bayB.getToggleState()) bayB.triggerClick(); break;
+            case Mod::lunchbox: if (! fiveB.getToggleState()) fiveB.triggerClick(); break;
+            case Mod::console: break;
+        }
+        resized();
+        saveLayout();
+        flash (modName (chosen) + " is in place of " + modName (here));
+    }
+
     void setupGrips()
     {
         for (auto m : allMods)
@@ -1242,12 +1330,13 @@ private:
             auto g = std::make_unique<Grip> (modName (m));
             g->onDrag = [this, m] (juce::Point<int> p) { showDrop (m, p); };
             g->onDrop = [this, m] (juce::Point<int> p) { dropModule (m, p); };
+            g->onPick = [this, m] { pickModule (m); };
             g->onMenu = [this]
             {
                 juce::PopupMenu menu;
                 menu.addItem ("Back to the standard layout", [this]
                 {
-                    rows = { std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
+                    rows = { std::vector<Mod> { Mod::console, Mod::reel, Mod::mainOut }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
                     for (auto& [k, w] : weight) w = 1.0f;
                     bottomShare = 0.24f;
                     transportSlot = 0;
@@ -1305,7 +1394,14 @@ private:
         rackModule.frame = std::make_unique<ModuleFrame> (ModuleFrame::Style::chassis, "");
         rackModule.frame->setContent (rack.get());
 
-        for (auto* m : { &reelModule, &rackModule })
+        mainModule.name = "Main output";
+        mainModule.shown = true;
+        mainModule.frame = std::make_unique<ModuleFrame> (ModuleFrame::Style::chassis, "");
+        mainModule.frame->setHideable (false);
+        mainModule.frame->setContent (&mainPanel);
+        mainPanel.onResize = [this] { layoutMainPanel(); };
+
+        for (auto* m : { &reelModule, &rackModule, &mainModule })
         {
             m->frame->onDetach = [this, m] { m->docked = ! m->docked; place (*m); saveLayout(); };
             m->frame->onHide = [this, m] { m->shown = false; place (*m); saveLayout(); };
@@ -1315,6 +1411,7 @@ private:
         loadLayout();
         place (reelModule);
         place (rackModule);
+        place (mainModule);
     }
 
     // Reel / Rack in the transport row: put it away, or bring it out (to the front, if it is in its own window)
@@ -1342,13 +1439,24 @@ private:
             if (m.window == nullptr)
             {
                 m.window = std::make_unique<ModuleWindow> (m.name);
-                m.window->onClose = [this, mp = &m] { mp->shown = false; place (*mp); saveLayout(); };
+                m.window->onClose = [this, mp = &m]
+                {
+                    if (mp == &mainModule) mp->docked = true;   // closing the main output's window puts it back
+                    else mp->shown = false;
+                    place (*mp); saveLayout();
+                };
+                if (&m == &mainModule) m.window->setResizeLimits (200, 420, 800, 6000);
                 m.window->onKey = [this] (const juce::KeyPress& k) { return undoKey (k) || keyPressed (k); };
             }
             if (f.getParentComponent() == this) removeChildComponent (&f);
             m.window->setContentNonOwned (&f, false);
             f.setVisible (true);
             auto b = m.windowBounds;
+            if (b.isEmpty() && &m == &mainModule)   // first time out: standing at the right edge of the screen, full height
+            {
+                if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
+                    b = d->userArea.withLeft (d->userArea.getRight() - kMainWidth - 16);
+            }
             if (b.isEmpty())
             {
                 const auto want = &m == &rackModule ? ModuleFrame::outerSize (ModuleFrame::Style::chassis, rack->wanted().x, rack->wanted().y)
@@ -1414,9 +1522,9 @@ private:
             x.setAttribute (r == 0 ? "topRow" : "bottomRow", names.joinIntoString (","));
         }
         for (auto& [m, w] : weight) x.setAttribute ("weight_" + modKey (m), (double) w);
-        for (auto* m : { &reelModule, &rackModule })
+        for (auto* m : { &reelModule, &rackModule, &mainModule })
         {
-            auto* e = x.createNewChildElement (m == &reelModule ? "Reel" : "Rack");
+            auto* e = x.createNewChildElement (m == &reelModule ? "Reel" : m == &rackModule ? "Rack" : "Main");
             e->setAttribute ("shown", m->shown);
             e->setAttribute ("docked", m->docked);
             auto b = m->window != nullptr && m->window->isVisible() ? (m->beforeEdit.isEmpty() ? m->window->getBounds() : m->beforeEdit) : m->windowBounds;
@@ -1448,13 +1556,15 @@ private:
                 b.insert (it, Mod::lunchbox);
                 seen.insert (Mod::lunchbox);
             }
+            // the old standard top row had the main output in the middle: it now stands at the right, by the Reel
+            if (got[0] == std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }) got[0] = { Mod::console, Mod::reel, Mod::mainOut };
             if (seen.size() == allMods.size()) rows = got;   // all of them, each once: otherwise keep the standard layout
         }
         for (auto& [m, w] : weight) w = juce::jlimit (0.05f, 20.0f, (float) x->getDoubleAttribute ("weight_" + modKey (m), w));
-        for (auto* m : { &reelModule, &rackModule })
-            if (auto* e = x->getChildByName (m == &reelModule ? "Reel" : "Rack"))
+        for (auto* m : { &reelModule, &rackModule, &mainModule })
+            if (auto* e = x->getChildByName (m == &reelModule ? "Reel" : m == &rackModule ? "Rack" : "Main"))
             {
-                m->shown = e->getBoolAttribute ("shown");
+                m->shown = m == &mainModule || e->getBoolAttribute ("shown");
                 m->docked = e->getBoolAttribute ("docked", true);
                 m->windowBounds = juce::Rectangle<int>::fromString (e->getStringAttribute ("window"));
             }
@@ -1471,7 +1581,7 @@ private:
         const bool front = juce::Process::isForegroundProcess();
         if (front == floating && ! force) return;
         floating = front;
-        for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackModule.window.get(), (juce::DocumentWindow*) reelModule.window.get(), (juce::DocumentWindow*) keysWindow.get() })
+        for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackModule.window.get(), (juce::DocumentWindow*) reelModule.window.get(), (juce::DocumentWindow*) mainModule.window.get(), (juce::DocumentWindow*) keysWindow.get() })
             if (w != nullptr) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
         for (auto& [id, w] : editors) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
         if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (true);   // asked for: it always floats
@@ -1741,7 +1851,6 @@ private:
     }
     juce::Label status, brand;
     std::unique_ptr<PatchbayView> patchbay;
-    juce::Rectangle<int> masterLabel;
 
     void layoutBay()
     {

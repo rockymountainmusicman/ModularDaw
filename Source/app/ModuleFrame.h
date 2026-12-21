@@ -39,6 +39,8 @@ public:
         detachB.setTooltip (d ? "Take it out into its own window (put it on another screen)" : "Put it back in the main window");
     }
 
+    void setHideable (bool b) { hideB.setVisible (b); resized(); }   // the main output can't be put away, only detached
+
     void setContent (juce::Component* c)
     {
         if (content != nullptr) removeChildComponent (content);
@@ -71,7 +73,7 @@ public:
         if (content != nullptr) content->setBounds (contentArea());
         auto bar = juce::Rectangle<int> (0, style == Style::cabinet ? kPlate - 3 : kTrim / 2, getWidth(), kBadge + 2)
                        .withTrimmedRight (style == Style::cabinet ? kPlate + 14 : kSide + 4);
-        hideB.setBounds (bar.removeFromRight (48).reduced (2, 1));
+        if (hideB.isVisible()) hideB.setBounds (bar.removeFromRight (48).reduced (2, 1));
         detachB.setBounds (bar.removeFromRight (64).reduced (2, 1));
     }
 
