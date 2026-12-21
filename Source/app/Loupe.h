@@ -1,8 +1,10 @@
 #pragma once
 
 // The loupe: a round magnifying glass that follows the mouse and shows what is under it larger. It redraws the
-// controls at the larger size (not a blown-up picture), so small knobs and labels come out sharp. It floats in a
-// window of its own that lets every click through to what is beneath, and works over any of the app's windows.
+// controls at the larger size (not a blown-up picture), so small knobs and labels come out sharp. It lives inside
+// the app window under the mouse (the main window or a module's own window) as its top child, lets every click
+// through, and paints that window's components straight into the lens, the same way the window paints itself.
+// (It used to float in a window of its own and copy the picture underneath; on Windows that came out blank.)
 #include <juce_gui_basics/juce_gui_basics.h>
 
 class Loupe final : public juce::Component, private juce::Timer
@@ -20,21 +22,12 @@ public:
     void setPower (int p)
     {
         power = p;
-        if (power > 0)
-        {
-            if (! isOnDesktop())
-                addToDesktop (juce::ComponentPeer::windowIsTemporary | juce::ComponentPeer::windowIgnoresMouseClicks
-                              | juce::ComponentPeer::windowIgnoresKeyPresses);
-            setAlwaysOnTop (true);
-            startTimerHz (30);
-            timerCallback();
-            setVisible (true);
-        }
+        if (power > 0) { startTimerHz (40); timerCallback(); }
         else
         {
             stopTimer();
             setVisible (false);
-            if (isOnDesktop()) removeFromDesktop();
+            if (auto* parent = getParentComponent()) parent->removeChildComponent (this);
         }
     }
     int getPower() const { return power; }
@@ -43,13 +36,21 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        auto* host = getParentComponent();
+        if (painting || host == nullptr) return;   // the host's paint below reaches the lens too: it stays out of its own view
+        const juce::ScopedValueSetter<bool> busy (painting, true);
         const auto b = getLocalBounds().toFloat().reduced (3);
         juce::Path circle; circle.addEllipse (b);
-        g.saveState();
-        g.reduceClipRegion (circle);
-        g.fillAll (juce::Colour (0xff15171a));
-        if (view.isValid()) g.drawImage (view, b, juce::RectanglePlacement::stretchToFit);
-        g.restoreState();
+        {
+            juce::Graphics::ScopedSaveState keep (g);
+            g.reduceClipRegion (circle);
+            g.fillAll (juce::Colour (0xff15171a));
+            // host point p shows at (p - centre) * power + the lens centre
+            const auto c = getBounds().getCentre().toFloat();
+            g.addTransform (juce::AffineTransform::translation (-c.x, -c.y).scaled ((float) power)
+                                .translated ((float) getWidth() * 0.5f, (float) getHeight() * 0.5f));
+            host->paintEntireComponent (g, true);
+        }
         // the rim: gunmetal with a copper edge, and a fine cross at the centre
         g.setColour (juce::Colour (0xff23272c)); g.drawEllipse (b, 5.0f);
         g.setColour (juce::Colour (0xffb87333)); g.drawEllipse (b.reduced (2.5f), 1.5f);
@@ -61,18 +62,18 @@ public:
 
 private:
     int power = 0;
-    juce::Image view;
+    bool painting = false;
     juce::Point<int> lastMouse { -1, -1 };
 
     // The app's window that is really on top under the mouse. The desktop list is not in stacking order, so the full
-    // screen wall behind everything used to win, and the lens showed only its dark paint. On Windows the stacking
-    // order comes from the system; elsewhere the smallest window under the mouse wins (walls cover the whole screen).
+    // screen wall behind everything could win. On Windows the stacking order comes from the system; elsewhere the
+    // smallest window under the mouse wins (walls cover the whole screen).
     juce::Component* windowUnder (juce::Point<int> mouse)
     {
         auto& d = juce::Desktop::getInstance();
         auto usable = [&] (juce::Component* c)
         {
-            return c != nullptr && c != this && c->isVisible() && c->isShowing() && (c->getPeer() == nullptr || ! c->getPeer()->isMinimised())
+            return c != nullptr && c->isVisible() && c->isShowing() && (c->getPeer() == nullptr || ! c->getPeer()->isMinimised())
                 && c->getScreenBounds().contains (mouse);
         };
        #if JUCE_WINDOWS
@@ -98,29 +99,36 @@ private:
         return best;
     }
 
+    // a window's own content, so the lens sits among the app's components (not over the title bar)
+    static juce::Component* hostOf (juce::Component* window)
+    {
+        if (auto* rw = dynamic_cast<juce::ResizableWindow*> (window))
+            if (auto* content = rw->getContentComponent()) return content;
+        return window;
+    }
+
     void timerCallback() override
     {
         const auto mouse = juce::Desktop::getMousePosition();
-        setCentrePosition (mouse);
-        auto* under = windowUnder (mouse);
-        if (under == nullptr) { view = {}; repaint(); return; }
-        const float scale = (float) power;
-        const int span = juce::roundToInt ((float) kSize / scale);
-        const auto local = under->getLocalPoint (nullptr, mouse);
-        auto area = juce::Rectangle<int> (span, span).withCentre (local).getIntersection (under->getLocalBounds());
-        if (area.isEmpty()) { view = {}; repaint(); return; }
-        // drawn at the larger size, so it stays sharp; the part outside the window is left dark
-        // drawn into software images: on Windows, JUCE 8 draws with Direct2D, and its own snapshot images came out
-        // black in the lens there. Painting the window ourselves into a plain image avoids that.
-        const float k = (float) kSize / (float) span;
-        const auto full = juce::Rectangle<int> (span, span).withCentre (local);
-        view = juce::Image (juce::Image::ARGB, kSize, kSize, true, juce::SoftwareImageType());
+        auto* window = windowUnder (mouse);
+        auto* host = window != nullptr ? hostOf (window) : nullptr;
+        // only the app's working windows: not popup menus, tooltips or the wall behind
+        if (host != nullptr && (host->getWidth() < 120 || host->getHeight() < 120 || dynamic_cast<juce::TooltipWindow*> (host) != nullptr))
+            host = nullptr;
+        if (host == nullptr || ! host->getScreenBounds().contains (mouse))
         {
-            juce::Graphics g (view);
-            g.addTransform (juce::AffineTransform::translation ((float) -full.getX(), (float) -full.getY()).scaled (k));
-            g.reduceClipRegion (area);
-            under->paintEntireComponent (g, true);
+            setVisible (false);
+            return;
         }
-        repaint();
+        if (getParentComponent() != host) host->addChildComponent (this);
+        const auto local = host->getLocalPoint (nullptr, mouse);
+        if (local != lastMouse || ! isVisible())
+        {
+            lastMouse = local;
+            setCentrePosition (local);
+        }
+        setVisible (true);
+        if (host->getNumChildComponents() > 0 && host->getChildComponent (host->getNumChildComponents() - 1) != this) toFront (false);
+        repaint();   // what is under it changes too (meters, the playhead)
     }
 };

@@ -1,4 +1,5 @@
 #pragma once
+#include "DarkTitle.h"
 
 // Loads VST3 plugins, NAM captures and IRs into insert slots, and shows their editors and settings.
 // Plugins you have loaded once are remembered (AppData/uFx Audio/Modular DAW/plugins.xml) and listed in the slot menu.
@@ -367,6 +368,7 @@ private:
             setUsingNativeTitleBar (true);
         }
         void closeButtonPressed() override { juce::MessageManager::callAsync (onClose); }
+        void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
         std::function<void()> onClose;
     };
 

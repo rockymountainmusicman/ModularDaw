@@ -47,6 +47,7 @@ public:
 private:
     struct Window final : juce::DocumentWindow
     {
+        void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
         Window() : DocumentWindow ("Modular DAW by uFx Audio", juce::Colour (0xff1b1d20), allButtons)
         {
             setUsingNativeTitleBar (true);
@@ -60,6 +61,7 @@ private:
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
             setFullScreen (true);   // with the native title bar this maximises the window: a console wants the whole screen
+            darkTitleBar (*this);
             backdrops.onTouched = [this] { if (isMinimised()) restore(); else { backdrops.sendBehind (*this); toFront (true); } };
             backdrops.onRestore = [this] { restore(); };
             backdrops.onShowDesktop = [this] { showDesktop(); };

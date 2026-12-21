@@ -20,6 +20,7 @@
 #include "Latency.h"
 #include "Groove.h"
 #include "Loupe.h"
+#include "DarkTitle.h"
 #include "LunchboxView.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
@@ -557,6 +558,9 @@ public:
         };
         loupeB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a2c));
         addAndMakeVisible (loupeB);
+        layoutB.setTooltip ("Put the modules back in the default layout, or save the way they are now as your own and go back to it");
+        layoutB.onClick = [this] { layoutMenu(); };
+        addAndMakeVisible (layoutB);
         zoomLabel.setJustificationType (juce::Justification::centred);
         zoomLabel.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         for (auto* c : { (juce::Component*) &zoomOut, (juce::Component*) &zoomLabel, (juce::Component*) &zoomIn }) addAndMakeVisible (*c);
@@ -682,6 +686,8 @@ public:
         zoomIn.setBounds (head.removeFromLeft (38));
         head.removeFromLeft (4);
         loupeB.setBounds (head.removeFromLeft (72));
+        head.removeFromLeft (4);
+        layoutB.setBounds (head.removeFromLeft (64));
         head.removeFromLeft (12);
         desktopB.setBounds (head.removeFromRight (110));
         head.removeFromRight (4);
@@ -980,6 +986,7 @@ private:
         std::function<bool (const juce::KeyPress&)> onKey;
         void closeButtonPressed() override { if (onClose) onClose(); }
         bool keyPressed (const juce::KeyPress& k) override { return onKey != nullptr && onKey (k); }
+        void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
     };
     struct Module
     {
@@ -1061,9 +1068,9 @@ private:
         return {};
     }
     std::array<std::vector<Mod>, 2> rows { std::vector<Mod> { Mod::console, Mod::reel, Mod::mainOut }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
-    std::map<Mod, float> weight { { Mod::console, 1.0f }, { Mod::reel, 1.0f }, { Mod::bay, 1.0f }, { Mod::rack, 1.0f }, { Mod::lunchbox, 1.0f } };
+    std::map<Mod, float> weight { { Mod::console, 1.0f }, { Mod::reel, 1.0f }, { Mod::bay, 2.0f }, { Mod::rack, 1.0f }, { Mod::lunchbox, 1.0f } };
     std::map<Mod, juce::Rectangle<int>> placed;   // where each module sits now (the shown ones)
-    float bottomShare = 0.24f;                    // of the modules' height, for the bottom row
+    float bottomShare = 0.32f;                    // of the modules' height, for the bottom row
     int transportSlot = 0;                        // the transport's band: 0 above the rows, 1 between, 2 below
     static constexpr int kBand = 58;
     juce::Rectangle<int> transportArea;
@@ -1132,14 +1139,42 @@ private:
             const auto mods = row == 0 ? top : bottom;
             if (mods.empty()) continue;
             auto area = rowArea[row];
-            int fixed = 0; float total = 0;
-            for (auto m : mods) { if (m == Mod::mainOut) fixed += kMainWidth; else total += weight[m]; }
-            const int flexRoom = std::max (0, area.getWidth() - fixed - kGap * ((int) mods.size() - 1));
+            // the main output keeps its width; the others share the rest by their weights, none narrower than it
+            // can work at (so a module can't end up a sliver), and the last of them takes what rounding leaves
+            const int n = (int) mods.size();
+            std::vector<int> widths ((size_t) n, 0);
+            std::vector<char> pinned ((size_t) n, 0);
+            int fixed = 0, lastFlex = -1;
+            for (int k = 0; k < n; ++k) { if (mods[(size_t) k] == Mod::mainOut) { widths[(size_t) k] = kMainWidth; fixed += kMainWidth; pinned[(size_t) k] = 1; } else lastFlex = k; }
+            const int flexRoom = std::max (0, area.getWidth() - fixed - kGap * (n - 1));
+            for (int pass = 0; pass < n; ++pass)
+            {
+                int room = flexRoom; float total = 0;
+                for (int k = 0; k < n; ++k)
+                {
+                    if (mods[(size_t) k] == Mod::mainOut) continue;
+                    if (pinned[(size_t) k]) room -= widths[(size_t) k]; else total += weight[mods[(size_t) k]];
+                }
+                bool again = false;
+                for (int k = 0; k < n; ++k)
+                {
+                    if (pinned[(size_t) k]) continue;
+                    const auto m = mods[(size_t) k];
+                    widths[(size_t) k] = juce::roundToInt ((float) std::max (0, room) * weight[m] / std::max (0.001f, total));
+                    if (widths[(size_t) k] < minWidth (m)) { widths[(size_t) k] = minWidth (m); pinned[(size_t) k] = 1; again = true; }
+                }
+                if (! again) break;
+            }
+            if (lastFlex >= 0)
+            {
+                int sum = 0; for (int k = 0; k < n; ++k) if (k != lastFlex) sum += widths[(size_t) k];
+                widths[(size_t) lastFlex] = std::max (0, area.getWidth() - kGap * (n - 1) - sum);
+            }
+            else area.removeFromLeft (std::max (0, area.getWidth() - fixed - kGap * (n - 1)));   // only the main output: at the right
             for (size_t k = 0; k < mods.size(); ++k)
             {
                 const auto m = mods[k];
-                int w = m == Mod::mainOut ? kMainWidth : juce::roundToInt ((float) flexRoom * weight[m] / std::max (0.001f, total));
-                if (k == mods.size() - 1) w = area.getWidth();
+                const int w = widths[k];
                 placed[m] = area.removeFromLeft (std::min (w, area.getWidth()));
                 if (k + 1 < mods.size())
                 {
@@ -1239,7 +1274,15 @@ private:
         for (auto& [m, grip] : grips)
         {
             grip->setVisible (shownMod (m));
-            if (shownMod (m)) { const auto b = at (m); grip->setBounds (b.getX() + 4, b.getY() + 2, std::min (m == Mod::mainOut ? 100 : 110, b.getWidth() - 8), 16); grip->toFront (false); }
+            if (shownMod (m))
+            {
+                // the tab at the left, and the rest of the module's top rail (up to its Detach / Hide buttons) grabs it too
+                const auto b = at (m);
+                grip->tabWidth = std::min (m == Mod::mainOut ? 100 : 110, b.getWidth() - 8);
+                const int reserve = m == Mod::reel || m == Mod::rack ? 130 : m == Mod::mainOut ? 80 : 0;
+                grip->setBounds (b.getX() + 4, b.getY() + 2, std::max (grip->tabWidth, b.getWidth() - 8 - reserve), 16);
+                grip->toFront (false);
+            }
         }
         dropMark.toFront (false);
         repaint();
@@ -1254,18 +1297,25 @@ private:
         Grip (const juce::String& t) : text (t)
         {
             setMouseCursor (juce::MouseCursor::DraggingHandCursor);
-            setTooltip ("Click to pick which module goes here. Drag " + t + " to another place: drop it on a module to swap them, "
-                        "or near its left or right edge to go beside it. Right-click for the standard layout");
+            setTooltip ("Click the tab to pick which module goes here. Drag the tab or the top rail to another place: drop it on a "
+                        "module to swap them, or near its left or right edge to go beside it. Right-click for the layouts");
         }
+        int tabWidth = 0;   // the painted tab; the rest of the grip is the module's top rail, still grabbable
+        juce::Rectangle<int> tab() const { return tabWidth > 0 ? getLocalBounds().withWidth (std::min (tabWidth, getWidth())) : getLocalBounds(); }
         void paint (juce::Graphics& g) override
         {
-            auto b = getLocalBounds().toFloat();
+            if (hover && getWidth() > tab().getWidth())   // the rail lights up a little: it can be grabbed
+            {
+                g.setColour (juce::Colour (0x18e0a070));
+                g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
+            }
+            auto b = tab().toFloat();
             g.setColour (juce::Colour (0xe023272c)); g.fillRoundedRectangle (b, 4.0f);
             g.setColour (juce::Colour (0xffb87333)); g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, 1.0f);
             for (int i = 0; i < 3; ++i) for (int k = 0; k < 2; ++k)
                 g.fillEllipse (6.0f + (float) k * 4, 3.5f + (float) i * 3.5f, 2, 2);
             g.setColour (juce::Colour (0xffc9a27a)); g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-            g.drawText (text.toUpperCase(), getLocalBounds().withTrimmedLeft (18).withTrimmedRight (onPick ? 14 : 0), juce::Justification::centredLeft);
+            g.drawText (text.toUpperCase(), tab().withTrimmedLeft (18).withTrimmedRight (onPick ? 14 : 0), juce::Justification::centredLeft);
             if (onPick)   // the drop-down mark
             {
                 const float x = b.getRight() - 11, y = b.getCentreY() - 1.5f;
@@ -1274,12 +1324,15 @@ private:
             }
         }
         std::function<void()> onMenu, onPick;   // right-click; a click without a drag
+        bool hover = false;
+        void mouseEnter (const juce::MouseEvent&) override { hover = true; repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { hover = false; repaint(); }
         void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && onMenu) onMenu(); }
         void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu() && onDrag && getParentComponent()) onDrag (e.getEventRelativeTo (getParentComponent()).getPosition()); }
         void mouseUp (const juce::MouseEvent& e) override
         {
             if (e.mods.isPopupMenu()) return;
-            if (! e.mouseWasDraggedSinceMouseDown()) { if (onPick) onPick(); return; }
+            if (! e.mouseWasDraggedSinceMouseDown()) { if (onPick && tab().contains (e.getPosition())) onPick(); return; }
             if (onDrop && getParentComponent()) onDrop (e.getEventRelativeTo (getParentComponent()).getPosition());
         }
     };
@@ -1445,19 +1498,7 @@ private:
             g->onDrag = [this, m] (juce::Point<int> p) { showDrop (m, p); };
             g->onDrop = [this, m] (juce::Point<int> p) { dropModule (m, p); };
             g->onPick = [this, m] { pickModule (m); };
-            g->onMenu = [this]
-            {
-                juce::PopupMenu menu;
-                menu.addItem ("Back to the standard layout", [this]
-                {
-                    rows = { std::vector<Mod> { Mod::console, Mod::reel, Mod::mainOut }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
-                    for (auto& [k, w] : weight) w = 1.0f;
-                    bottomShare = 0.24f;
-                    transportSlot = 0;
-                    resized(); saveLayout();
-                });
-                menu.showMenuAsync (juce::PopupMenu::Options());
-            };
+            g->onMenu = [this] { layoutMenu(); };
             addChildComponent (*g);
             grips[m] = std::move (g);
         }
@@ -1475,7 +1516,7 @@ private:
             transportSlot = bandSlotAt (p);
             resized(); saveLayout();
         };
-        transportGrip->onMenu = grips.begin()->second->onMenu;
+        transportGrip->onMenu = [this] { layoutMenu(); };
         addChildComponent (*transportGrip);
         addChildComponent (dropMark);
         rowBar = std::make_unique<Divider> (false, "Drag to share the height between the top and bottom rows");
@@ -1624,38 +1665,64 @@ private:
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio/Modular DAW/layout.xml");
     }
-    void saveLayout()
+    static juce::File myLayoutFile() { return layoutFile().getSiblingFile ("layout-mine.xml"); }
+
+    std::unique_ptr<juce::XmlElement> layoutXml()
     {
-        if (reelModule.frame == nullptr) return;
-        juce::XmlElement x ("Layout");
-        x.setAttribute ("bottomShare", (double) bottomShare);
-        x.setAttribute ("transportSlot", transportSlot);
-        x.setAttribute ("lunchbox", fiveB.getToggleState());
+        auto x = std::make_unique<juce::XmlElement> ("Layout");
+        x->setAttribute ("version", kLayoutVersion);
+        x->setAttribute ("bottomShare", (double) bottomShare);
+        x->setAttribute ("transportSlot", transportSlot);
+        x->setAttribute ("lunchbox", fiveB.getToggleState());
+        x->setAttribute ("bay", bayB.getToggleState());
         for (int r = 0; r < 2; ++r)
         {
             juce::StringArray names;
             for (auto m : rows[(size_t) r]) names.add (modKey (m));
-            x.setAttribute (r == 0 ? "topRow" : "bottomRow", names.joinIntoString (","));
+            x->setAttribute (r == 0 ? "topRow" : "bottomRow", names.joinIntoString (","));
         }
-        for (auto& [m, w] : weight) x.setAttribute ("weight_" + modKey (m), (double) w);
+        for (auto& [m, w] : weight) x->setAttribute ("weight_" + modKey (m), (double) w);
         for (auto* m : { &reelModule, &rackModule, &mainModule })
         {
-            auto* e = x.createNewChildElement (m == &reelModule ? "Reel" : m == &rackModule ? "Rack" : "Main");
+            auto* e = x->createNewChildElement (m == &reelModule ? "Reel" : m == &rackModule ? "Rack" : "Main");
             e->setAttribute ("shown", m->shown);
             e->setAttribute ("docked", m->docked);
             auto b = m->window != nullptr && m->window->isVisible() ? (m->beforeEdit.isEmpty() ? m->window->getBounds() : m->beforeEdit) : m->windowBounds;
             if (! b.isEmpty()) e->setAttribute ("window", b.toString());
         }
-        layoutFile().getParentDirectory().createDirectory();
-        x.writeTo (layoutFile());
+        return x;
     }
+    void saveLayout()
+    {
+        if (reelModule.frame == nullptr) return;
+        layoutFile().getParentDirectory().createDirectory();
+        layoutXml()->writeTo (layoutFile());
+    }
+    // layouts saved before version 2 could leave a module a sliver or the main output across a whole row: they start
+    // over from the default layout once
+    static constexpr int kLayoutVersion = 2;
     void loadLayout()
     {
         auto x = juce::XmlDocument::parse (layoutFile());
-        if (x == nullptr) return;
-        bottomShare = juce::jlimit (0.1f, 0.7f, (float) x->getDoubleAttribute ("bottomShare", bottomShare));
+        if (x != nullptr && x->getIntAttribute ("version") >= kLayoutVersion) { readLayout (*x); return; }
+        for (auto* m : { &reelModule, &rackModule, &mainModule }) { m->shown = true; m->docked = true; }
+    }
+    // a module that is almost nothing wide (an old layout, or a bar dragged right over it) gets room again
+    void sanitiseWeights()
+    {
+        float top = 0;
+        for (auto& [m, w] : weight) top = std::max (top, w);
+        for (auto& [m, w] : weight) w = std::max (w, top * 0.25f);
+    }
+    void readLayout (const juce::XmlElement& xml)
+    {
+        auto* x = &xml;
+        bottomShare = juce::jlimit (0.15f, 0.6f, (float) x->getDoubleAttribute ("bottomShare", bottomShare));
         transportSlot = juce::jlimit (0, 2, x->getIntAttribute ("transportSlot", 0));
         fiveB.setToggleState (x->getBoolAttribute ("lunchbox", true), juce::dontSendNotification);
+        bayB.setToggleState (x->getBoolAttribute ("bay", true), juce::dontSendNotification);
+        bayViewport.setVisible (bayB.getToggleState());
+        if (lunchbox != nullptr) lunchbox->setVisible (fiveB.getToggleState());
         if (x->hasAttribute ("topRow"))
         {
             std::array<std::vector<Mod>, 2> got;
@@ -1677,6 +1744,7 @@ private:
             if (seen.size() == allMods.size()) rows = got;   // all of them, each once: otherwise keep the standard layout
         }
         for (auto& [m, w] : weight) w = juce::jlimit (0.05f, 20.0f, (float) x->getDoubleAttribute ("weight_" + modKey (m), w));
+        sanitiseWeights();
         for (auto* m : { &reelModule, &rackModule, &mainModule })
             if (auto* e = x->getChildByName (m == &reelModule ? "Reel" : m == &rackModule ? "Rack" : "Main"))
             {
@@ -1684,6 +1752,50 @@ private:
                 m->docked = e->getBoolAttribute ("docked", true);
                 m->windowBounds = juce::Rectangle<int>::fromString (e->getStringAttribute ("window"));
             }
+    }
+
+    // ---- layouts: the default one, and one of your own ----
+    // Default: Console and Reel share the top row half and half, with the main output standing at the right; the
+    // Patchbay takes half of the bottom row, the 500 lunchbox and the rack a quarter each; transport on top. Every
+    // module comes back into the window.
+    void defaultLayout()
+    {
+        rows = { std::vector<Mod> { Mod::console, Mod::reel, Mod::mainOut }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
+        weight = { { Mod::console, 1.0f }, { Mod::reel, 1.0f }, { Mod::bay, 2.0f }, { Mod::lunchbox, 1.0f }, { Mod::rack, 1.0f } };
+        bottomShare = 0.32f;
+        transportSlot = 0;
+        for (auto* m : { &reelModule, &rackModule, &mainModule }) { m->shown = true; m->docked = true; }
+        bayB.setToggleState (true, juce::dontSendNotification); bayViewport.setVisible (true);
+        fiveB.setToggleState (true, juce::dontSendNotification); if (lunchbox != nullptr) lunchbox->setVisible (true);
+        if (transportFloating()) dockTransport();
+        placeAll();
+        flash ("The default layout");
+    }
+    void placeAll()
+    {
+        place (reelModule); place (rackModule); place (mainModule);
+        resized();
+        saveLayout();
+    }
+    void layoutMenu()
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader ("Layout");
+        menu.addItem ("Default layout", [this] { defaultLayout(); });
+        const bool haveMine = myLayoutFile().existsAsFile();
+        menu.addItem ("My layout", haveMine, false, [this]
+        {
+            if (auto x = juce::XmlDocument::parse (myLayoutFile())) { readLayout (*x); placeAll(); flash ("Your layout"); }
+        });
+        menu.addSeparator();
+        menu.addItem ("Save this layout as mine", [this]
+        {
+            myLayoutFile().getParentDirectory().createDirectory();
+            layoutXml()->writeTo (myLayoutFile());
+            flash ("Saved as your layout: Layout > My layout brings it back");
+        });
+        if (haveMine) menu.addItem ("Forget my layout", [this] { myLayoutFile().deleteFile(); flash ("Your saved layout is gone; the default stays"); });
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&layoutB));
     }
 
     void showRack() { showModule (rackModule); }
@@ -1736,6 +1848,7 @@ private:
     };
     struct TransportWindow final : juce::DocumentWindow
     {
+        void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
         TransportWindow() : juce::DocumentWindow ("Transport", juce::Colour (0xff1b1d20), juce::DocumentWindow::closeButton)
         {
             setUsingNativeTitleBar (true);
@@ -2521,7 +2634,7 @@ private:
 
     // whole-window zoom, 70% to 200%, remembered between runs
     float zoom = 1.0f;
-    juce::TextButton zoomOut { "A-" }, zoomIn { "A+" }, loupeB { "Loupe" };
+    juce::TextButton zoomOut { "A-" }, zoomIn { "A+" }, loupeB { "Loupe" }, layoutB { "Layout" };
     Loupe loupe;
     juce::Label zoomLabel;
 

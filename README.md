@@ -79,7 +79,9 @@ on top, Patchbay and Rack below.
 
 **Loupe** (next to the zoom buttons) turns on a round magnifying glass that follows the mouse: click for 2x, again for
 3x, again for off. It redraws what is under it at the larger size, so small knobs and labels stay sharp, and clicks go
-straight through it.
+straight through it. It works in the main window and in a module's own window when that is detached.
+
+On Windows the title bars of the app's windows are black.
 
 Which modules are out, docked or detached, where each sits, the bars' places and the windows' places are remembered.
 
@@ -345,9 +347,20 @@ It then checks the Windows settings that matter for audio: power plan, USB selec
 
 ## Swapping modules
 
-Click a module's tab (the small label at its top left with the arrow) to choose which module sits in that place: Console, Main output, Reel, Patchbay, Rack or 500 Lunchbox. The two swap places, and a module that was put away or in its own window comes back into the row. Dragging the tab still works too.
+Click a module's tab (the small label at its top left with the arrow) to choose which module sits in that place: Console, Main output, Reel, Patchbay, Rack or 500 Lunchbox. The two swap places, and a module that was put away or in its own window comes back into the row.
+
+To move a module while it is docked, grab its tab or anywhere along its top rail (the rail lights up a little under the mouse) and drag it: drop it on the middle of another module and they swap places, near another module's left or right edge and it goes in beside it, into that row. The bars between modules drag to share the room and snap to a quarter, a third or a half when you let go. No module can be squeezed narrower than it can work at.
 
 The Main output stands at the right of the top row. Detach pops it out into its own window at the right edge of the screen, and Dock or closing the window puts it back.
+
+## Layouts
+
+**Layout** (in the top bar, also on a right-click of any module's tab) has:
+
+- **Default layout**: Console and Reel share the top row half and half with the Main output at the right; the Patchbay takes half of the bottom row, the 500 Lunchbox and the Rack a quarter each; the transport on top. Every module comes back into the window.
+- **Save this layout as mine** keeps the way things are now, and **My layout** brings it back any time. **Forget my layout** drops it.
+
+The layout you leave the app in is the one it opens with. Layouts saved by earlier builds start once from the default layout, because they could leave a module a sliver wide or the Main output across a whole row.
 
 ## Console models
 
