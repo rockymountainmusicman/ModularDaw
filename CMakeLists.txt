@@ -86,7 +86,7 @@ if(MSVC)
     target_compile_options(shine_mp3 PRIVATE /O2 /W0)
     target_compile_definitions(shine_mp3 PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
 else()
-    target_compile_options(shine_mp3 PRIVATE -O2 -w)
+    target_compile_options(shine_mp3 PRIVATE -O2 -w -std=gnu11)   # its old C (empty-parentheses declarations) breaks under C23, the newer compilers' default
     target_link_libraries(shine_mp3 PRIVATE m)
 endif()
 
