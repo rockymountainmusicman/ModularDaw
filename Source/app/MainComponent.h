@@ -396,6 +396,9 @@ public:
         keysB.setTooltip ("On-screen keys: play the instrument tracks without a MIDI keyboard (the computer keys A to K work too)");
         keysB.onClick = [this] { showKeys(); };
         addAndMakeVisible (keysB);
+        floatB.setTooltip ("Float the transport: it moves to a small window that stays on top, for working in the reel, the rack or a plugin");
+        floatB.onClick = [this] { if (transportFloating()) dockTransport(); else showFloatingTransport(); };
+        addAndMakeVisible (floatB);
         rackB.setTooltip ("Open the outboard rack (its own window)");
         rackB.onClick = [this] { showRack(); };
         for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB, &rackB }) addAndMakeVisible (*b);
@@ -534,9 +537,16 @@ public:
         auto r = getLocalBounds();
         auto head = r.removeFromTop (40).reduced (8, 6);
         auto tbar = r.removeFromTop (40).reduced (8, 4);
-        for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
-        tbar.removeFromLeft (8);
-        clock.setBounds (tbar.removeFromLeft (150));
+        const bool floated = transportFloating();
+        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &clock }) c->setVisible (! floated);
+        if (floated) { floatB.setBounds (tbar.removeFromLeft (140)); tbar.removeFromLeft (12); }
+        else
+        {
+            for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
+            floatB.setBounds (tbar.removeFromLeft (56));
+            tbar.removeFromLeft (4);
+            clock.setBounds (tbar.removeFromLeft (150));
+        }
         tempo.setBounds (tbar.removeFromLeft (92).reduced (2, 3));
         meter.setBounds (tbar.removeFromLeft (46).reduced (2, 3));
         tbar.removeFromLeft (8);
@@ -589,7 +599,7 @@ private:
     juce::Viewport frameViewport, bayViewport;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, saveB { "Save" }, openB { "Open" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, floatB { "Float" }, saveB { "Save" }, openB { "Open" };
     juce::File sessionFile;
     std::unique_ptr<juce::FileChooser> sessionChooser;
 
@@ -742,7 +752,87 @@ private:
         for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackWindow.get(), (juce::DocumentWindow*) reelWindow.get(), (juce::DocumentWindow*) keysWindow.get() })
             if (w != nullptr) w->setAlwaysOnTop (front);
         for (auto& [id, w] : editors) w->setAlwaysOnTop (front);
+        if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (true);   // asked for: it always floats
         inserts.setFloatOnTop (front);
+    }
+
+    // ---- the floating transport: the same buttons and clock in a small window that stays on top ----
+    struct TransportPanel final : juce::Component
+    {
+        juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, dockB { "Dock" };
+        juce::Label clock, tempo;
+        TransportPanel()
+        {
+            dockB.setTooltip ("Put the transport back in the console window");
+            for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &dockB }) addAndMakeVisible (*b);
+            clock.setFont (juce::FontOptions (22.0f, juce::Font::bold));
+            clock.setJustificationType (juce::Justification::centred);
+            tempo.setFont (juce::FontOptions (13.0f));
+            tempo.setJustificationType (juce::Justification::centred);
+            tempo.setColour (juce::Label::textColourId, juce::Colour (0xffc9ced4));
+            addAndMakeVisible (clock); addAndMakeVisible (tempo);
+            setSize (584, 46);
+        }
+        void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1b1d20)); }
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (6);
+            for (auto* b : { &rtz, &rew, &ffw }) { b->setBounds (r.removeFromLeft (44)); r.removeFromLeft (4); }
+            for (auto* b : { &stopB, &playB, &recB }) { b->setBounds (r.removeFromLeft (52)); r.removeFromLeft (4); }
+            dockB.setBounds (r.removeFromRight (56));
+            r.removeFromRight (4);
+            tempo.setBounds (r.removeFromRight (90));
+            clock.setBounds (r);
+        }
+    };
+    struct TransportWindow final : juce::DocumentWindow
+    {
+        TransportWindow() : juce::DocumentWindow ("Transport", juce::Colour (0xff1b1d20), juce::DocumentWindow::closeButton)
+        {
+            setUsingNativeTitleBar (true);
+            setContentNonOwned (&panel, true);
+            setResizable (false, false);
+            centreWithSize (panel.getWidth(), panel.getHeight());
+        }
+        void closeButtonPressed() override { if (onDock) onDock(); }
+        std::function<void()> onDock;
+        TransportPanel panel;
+    };
+    std::unique_ptr<TransportWindow> transportWindow;
+
+    void showFloatingTransport()
+    {
+        if (transportWindow == nullptr)
+        {
+            transportWindow = std::make_unique<TransportWindow>();
+            auto& p = transportWindow->panel;
+            for (auto [mine, main] : { std::pair { &p.rtz, &rtz }, { &p.rew, &rew }, { &p.ffw, &ffw }, { &p.stopB, &stopB }, { &p.playB, &playB }, { &p.recB, &recB } })
+            {
+                mine->setTooltip (main->getTooltip());
+                mine->onClick = [main] { main->triggerClick(); };
+            }
+            transportWindow->onDock = [this] { dockTransport(); };
+            p.dockB.onClick = [this] { dockTransport(); };
+            // top right of the screen the console is on
+            const auto area = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds())->userArea;
+            transportWindow->setTopLeftPosition (area.getRight() - transportWindow->getWidth() - 40, area.getY() + 80);
+        }
+        transportWindow->setAlwaysOnTop (true);
+        transportWindow->setVisible (true);
+        transportWindow->toFront (false);
+        floatB.setButtonText ("Dock transport");
+        floatB.setTooltip ("Put the transport back here from its floating window");
+        resized();
+    }
+
+    bool transportFloating() const { return transportWindow != nullptr && transportWindow->isVisible(); }
+
+    void dockTransport()
+    {
+        if (transportWindow != nullptr) transportWindow->setVisible (false);
+        floatB.setButtonText ("Float");
+        floatB.setTooltip ("Float the transport: it moves to a small window that stays on top, for working in the reel, the rack or a plugin");
+        resized();
     }
 
     // ---- piano roll windows, one per clip ----
@@ -876,6 +966,15 @@ private:
         recB.setColour (juce::TextButton::buttonColourId, rec ? (blink < 15 ? juce::Colour (0xffd0453a) : juce::Colour (0xff7a2a24)) : juce::Colour (0xff2e3238));
         playB.setColour (juce::TextButton::buttonColourId, d.isRolling() && ! rec ? juce::Colour (0xff3f8f5a) : juce::Colour (0xff2e3238));
         clock.setColour (juce::Label::textColourId, rec ? juce::Colour (0xffff6b5e) : juce::Colour (0xffe8ebef));
+        if (transportWindow != nullptr && transportWindow->isVisible())
+        {
+            auto& p = transportWindow->panel;
+            p.clock.setText (clock.getText(), juce::dontSendNotification);
+            p.clock.setColour (juce::Label::textColourId, clock.findColour (juce::Label::textColourId));
+            p.tempo.setText (tempo.getText() + "  " + meter.getText(), juce::dontSendNotification);
+            p.recB.setColour (juce::TextButton::buttonColourId, recB.findColour (juce::TextButton::buttonColourId));
+            p.playB.setColour (juce::TextButton::buttonColourId, playB.findColour (juce::TextButton::buttonColourId));
+        }
     }
     juce::Label status, brand;
     std::unique_ptr<PatchbayView> patchbay;

@@ -160,6 +160,9 @@ tempo-synced delays follow it. Both are saved with the session.
 
 ## Outboard rack
 
+**Float** (next to Rec) moves the transport buttons and clock into a small window that always stays on top; **Dock**
+on it (or closing it) puts them back.
+
 The Rack, Reel, Keys and plugin windows stay on top of the console while Modular DAW is the app in front, and stop
 floating when another app comes to the front.
 
