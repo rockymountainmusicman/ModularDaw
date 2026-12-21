@@ -64,19 +64,45 @@ private:
     juce::Image view;
     juce::Point<int> lastMouse { -1, -1 };
 
+    // The app's window that is really on top under the mouse. The desktop list is not in stacking order, so the full
+    // screen wall behind everything used to win, and the lens showed only its dark paint. On Windows the stacking
+    // order comes from the system; elsewhere the smallest window under the mouse wins (walls cover the whole screen).
+    juce::Component* windowUnder (juce::Point<int> mouse)
+    {
+        auto& d = juce::Desktop::getInstance();
+        auto usable = [&] (juce::Component* c)
+        {
+            return c != nullptr && c != this && c->isVisible() && c->isShowing() && (c->getPeer() == nullptr || ! c->getPeer()->isMinimised())
+                && c->getScreenBounds().contains (mouse);
+        };
+       #if JUCE_WINDOWS
+        using GetTop = void* (__stdcall*) (void*);
+        using GetNext = void* (__stdcall*) (void*, unsigned int);
+        static juce::DynamicLibrary user32 ("user32.dll");
+        static auto getTop = (GetTop) user32.getFunction ("GetTopWindow");
+        static auto getNext = (GetNext) user32.getFunction ("GetWindow");
+        if (getTop != nullptr && getNext != nullptr)
+        {
+            for (auto* h = getTop (nullptr); h != nullptr; h = getNext (h, 2 /* GW_HWNDNEXT */))
+                for (int i = 0; i < d.getNumComponents(); ++i)
+                    if (auto* c = d.getComponent (i); c != nullptr && c->getPeer() != nullptr
+                                                      && c->getPeer()->getNativeHandle() == h && usable (c))
+                        return c;
+        }
+       #endif
+        juce::Component* best = nullptr;
+        for (int i = d.getNumComponents(); --i >= 0;)
+            if (auto* c = d.getComponent (i); usable (c))
+                if (best == nullptr || c->getWidth() * c->getHeight() < best->getWidth() * best->getHeight())
+                    best = c;
+        return best;
+    }
+
     void timerCallback() override
     {
         const auto mouse = juce::Desktop::getMousePosition();
         setCentrePosition (mouse);
-        // the window under the mouse (not this one: it lets the mouse through)
-        juce::Component* under = nullptr;
-        auto& d = juce::Desktop::getInstance();
-        for (int i = d.getNumComponents(); --i >= 0;)
-        {
-            auto* c = d.getComponent (i);
-            if (c == this || c == nullptr || ! c->isVisible() || ! c->isShowing()) continue;
-            if (c->getScreenBounds().contains (mouse)) { under = c; break; }
-        }
+        auto* under = windowUnder (mouse);
         if (under == nullptr) { view = {}; repaint(); return; }
         const float scale = (float) power;
         const int span = juce::roundToInt ((float) kSize / scale);
