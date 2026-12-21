@@ -383,6 +383,14 @@ private:
     };
 
 public:
+    // plugin windows float above the console while the app is in front (and drop back when another app is)
+    bool floatOnTop = true;
+    void setFloatOnTop (bool b)
+    {
+        floatOnTop = b;
+        for (auto& [k, w] : windows) w->setAlwaysOnTop (b);
+    }
+
     void openWindow (const std::shared_ptr<InsertUnit>& unit)
     {
         auto* key = unit.get();
@@ -402,6 +410,7 @@ public:
         w->setContentOwned (content.release(), true);
         w->setResizable (false, false);
         w->centreWithSize (w->getWidth(), w->getHeight());
+        w->setAlwaysOnTop (floatOnTop);
         w->setVisible (true);
         windows[key] = std::move (w);
         if (dynamic_cast<Vst3Unit*> (key) != nullptr) crashlog::step (unit->name() + ": window open");

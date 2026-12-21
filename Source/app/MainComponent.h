@@ -721,11 +721,25 @@ private:
             rackWindow = std::make_unique<RackWindow> (console, inserts);
             rackWindow->view->onChange = [this] { structureChanged(); };
         }
+        rackWindow->setAlwaysOnTop (floating);
         rackWindow->setVisible (true);
         rackWindow->toFront (true);
     }
 
     void refreshRack() { if (rackWindow != nullptr) rackWindow->view->rebuild(); }
+
+    // the rack, reel, keys and plugin windows stay above the console while Modular DAW is the app in front; when
+    // another app comes to the front they stop floating, so they don't cover it
+    bool floating = false;
+    void floatWindows (bool force = false)
+    {
+        const bool front = juce::Process::isForegroundProcess();
+        if (front == floating && ! force) return;
+        floating = front;
+        for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackWindow.get(), (juce::DocumentWindow*) reelWindow.get(), (juce::DocumentWindow*) keysWindow.get() })
+            if (w != nullptr) w->setAlwaysOnTop (front);
+        inserts.setFloatOnTop (front);
+    }
 
     // ---- MIDI ----
     juce::MidiKeyboardState keyState;
@@ -753,6 +767,7 @@ private:
     void showKeys()
     {
         if (keysWindow == nullptr) keysWindow = std::make_unique<KeysWindow> (keyState);
+        keysWindow->setAlwaysOnTop (floating);
         keysWindow->setVisible (true);
         keysWindow->toFront (true);
         keysWindow->keys.grabKeyboardFocus();
@@ -780,6 +795,7 @@ private:
             reelWindow = std::make_unique<ReelWindow> (console.deck);
             reelWindow->view->reel().onTogglePlay = [this] { if (console.deck.isRolling()) stopTape(); else console.deck.play(); };
         }
+        reelWindow->setAlwaysOnTop (floating);
         reelWindow->setVisible (true);
         reelWindow->toFront (true);
     }
@@ -933,6 +949,7 @@ private:
     void timerCallback() override
     {
         if (++midiScan % 60 == 0) { enableMidiInputs(); autoSaveTick(); }
+        floatWindows();
         console.engine.collectGarbage();
         console.deck.collect();
         console.collect();

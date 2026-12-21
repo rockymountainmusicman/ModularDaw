@@ -142,6 +142,9 @@ tempo-synced delays follow it. Both are saved with the session.
 
 ## Outboard rack
 
+The Rack, Reel, Keys and plugin windows stay on top of the console while Modular DAW is the app in front, and stop
+floating when another app comes to the front.
+
 **Rack** in the transport row opens the 19-inch rack in its own window. **+ Unit** adds an empty 1U space; **Load** on
 it puts in a VST3 plugin (2U, with **Edit** for its window), a NAM capture, an IR, or a utility: the **Tone generator**
 (sine, pink or white noise at a set level, for checking levels and routing) or **Phase / align** (polarity per side
