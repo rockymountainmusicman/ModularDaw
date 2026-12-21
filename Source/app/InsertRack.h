@@ -144,7 +144,10 @@ struct Vst3Unit final : InsertUnit
         std::memcpy (r, view.getReadPointer (plugin->getTotalNumOutputChannels() > 1 ? 1 : 0), sizeof (float) * (size_t) n);
     }
 
-    int latency() const override { return lat.load(); }
+    // the latency the graph compensates: what the plugin reports, unless a measurement corrected it (Latency.h)
+    int latency() const override { const int f = latencyFix.load(); return f >= 0 ? f : lat.load(); }
+    int reportedLatency() const { return plugin->getLatencySamples(); }
+    std::atomic<int> latencyFix { -1 };   // samples; -1 = trust the plugin
 
     // a plugin with no audio input that takes notes: it belongs on an instrument track, not in an insert slot
     bool isInstrument() const { return desc.isInstrument || plugin->getPluginDescription().isInstrument || (plugin->getTotalNumInputChannels() == 0 && plugin->acceptsMidi()); }

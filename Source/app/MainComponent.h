@@ -17,6 +17,8 @@
 #include "ModuleFrame.h"
 #include "MasterInsert.h"
 #include "History.h"
+#include "Latency.h"
+#include "Loupe.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 // the freeze items on a track's menu (channels, instrument tracks and aux buses)
@@ -514,6 +516,9 @@ public:
         addAndMakeVisible (*busComp);
 
         settings.onClick = [this] { showAudioSettings(); };
+        latencyB.setTooltip ("Latency correction: measure the interface's round trip, check the plugins' latency");
+        latencyB.onClick = [this] { latencyMenu(); };
+        addAndMakeVisible (latencyB);
         desktopB.setTooltip ("Show the desktop: hides Modular DAW and its backdrop until you click it on the taskbar");
         desktopB.onClick = [this] { if (onShowDesktop) onShowDesktop(); };
         addAndMakeVisible (desktopB);
@@ -530,6 +535,16 @@ public:
         zoomOut.setTooltip ("Smaller (Ctrl -)");  zoomOut.onClick = [this] { setZoom (zoom - 0.1f); };
         zoomIn.setTooltip ("Larger (Ctrl +)");    zoomIn.onClick  = [this] { setZoom (zoom + 0.1f); };
         zoomLabel.setTooltip ("Zoom (Ctrl 0 resets)");
+        loupeB.setTooltip ("Magnifying glass: a round lens that follows the mouse and shows what is under it larger and sharper. Click for 2x, again for 3x, again for off");
+        loupeB.onClick = [this]
+        {
+            const int next = loupe.getPower() == 0 ? 2 : loupe.getPower() == 2 ? 3 : 0;
+            loupe.setPower (next);
+            loupeB.setButtonText (next == 0 ? "Loupe" : "Loupe " + juce::String (next) + "x");
+            loupeB.setToggleState (next > 0, juce::dontSendNotification);
+        };
+        loupeB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a2c));
+        addAndMakeVisible (loupeB);
         zoomLabel.setJustificationType (juce::Justification::centred);
         zoomLabel.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         for (auto* c : { (juce::Component*) &zoomOut, (juce::Component*) &zoomLabel, (juce::Component*) &zoomIn }) addAndMakeVisible (*c);
@@ -576,6 +591,7 @@ public:
         saveDeviceState();
         saveLayout();
         history.onRestored = nullptr;
+        loupe.setPower (0);
         masterInsert.reset();   // its editor goes before the plugins do
         editors.clear();
         inserts.closeAll();   // plugin windows close before their plugins
@@ -616,6 +632,14 @@ public:
     {
         g.fillAll (juce::Colour (0xff1b1d20));
         ModuleFrame::housing (g, ModuleFrame::Style::desk, deskArea, {});   // the console sits in its desk
+        if (! mainArea.isEmpty()) ModuleFrame::housing (g, ModuleFrame::Style::chassis, mainArea, {});   // its grip names it
+        if (! transportArea.isEmpty())   // the transport's band: gunmetal with copper edges
+        {
+            auto b = transportArea.toFloat();
+            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff4a5058), 0, b.getY(), juce::Colour (0xff23272c), 0, b.getBottom(), false));
+            g.fillRoundedRectangle (b, 6.0f);
+            g.setColour (juce::Colour (0xffb87333)); g.drawRoundedRectangle (b.reduced (1.5f), 6.0f, 1.2f);
+        }
         g.setColour (juce::Colour (0xff8a9099));
         g.setFont (12.0f);
         g.drawText ("Master", masterLabel, juce::Justification::centred);
@@ -625,7 +649,39 @@ public:
     {
         auto r = getLocalBounds();
         auto head = r.removeFromTop (40).reduced (8, 6);
-        auto tbar = r.removeFromTop (40).reduced (8, 4);
+        brand.setBounds (head.removeFromLeft (230));
+        settings.setBounds (head.removeFromLeft (120));
+        head.removeFromLeft (4);
+        latencyB.setBounds (head.removeFromLeft (76));
+        head.removeFromLeft (8);
+        openB.setBounds (head.removeFromLeft (60));
+        head.removeFromLeft (4);
+        saveB.setBounds (head.removeFromLeft (60));
+        head.removeFromLeft (4);
+        saveAsB.setBounds (head.removeFromLeft (76));
+        head.removeFromLeft (4);
+        autoB.setBounds (head.removeFromLeft (124));
+        head.removeFromLeft (8);
+        addSection.setBounds (head.removeFromLeft (110));
+        head.removeFromLeft (12);
+        zoomOut.setBounds (head.removeFromLeft (38));
+        zoomLabel.setBounds (head.removeFromLeft (52));
+        zoomIn.setBounds (head.removeFromLeft (38));
+        head.removeFromLeft (4);
+        loupeB.setBounds (head.removeFromLeft (72));
+        head.removeFromLeft (12);
+        desktopB.setBounds (head.removeFromRight (110));
+        head.removeFromRight (4);
+        backdropB.setBounds (head.removeFromRight (84));
+        head.removeFromRight (8);
+        status.setBounds (head);
+
+        layoutModules (r);
+    }
+
+    // the transport's buttons, clock and switches, along its band
+    void layoutTransport (juce::Rectangle<int> tbar)
+    {
         const bool floated = transportFloating();
         for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &clock }) c->setVisible (! floated);
         if (floated) { floatB.setBounds (tbar.removeFromLeft (140)); tbar.removeFromLeft (12); }
@@ -651,81 +707,8 @@ public:
         rackB.setBounds (tbar.removeFromLeft (70));
         tbar.removeFromLeft (8);
         keysB.setBounds (tbar.removeFromLeft (70));
-        brand.setBounds (head.removeFromLeft (230));
-        settings.setBounds (head.removeFromLeft (120));
-        head.removeFromLeft (8);
-        openB.setBounds (head.removeFromLeft (60));
-        head.removeFromLeft (4);
-        saveB.setBounds (head.removeFromLeft (60));
-        head.removeFromLeft (4);
-        saveAsB.setBounds (head.removeFromLeft (76));
-        head.removeFromLeft (4);
-        autoB.setBounds (head.removeFromLeft (124));
-        head.removeFromLeft (8);
-        addSection.setBounds (head.removeFromLeft (110));
-        head.removeFromLeft (12);
-        zoomOut.setBounds (head.removeFromLeft (38));
-        zoomLabel.setBounds (head.removeFromLeft (52));
-        zoomIn.setBounds (head.removeFromLeft (38));
-        head.removeFromLeft (12);
-        desktopB.setBounds (head.removeFromRight (110));
-        head.removeFromRight (4);
-        backdropB.setBounds (head.removeFromRight (84));
-        head.removeFromRight (8);
-        status.setBounds (head);
-
-        // the docked modules: the console upper left, the reel upper right (drag the bar between them to share the
-        // width, half each to start); along the bottom the patchbay zone, the patchbay in its left half and the
-        // outboard rack in its right half
-        const bool rackDocked = rackModule.frame != nullptr && rackModule.shown && rackModule.docked;
-        const bool bayShown = bayB.getToggleState();
-        if (bayShown || rackDocked)
-        {
-            auto zone = r.removeFromBottom (rackDocked ? 230 : 170);
-            r.removeFromBottom (4);
-            if (rackDocked)
-            {
-                auto right = bayShown ? zone.removeFromRight (zone.getWidth() / 2) : zone;
-                rackModule.frame->setBounds (right);
-                zone.removeFromRight (4);
-            }
-            if (bayShown) bayViewport.setBounds (zone);   // the whole zone when the rack is not docked
-        }
-        layoutBay();
-
-        r.removeFromTop (2);
-        const bool reelDocked = reelModule.frame != nullptr && reelModule.shown && reelModule.docked;
-        reelDivider.setVisible (reelDocked);
-        if (reelDocked)
-        {
-            const int w = std::clamp (juce::roundToInt (reelShare * (float) r.getWidth()), 300, std::max (300, r.getWidth() - 420));
-            reelModule.frame->setBounds (r.removeFromRight (w));
-            reelDivider.setBounds (r.removeFromRight (8));
-        }
-        deskArea = r;
-        auto stripsArea = ModuleFrame::inner (ModuleFrame::Style::desk, r).reduced (0, 4);
-        auto masterArea = stripsArea.removeFromRight (190).reduced (4, 4);
-        busComp->setBounds (masterArea.removeFromTop (190).withSizeKeepingCentre (112, 190));
-        masterArea.removeFromTop (6);
-        if (masterInsert != nullptr)
-        {
-            masterInsert->plateView().setBounds (masterArea.removeFromTop (70).reduced (2, 0));
-            masterArea.removeFromTop (6);
-            if (masterInsert->expanded())   // the plugin full size over the desk
-            {
-                const auto want = masterInsert->wanted();
-                auto room = ModuleFrame::inner (ModuleFrame::Style::desk, deskArea).reduced (8);
-                masterInsert->panelView().setBounds (juce::Rectangle<int> (std::min (want.x, room.getWidth()), std::min (want.y, room.getHeight())).withCentre (room.getCentre()));
-                masterInsert->panelView().toFront (false);
-            }
-        }
-        mainMeter->setBounds (masterArea.removeFromRight (76));
-        masterArea.removeFromRight (4);
-        masterLabel = masterArea.removeFromTop (22);
-        masterFader.setBounds (masterArea);
-        frameViewport.setBounds (stripsArea);
-        sizeFrame();
     }
+
 
 private:
     InsertHost inserts;   // before the console: plugin instances must go before the plugin formats that made them
@@ -737,9 +720,9 @@ private:
     juce::AudioDeviceManager deviceManager;
     std::unique_ptr<FrameView> frame;
     juce::Viewport frameViewport, bayViewport;
-    juce::Rectangle<int> deskArea;
+    juce::Rectangle<int> deskArea, mainArea;
     juce::Slider masterFader;
-    juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
+    juce::TextButton settings { "Audio settings" }, latencyB { "Latency" }, addSection { "+ Section" };
     juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" };
     juce::File sessionFile;
     bool sessionNamed = false;   // opened, or saved under a name (until then, auto save keeps it in a dated folder)
@@ -888,26 +871,400 @@ private:
         juce::Rectangle<int> windowBounds, beforeEdit;
         juce::String name;
     };
-    // the bar between the console and the docked reel: drag it to share the width between them
+    // a bar between two docked modules: drag it to share the room between them; let go and it snaps to the nearest
+    // set place (a quarter, a third, half...), so the modules always sit square
     struct Divider final : juce::Component, juce::SettableTooltipClient
     {
-        std::function<void (int dx)> onDrag;
-        int last = 0;
-        Divider() { setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); setTooltip ("Drag to give the reel more or less room"); }
+        const bool vertical;   // a standing bar, dragged left and right
+        std::function<void (juce::Point<int> inParent)> onDrag;
+        std::function<void()> onRelease;
+        bool dragging = false;
+        Divider (bool isVertical, const juce::String& tip) : vertical (isVertical)
+        {
+            setMouseCursor (vertical ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::UpDownResizeCursor);
+            setTooltip (tip + " (it snaps into place when you let go)");
+        }
         void paint (juce::Graphics& g) override
         {
-            g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (getLocalBounds().reduced (2, 0));
-            g.setColour (juce::Colour (0xffb87333));
-            for (int i = -1; i <= 1; ++i) g.fillEllipse ((float) getWidth() / 2 - 1.5f, (float) getHeight() / 2 + (float) i * 10 - 1.5f, 3, 3);
+            g.setColour (juce::Colour (dragging ? 0xff3a3f45 : 0xff2a2d31));
+            g.fillRect (getLocalBounds().reduced (vertical ? 2 : 0, vertical ? 0 : 2));
+            g.setColour (juce::Colour (dragging ? 0xffe0a070 : 0xffb87333));
+            const auto c = getLocalBounds().getCentre().toFloat();
+            for (int i = -1; i <= 1; ++i)
+                g.fillEllipse (c.x + (vertical ? 0.0f : (float) i * 10) - 1.5f, c.y + (vertical ? (float) i * 10 : 0.0f) - 1.5f, 3, 3);
         }
-        void mouseDown (const juce::MouseEvent& e) override { last = e.getScreenX(); }
-        void mouseDrag (const juce::MouseEvent& e) override { if (onDrag) onDrag (e.getScreenX() - last); last = e.getScreenX(); }
+        void mouseDown (const juce::MouseEvent&) override { dragging = true; repaint(); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (onDrag && getParentComponent() != nullptr) onDrag (e.getEventRelativeTo (getParentComponent()).getPosition());
+        }
+        void mouseUp (const juce::MouseEvent&) override { dragging = false; repaint(); if (onRelease) onRelease(); }
     };
+
+    static float snapTo (float v, std::initializer_list<float> stops)
+    {
+        float best = v, dist = 10.0f;
+        for (float s : stops) if (std::abs (s - v) < dist) { dist = std::abs (s - v); best = s; }
+        return best;
+    }
     Module reelModule, rackModule;
     std::unique_ptr<ReelView> reelView;
     std::unique_ptr<RackModule> rack;
-    Divider reelDivider;
-    float reelShare = 0.5f;   // of the upper area's width, for the docked reel
+    // ---- the module layout: two rows of modules, each module in any place ----
+    // The top row starts Console, Main output, Reel; the bottom row Patchbay, Rack. Grab a module by its grip (the
+    // tab at its top left corner) and drop it on another: in the middle of it they swap places, near its left or
+    // right edge it goes in beside it (into that row). The bars between modules drag to share the room, and snap to
+    // a quarter, a third, a half... when let go. A module that is hidden or detached leaves its place empty.
+    enum class Mod { console, mainOut, reel, bay, rack };
+    static juce::String modName (Mod m)
+    {
+        switch (m) { case Mod::console: return "Console"; case Mod::mainOut: return "Main output"; case Mod::reel: return "Reel";
+                     case Mod::bay: return "Patchbay"; case Mod::rack: return "Rack"; }
+        return {};
+    }
+    static juce::String modKey (Mod m)
+    {
+        switch (m) { case Mod::console: return "console"; case Mod::mainOut: return "main"; case Mod::reel: return "reel";
+                     case Mod::bay: return "bay"; case Mod::rack: return "rack"; }
+        return {};
+    }
+    std::array<std::vector<Mod>, 2> rows { std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }, std::vector<Mod> { Mod::bay, Mod::rack } };
+    std::map<Mod, float> weight { { Mod::console, 1.0f }, { Mod::reel, 1.0f }, { Mod::bay, 1.0f }, { Mod::rack, 1.0f } };
+    std::map<Mod, juce::Rectangle<int>> placed;   // where each module sits now (the shown ones)
+    float bottomShare = 0.24f;                    // of the modules' height, for the bottom row
+    int transportSlot = 0;                        // the transport's band: 0 above the rows, 1 between, 2 below
+    static constexpr int kBand = 58;
+    juce::Rectangle<int> transportArea;
+    static constexpr int kMainWidth = 230, kGap = 8;
+
+    bool shownMod (Mod m) const
+    {
+        switch (m)
+        {
+            case Mod::console: case Mod::mainOut: return true;
+            case Mod::reel: return reelModule.frame != nullptr && reelModule.shown && reelModule.docked;
+            case Mod::rack: return rackModule.frame != nullptr && rackModule.shown && rackModule.docked;
+            case Mod::bay:  return bayB.getToggleState();
+        }
+        return false;
+    }
+    static int minWidth (Mod m) { return m == Mod::console ? 260 : m == Mod::reel ? 280 : 200; }
+
+    // a bar between two modules in a row, or between the rows
+    struct Bar { std::unique_ptr<Divider> divider; int row = 0, boundary = 0; };
+    std::vector<Bar> bars;
+    std::unique_ptr<Divider> rowBar;
+    juce::Rectangle<int> modulesArea, rowArea[2];
+
+    std::vector<Mod> shownRow (int row) const
+    {
+        std::vector<Mod> v;
+        for (auto m : rows[(size_t) row]) if (shownMod (m)) v.push_back (m);
+        return v;
+    }
+
+    void layoutModules (juce::Rectangle<int> r)
+    {
+        // the transport's band: above the rows, between them or below them
+        r.removeFromTop (2);
+        transportArea = {};
+        if (transportSlot == 0) { transportArea = r.removeFromTop (kBand); r.removeFromTop (4); }
+        if (transportSlot == 2) { transportArea = r.removeFromBottom (kBand); r.removeFromBottom (4); }
+        modulesArea = r;
+        placed.clear();
+        for (auto& b : bars) b.divider->setVisible (false);
+        const auto top = shownRow (0), bottom = shownRow (1);
+        rowArea[0] = rowArea[1] = {};
+        rowBar->setVisible (! top.empty() && ! bottom.empty());
+        if (! top.empty() && ! bottom.empty())
+        {
+            const int h = std::clamp (juce::roundToInt (bottomShare * (float) r.getHeight()), 110, std::max (110, r.getHeight() - 260));
+            rowArea[1] = r.removeFromBottom (h);
+            if (transportSlot == 1) { r.removeFromBottom (4); transportArea = r.removeFromBottom (kBand); }
+            rowBar->setBounds (r.removeFromBottom (kGap));
+            rowArea[0] = r;
+        }
+        else
+        {
+            if (transportSlot == 1) { transportArea = r.removeFromBottom (kBand); r.removeFromBottom (4); }
+            rowArea[top.empty() ? 1 : 0] = r;
+        }
+        transportGrip->setBounds (transportArea.getX() + 6, transportArea.getY() + 2, 100, 16);
+        transportGrip->setVisible (true);
+        layoutTransport (transportArea.withTrimmedLeft (8).withTrimmedTop (18).reduced (4, 2));
+        size_t used = 0;
+        for (int row = 0; row < 2; ++row)
+        {
+            const auto mods = row == 0 ? top : bottom;
+            if (mods.empty()) continue;
+            auto area = rowArea[row];
+            int fixed = 0; float total = 0;
+            for (auto m : mods) { if (m == Mod::mainOut) fixed += kMainWidth; else total += weight[m]; }
+            const int flexRoom = std::max (0, area.getWidth() - fixed - kGap * ((int) mods.size() - 1));
+            for (size_t k = 0; k < mods.size(); ++k)
+            {
+                const auto m = mods[k];
+                int w = m == Mod::mainOut ? kMainWidth : juce::roundToInt ((float) flexRoom * weight[m] / std::max (0.001f, total));
+                if (k == mods.size() - 1) w = area.getWidth();
+                placed[m] = area.removeFromLeft (std::min (w, area.getWidth()));
+                if (k + 1 < mods.size())
+                {
+                    if (used == bars.size())
+                    {
+                        bars.push_back ({ std::make_unique<Divider> (true, "Drag to share the room between the modules either side"), 0, 0 });
+                        auto* bar = &bars.back();
+                        bar->divider->onDrag = [this, idx = used] (juce::Point<int> p) { dragBar (idx, p.x, false); };
+                        bar->divider->onRelease = [this, idx = used] { dragBar (idx, bars[idx].divider->getBounds().getCentreX(), true); };
+                        addChildComponent (*bar->divider);
+                    }
+                    auto& bar = bars[used++];
+                    bar.row = row; bar.boundary = (int) k;
+                    bar.divider->setBounds (area.removeFromLeft (kGap));
+                    bar.divider->setVisible (true);
+                }
+            }
+        }
+        placeModules();
+    }
+
+    // moves the boundary after module `boundary` of a row to x; on release it snaps to a set place
+    void dragBar (size_t idx, int x, bool release)
+    {
+        if (idx >= bars.size()) return;
+        const auto& bar = bars[idx];
+        const auto mods = shownRow (bar.row);
+        const auto area = rowArea[bar.row];
+        if (area.getWidth() <= 0 || bar.boundary + 1 >= (int) mods.size()) return;
+        if (release)
+        {
+            float f = (float) (x - area.getX()) / (float) area.getWidth();
+            f = snapTo (f, { 0.25f, 1.0f / 3, 0.5f, 2.0f / 3, 0.75f });
+            x = area.getX() + juce::roundToInt (f * (float) area.getWidth());
+        }
+        // the nearest resizable module on each side gives or takes the room
+        int left = bar.boundary, right = bar.boundary + 1;
+        while (left >= 0 && mods[(size_t) left] == Mod::mainOut) --left;
+        while (right < (int) mods.size() && mods[(size_t) right] == Mod::mainOut) ++right;
+        if (left < 0 || right >= (int) mods.size()) return;
+        const auto L = mods[(size_t) left], R = mods[(size_t) right];
+        const int now = bars[idx].divider->getBounds().getCentreX();
+        const int wl = placed[L].getWidth(), wr = placed[R].getWidth();
+        const int delta = std::clamp (x - now, minWidth (L) - wl, wr - minWidth (R));
+        if (wl + wr <= 0) return;
+        const float sum = weight[L] + weight[R];
+        weight[L] = sum * (float) (wl + delta) / (float) (wl + wr);
+        weight[R] = sum - weight[L];
+        resized();
+        if (release) saveLayout();
+    }
+
+    void placeModules()
+    {
+        auto at = [this] (Mod m) { auto it = placed.find (m); return it == placed.end() ? juce::Rectangle<int>() : it->second; };
+        // the console's strips in their desk
+        deskArea = at (Mod::console);
+        frameViewport.setBounds (ModuleFrame::inner (ModuleFrame::Style::desk, deskArea).reduced (0, 4));
+        sizeFrame();
+        // the main output: bus comp, the master insert, the master fader and meter, in their own chassis
+        mainArea = at (Mod::mainOut);
+        auto masterArea = ModuleFrame::inner (ModuleFrame::Style::chassis, mainArea).reduced (2, 4);
+        busComp->setBounds (masterArea.removeFromTop (190).withSizeKeepingCentre (112, 190));
+        masterArea.removeFromTop (6);
+        if (masterInsert != nullptr)
+        {
+            masterInsert->plateView().setBounds (masterArea.removeFromTop (70).reduced (2, 0));
+            masterArea.removeFromTop (6);
+            if (masterInsert->expanded())   // the plugin full size over the modules
+            {
+                const auto want = masterInsert->wanted();
+                auto room = modulesArea.reduced (16);
+                masterInsert->panelView().setBounds (juce::Rectangle<int> (std::min (want.x, room.getWidth()), std::min (want.y, room.getHeight())).withCentre (room.getCentre()));
+                masterInsert->panelView().toFront (false);
+            }
+        }
+        mainMeter->setBounds (masterArea.removeFromRight (std::min (76, masterArea.getWidth() / 2)));
+        masterArea.removeFromRight (4);
+        masterLabel = masterArea.removeFromTop (22);
+        masterFader.setBounds (masterArea);
+        if (shownMod (Mod::reel)) reelModule.frame->setBounds (at (Mod::reel));
+        if (shownMod (Mod::rack)) rackModule.frame->setBounds (at (Mod::rack));
+        if (shownMod (Mod::bay)) bayViewport.setBounds (at (Mod::bay));
+        layoutBay();
+        for (auto& [m, grip] : grips)
+        {
+            grip->setVisible (shownMod (m));
+            if (shownMod (m)) { const auto b = at (m); grip->setBounds (b.getX() + 4, b.getY() + 2, std::min (110, b.getWidth() - 8), 16); grip->toFront (false); }
+        }
+        dropMark.toFront (false);
+        repaint();
+    }
+
+    // the tab a module is moved by
+    struct Grip final : juce::Component, juce::SettableTooltipClient
+    {
+        juce::String text;
+        std::function<void (juce::Point<int> inParent)> onDrag;
+        std::function<void (juce::Point<int> inParent)> onDrop;
+        Grip (const juce::String& t) : text (t)
+        {
+            setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+            setTooltip ("Drag " + t + " to another place: drop it on a module to swap them, or near its left or right edge to go beside it. Right-click for the standard layout");
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto b = getLocalBounds().toFloat();
+            g.setColour (juce::Colour (0xe023272c)); g.fillRoundedRectangle (b, 4.0f);
+            g.setColour (juce::Colour (0xffb87333)); g.drawRoundedRectangle (b.reduced (0.5f), 4.0f, 1.0f);
+            for (int i = 0; i < 3; ++i) for (int k = 0; k < 2; ++k)
+                g.fillEllipse (6.0f + (float) k * 4, 3.5f + (float) i * 3.5f, 2, 2);
+            g.setColour (juce::Colour (0xffc9a27a)); g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+            g.drawText (text.toUpperCase(), getLocalBounds().withTrimmedLeft (18), juce::Justification::centredLeft);
+        }
+        std::function<void()> onMenu;
+        void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu() && onMenu) onMenu(); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu() && onDrag && getParentComponent()) onDrag (e.getEventRelativeTo (getParentComponent()).getPosition()); }
+        void mouseUp (const juce::MouseEvent& e) override { if (onDrop && getParentComponent() && e.mouseWasDraggedSinceMouseDown()) onDrop (e.getEventRelativeTo (getParentComponent()).getPosition()); }
+    };
+    std::map<Mod, std::unique_ptr<Grip>> grips;
+    std::unique_ptr<Grip> transportGrip;
+
+    // which band place is nearest: the top of the modules, between the rows, or the bottom
+    int bandSlotAt (juce::Point<int> p) const
+    {
+        const auto all = modulesArea.getUnion (transportArea);
+        const int mid = rowArea[0].isEmpty() || rowArea[1].isEmpty() ? all.getCentreY() : rowArea[1].getY();
+        const int d0 = std::abs (p.y - all.getY()), d1 = std::abs (p.y - mid), d2 = std::abs (p.y - all.getBottom());
+        return d0 <= d1 && d0 <= d2 ? 0 : d1 <= d2 ? 1 : 2;
+    }
+    juce::Rectangle<int> bandPlace (int slot) const
+    {
+        const auto all = modulesArea.getUnion (transportArea);
+        const int y = slot == 0 ? all.getY() : slot == 2 ? all.getBottom() - kBand
+                    : (rowArea[0].isEmpty() || rowArea[1].isEmpty() ? all.getCentreY() : rowArea[1].getY()) - kBand / 2;
+        return { all.getX(), y, all.getWidth(), kBand };
+    }
+
+    // where a dragged module would go
+    struct DropMark final : juce::Component
+    {
+        juce::Rectangle<int> area;
+        DropMark() { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics& g) override
+        {
+            if (area.isEmpty()) return;
+            g.setColour (juce::Colour (0x40b87333)); g.fillRoundedRectangle (area.toFloat(), 6.0f);
+            g.setColour (juce::Colour (0xffe0a070)); g.drawRoundedRectangle (area.toFloat().reduced (1.5f), 6.0f, 3.0f);
+        }
+    } dropMark;
+
+    enum class Drop { none, swap, before, after };
+    std::pair<Mod, Drop> dropTarget (Mod moving, juce::Point<int> p)
+    {
+        for (auto& [m, b] : placed)
+        {
+            if (! b.contains (p)) continue;
+            if (m == moving) return { m, Drop::none };
+            const int edge = std::max (40, b.getWidth() / 4);
+            if (p.x < b.getX() + edge) return { m, Drop::before };
+            if (p.x > b.getRight() - edge) return { m, Drop::after };
+            return { m, Drop::swap };
+        }
+        return { moving, Drop::none };
+    }
+
+    void showDrop (Mod moving, juce::Point<int> p)
+    {
+        const auto [m, d] = dropTarget (moving, p);
+        auto b = d == Drop::none ? juce::Rectangle<int>() : placed[m];
+        if (d == Drop::before) b = b.withWidth (b.getWidth() / 4);
+        if (d == Drop::after) b = b.withTrimmedLeft (b.getWidth() * 3 / 4);
+        dropMark.setBounds (getLocalBounds());
+        dropMark.area = b;
+        dropMark.setVisible (true);
+        dropMark.toFront (false);
+        dropMark.repaint();
+    }
+
+    void dropModule (Mod moving, juce::Point<int> p)
+    {
+        dropMark.setVisible (false);
+        const auto [target, d] = dropTarget (moving, p);
+        if (d == Drop::none) return;
+        auto find = [this] (Mod m) -> std::pair<int, int>
+        {
+            for (int r = 0; r < 2; ++r) for (size_t i = 0; i < rows[(size_t) r].size(); ++i) if (rows[(size_t) r][i] == m) return { r, (int) i };
+            return { -1, -1 };
+        };
+        const auto [ra, ia] = find (moving);
+        if (ra < 0) return;
+        if (d == Drop::swap)
+        {
+            const auto [rb, ib] = find (target);
+            if (rb < 0) return;
+            std::swap (rows[(size_t) ra][(size_t) ia], rows[(size_t) rb][(size_t) ib]);
+            std::swap (weight[moving], weight[target]);   // each takes over the other's room
+        }
+        else
+        {
+            rows[(size_t) ra].erase (rows[(size_t) ra].begin() + ia);
+            const auto [rb, ib] = find (target);
+            if (rb < 0) return;
+            rows[(size_t) rb].insert (rows[(size_t) rb].begin() + ib + (d == Drop::after ? 1 : 0), moving);
+        }
+        resized();
+        saveLayout();
+        flash (modName (moving) + (d == Drop::swap ? " and " + modName (target) + " swapped places" : " moved beside " + modName (target)));
+    }
+
+    void setupGrips()
+    {
+        for (auto m : { Mod::console, Mod::mainOut, Mod::reel, Mod::bay, Mod::rack })
+        {
+            auto g = std::make_unique<Grip> (modName (m));
+            g->onDrag = [this, m] (juce::Point<int> p) { showDrop (m, p); };
+            g->onDrop = [this, m] (juce::Point<int> p) { dropModule (m, p); };
+            g->onMenu = [this]
+            {
+                juce::PopupMenu menu;
+                menu.addItem ("Back to the standard layout", [this]
+                {
+                    rows = { std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }, std::vector<Mod> { Mod::bay, Mod::rack } };
+                    for (auto& [k, w] : weight) w = 1.0f;
+                    bottomShare = 0.24f;
+                    transportSlot = 0;
+                    resized(); saveLayout();
+                });
+                menu.showMenuAsync (juce::PopupMenu::Options());
+            };
+            addChildComponent (*g);
+            grips[m] = std::move (g);
+        }
+        transportGrip = std::make_unique<Grip> ("Transport");
+        transportGrip->setTooltip ("Drag the transport above the modules, between the two rows or below them");
+        transportGrip->onDrag = [this] (juce::Point<int> p)
+        {
+            dropMark.setBounds (getLocalBounds());
+            dropMark.area = bandPlace (bandSlotAt (p));
+            dropMark.setVisible (true); dropMark.toFront (false); dropMark.repaint();
+        };
+        transportGrip->onDrop = [this] (juce::Point<int> p)
+        {
+            dropMark.setVisible (false);
+            transportSlot = bandSlotAt (p);
+            resized(); saveLayout();
+        };
+        transportGrip->onMenu = grips.begin()->second->onMenu;
+        addChildComponent (*transportGrip);
+        addChildComponent (dropMark);
+        rowBar = std::make_unique<Divider> (false, "Drag to share the height between the top and bottom rows");
+        rowBar->onDrag = [this] (juce::Point<int> p)
+        {
+            if (modulesArea.getHeight() > 0) bottomShare = juce::jlimit (0.1f, 0.7f, (float) (modulesArea.getBottom() - p.y) / (float) modulesArea.getHeight());
+            resized();
+        };
+        rowBar->onRelease = [this] { bottomShare = snapTo (bottomShare, { 0.15f, 0.24f, 1.0f / 3, 0.4f, 0.5f, 2.0f / 3 }); resized(); saveLayout(); };
+        addChildComponent (*rowBar);
+    }
 
     void setupModules()
     {
@@ -916,6 +1273,7 @@ private:
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         reelView->reel().onBounceArea = [this] { bounce (true); };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
+        reelView->reel().onAlignTakes = [this] (std::vector<std::pair<TapeTrack*, Take*>> g) { alignTakes (std::move (g)); };
         reelModule.name = "Reel";
         reelModule.frame = std::make_unique<ModuleFrame> (ModuleFrame::Style::cabinet, "Tape reel");
         reelModule.frame->setContent (reelView.get());
@@ -932,13 +1290,8 @@ private:
             m->frame->onDetach = [this, m] { m->docked = ! m->docked; place (*m); saveLayout(); };
             m->frame->onHide = [this, m] { m->shown = false; place (*m); saveLayout(); };
         }
-        reelDivider.onDrag = [this] (int dx)
-        {
-            const int upper = reelModule.frame->getWidth() + reelDivider.getWidth() + deskArea.getWidth();
-            if (upper > 0) reelShare = juce::jlimit (0.15f, 0.85f, (float) (reelModule.frame->getWidth() - dx) / (float) upper);
-            resized();
-        };
-        addChildComponent (reelDivider);
+        setupGrips();
+
         loadLayout();
         place (reelModule);
         place (rackModule);
@@ -1031,7 +1384,15 @@ private:
     {
         if (reelModule.frame == nullptr) return;
         juce::XmlElement x ("Layout");
-        x.setAttribute ("reelShare", (double) reelShare);
+        x.setAttribute ("bottomShare", (double) bottomShare);
+        x.setAttribute ("transportSlot", transportSlot);
+        for (int r = 0; r < 2; ++r)
+        {
+            juce::StringArray names;
+            for (auto m : rows[(size_t) r]) names.add (modKey (m));
+            x.setAttribute (r == 0 ? "topRow" : "bottomRow", names.joinIntoString (","));
+        }
+        for (auto& [m, w] : weight) x.setAttribute ("weight_" + modKey (m), (double) w);
         for (auto* m : { &reelModule, &rackModule })
         {
             auto* e = x.createNewChildElement (m == &reelModule ? "Reel" : "Rack");
@@ -1047,7 +1408,19 @@ private:
     {
         auto x = juce::XmlDocument::parse (layoutFile());
         if (x == nullptr) return;
-        reelShare = juce::jlimit (0.15f, 0.85f, (float) x->getDoubleAttribute ("reelShare", reelShare));
+        bottomShare = juce::jlimit (0.1f, 0.7f, (float) x->getDoubleAttribute ("bottomShare", bottomShare));
+        transportSlot = juce::jlimit (0, 2, x->getIntAttribute ("transportSlot", 0));
+        if (x->hasAttribute ("topRow"))
+        {
+            std::array<std::vector<Mod>, 2> got;
+            std::set<Mod> seen;
+            for (int r = 0; r < 2; ++r)
+                for (auto& n : juce::StringArray::fromTokens (x->getStringAttribute (r == 0 ? "topRow" : "bottomRow"), ",", {}))
+                    for (auto m : { Mod::console, Mod::mainOut, Mod::reel, Mod::bay, Mod::rack })
+                        if (modKey (m) == n && seen.insert (m).second) got[(size_t) r].push_back (m);
+            if (seen.size() == 5) rows = got;   // all five, each once: otherwise keep the standard layout
+        }
+        for (auto& [m, w] : weight) w = juce::jlimit (0.05f, 20.0f, (float) x->getDoubleAttribute ("weight_" + modKey (m), w));
         for (auto* m : { &reelModule, &rackModule })
             if (auto* e = x->getChildByName (m == &reelModule ? "Reel" : "Rack"))
             {
@@ -1401,6 +1774,240 @@ private:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bounceB));
     }
 
+    // ---- latency correction (Latency.h) ----
+    latency::LoopbackProbe probe;
+    bool probing = false;
+    int probeOut = 0, probeIn = 0;
+
+    static juce::File latencyFile() { return stateFile().getSiblingFile ("latency.xml"); }
+
+    // the interface as it is set up now: a measurement belongs to one device, rate and buffer size
+    juce::String deviceKey()
+    {
+        auto* d = deviceManager.getCurrentAudioDevice();
+        if (d == nullptr) return {};
+        return d->getTypeName() + "|" + d->getName() + "|" + juce::String (d->getCurrentSampleRate()) + "|" + juce::String (d->getCurrentBufferSizeSamples());
+    }
+
+    // the measured round trip for this setup, or -1
+    int measuredRoundTrip()
+    {
+        const auto key = deviceKey();
+        if (key.isEmpty()) return -1;
+        if (key != cachedKey)
+        {
+            cachedKey = key; cachedTrip = -1;
+            if (auto x = juce::XmlDocument::parse (latencyFile()))
+                for (auto* e : x->getChildWithTagNameIterator ("Device"))
+                    if (e->getStringAttribute ("key") == key) cachedTrip = e->getIntAttribute ("roundTrip", -1);
+        }
+        return cachedTrip;
+    }
+    juce::String cachedKey;
+    int cachedTrip = -1;
+
+    void storeRoundTrip (int samples)   // -1 forgets it
+    {
+        const auto key = deviceKey();
+        auto x = juce::XmlDocument::parse (latencyFile());
+        if (x == nullptr) x = std::make_unique<juce::XmlElement> ("Latency");
+        for (auto* e : x->getChildWithTagNameIterator ("Device")) if (e->getStringAttribute ("key") == key) { x->removeChildElement (e, true); break; }
+        if (samples >= 0) { auto* e = x->createNewChildElement ("Device"); e->setAttribute ("key", key); e->setAttribute ("roundTrip", samples); }
+        latencyFile().getParentDirectory().createDirectory();
+        x->writeTo (latencyFile());
+        cachedKey = {};
+    }
+
+    // the interface's round trip: measured if it has been, else what the driver says
+    int roundTrip()
+    {
+        if (const int m = measuredRoundTrip(); m >= 0) return m;
+        if (auto* d = deviceManager.getCurrentAudioDevice()) return d->getInputLatencyInSamples() + d->getOutputLatencyInSamples();
+        return 0;
+    }
+
+    juce::String ms (int samples) const
+    {
+        const double sr = std::max (1.0, console.deck.transport.sampleRate.load());
+        return juce::String (1000.0 * samples / sr, 2) + " ms (" + juce::String (samples) + " samples)";
+    }
+
+    void latencyMenu()
+    {
+        juce::PopupMenu m;
+        const int measured = measuredRoundTrip();
+        m.addSectionHeader ("New takes move earlier by " + ms (roundTrip() + console.engine.latency()));
+        m.addItem ("Interface round trip: " + ms (roundTrip()) + (measured >= 0 ? ", measured" : ", as the driver reports it"), false, false, [] {});
+        m.addItem ("Console plugin delay: " + ms (console.engine.latency()), false, false, [] {});
+        m.addSeparator();
+        m.addItem ("Measure the round trip (loopback)...", deviceManager.getCurrentAudioDevice() != nullptr && ! console.deck.isRolling(), false, [this] { askLoopback(); });
+        m.addItem ("Forget the measurement (use what the driver reports)", measured >= 0, false, [this] { storeRoundTrip (-1); flash ("Using the driver's figure: " + ms (roundTrip())); });
+        m.addSeparator();
+        m.addItem ("Check the plugins' latency", [this] { checkPlugins(); });
+        bool anyFix = false;
+        forEachVst3 ([&] (Vst3Unit& u) { anyFix |= u.latencyFix.load() >= 0; });
+        m.addItem ("Trust every plugin's own figure again", anyFix, false, [this]
+        {
+            forEachVst3 ([] (Vst3Unit& u) { u.latencyFix = -1; });
+            structureChanged();
+            flash ("Plugin latency corrections cleared");
+        });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (latencyB));
+    }
+
+    void askLoopback()
+    {
+        auto* d = deviceManager.getCurrentAudioDevice();
+        if (d == nullptr) return;
+        auto names = [] (const juce::StringArray& all, const juce::BigInteger& on)
+        {
+            juce::StringArray v;
+            for (int i = 0; i < all.size(); ++i) if (on[i]) v.add (all[i]);
+            return v;
+        };
+        const auto outs = names (d->getOutputChannelNames(), d->getActiveOutputChannels());
+        const auto ins = names (d->getInputChannelNames(), d->getActiveInputChannels());
+        if (outs.isEmpty() || ins.isEmpty()) { info ("Latency", "Turn on at least one input and one output in Audio settings first."); return; }
+        auto* w = new juce::AlertWindow ("Measure the round trip",
+            "Connect the output to the input with a cable (turn speakers and headphones down: it plays a few clicks), or hold a "
+            "mic close to a speaker. Modular DAW plays five short bursts out and listens for them coming back.", juce::MessageBoxIconType::NoIcon);
+        w->addComboBox ("out", outs, "Play out of");
+        w->addComboBox ("in", ins, "Listen on");
+        if (auto* c = w->getComboBoxComponent ("out")) c->setSelectedItemIndex (0);
+        if (auto* c = w->getComboBoxComponent ("in")) c->setSelectedItemIndex (0);
+        w->addButton ("Measure", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w] (int result)
+        {
+            if (result != 1) return;
+            probeOut = w->getComboBoxComponent ("out")->getSelectedItemIndex();
+            probeIn = w->getComboBoxComponent ("in")->getSelectedItemIndex();
+            console.deck.stop();
+            probe.start (probeOut, probeIn, console.deck.transport.sampleRate.load());
+            probing = true;
+            flash ("Measuring the round trip...");
+        }), true);
+    }
+
+    void loopbackDone()
+    {
+        probing = false;
+        const auto r = probe.result();
+        const float peak = probe.inputPeak();
+        if (! r.found())
+        {
+            info ("Latency", peak < 0.005f ? juce::String ("Nothing came back on that input. Check the cable (or the mic) and the channels, and try again.")
+                                           : "The bursts came back too unclear to measure (match " + juce::String (juce::roundToInt (r.score * 100)) + "%). "
+                                             "Try a cable instead of a mic, or a little more level.");
+            return;
+        }
+        auto* d = deviceManager.getCurrentAudioDevice();
+        const int reported = d != nullptr ? d->getInputLatencyInSamples() + d->getOutputLatencyInSamples() : 0;
+        storeRoundTrip (r.lag);
+        console.deck.recordLatency = r.lag + console.engine.latency();
+        info ("Latency", "Round trip measured: " + ms (r.lag) + ", match " + juce::String (juce::roundToInt (r.score * 100)) + "%"
+                         + (r.inverted ? " (it came back upside down: one of the cables or the interface flips polarity)" : "") + ".\n"
+                         "The driver reports " + ms (reported) + ".\n\nNew takes now move earlier by " + ms (r.lag + console.engine.latency())
+                         + " (round trip plus the console's plugin delay). This is kept for this interface at this rate and buffer size.");
+    }
+
+    template <class F> void forEachRack (F&& f)
+    {
+        for (auto* ch : console.allChannels()) f (*ch->rack);
+        for (auto& b : console.buses) f (*b.rack);
+        for (auto& t : console.instruments) f (*t.rack);
+        for (auto& u : console.outboard) f (*u.rack);
+        f (*console.masterRack);
+    }
+    template <class F> void forEachVst3 (F&& f)
+    {
+        forEachRack ([&] (InsertRack& r) { for (auto& u : r.units()) if (auto* v = dynamic_cast<Vst3Unit*> (u.get())) f (*v); });
+    }
+
+    void checkPlugins()
+    {
+        std::vector<std::shared_ptr<InsertUnit>> units;
+        forEachRack ([&] (InsertRack& r) { for (auto& u : r.units()) if (dynamic_cast<Vst3Unit*> (u.get()) != nullptr) units.push_back (u); });
+        if (units.empty()) { info ("Plugin latency", "There are no VST3 plugins in the inserts, the rack or the master to check."); return; }
+        flash ("Checking " + juce::String ((int) units.size()) + " plugins...");
+        const double sr = std::max (8000.0, console.deck.transport.sampleRate.load());
+        juce::StringArray lines;
+        std::vector<std::pair<std::shared_ptr<InsertUnit>, int>> fixes;
+        for (auto& u : units)
+        {
+            auto& v = static_cast<Vst3Unit&> (*u);
+            const auto c = latency::measure (inserts, v, sr, 512);
+            if (c.note.isNotEmpty()) { lines.add (c.name + ": " + c.note); continue; }
+            if (c.ok) lines.add (c.name + ": reports " + juce::String (c.reported) + " samples, measured " + juce::String (c.measured) + ": correct");
+            else
+            {
+                lines.add (c.name + ": reports " + juce::String (c.reported) + " samples but its sound comes out " + juce::String (c.measured) + " samples late");
+                fixes.push_back ({ u, c.measured });
+            }
+        }
+        if (fixes.empty()) { info ("Plugin latency", lines.joinIntoString ("\n")); return; }
+        auto* w = new juce::AlertWindow ("Plugin latency", lines.joinIntoString ("\n") + "\n\nUse the measured figures for "
+                                         + juce::String ((int) fixes.size()) + (fixes.size() == 1 ? " plugin" : " plugins") + "? The console then keeps the other tracks in time with them.",
+                                         juce::MessageBoxIconType::QuestionIcon);
+        w->addButton ("Correct", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Leave as they are", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, fixes] (int result)
+        {
+            if (result != 1) return;
+            for (auto& [u, lag] : fixes) static_cast<Vst3Unit&> (*u).latencyFix = lag;
+            structureChanged();
+            flash ("Plugin latency corrected: the console now compensates " + ms (console.engine.latency()));
+        }), true);
+    }
+
+    // the reel's selected takes, lined up with the top one by their waveforms
+    void alignTakes (std::vector<std::pair<TapeTrack*, Take*>> group)
+    {
+        if (group.size() < 2) return;
+        auto& tracks = console.deck.trackList();
+        auto laneOf = [&] (TapeTrack* tr) { for (size_t i = 0; i < tracks.size(); ++i) if (tracks[i].track == tr) return (int) i; return 1 << 20; };
+        std::stable_sort (group.begin(), group.end(), [&] (auto& a, auto& b) { return laneOf (a.first) != laneOf (b.first) ? laneOf (a.first) < laneOf (b.first) : a.second->start < b.second->start; });
+        const auto ref = group.front();
+        const double sr = std::max (8000.0, console.deck.transport.sampleRate.load());
+        juce::StringArray lines;
+        std::vector<int> flips;
+        // keep copies: moving a take replaces it in its list
+        std::vector<std::tuple<TapeTrack*, std::shared_ptr<Take>, latency::Match>> moves;
+        for (size_t i = 1; i < group.size(); ++i)
+        {
+            auto [tr, t] = group[i];
+            const auto name = t->file.getFileNameWithoutExtension();
+            const auto m = latency::alignment (*ref.second, *t, sr);
+            if (! m.found()) { lines.add (name + ": no clear match with " + ref.second->file.getFileNameWithoutExtension() + ", left where it is"); continue; }
+            for (auto& tk : tr->takes->takes) if (tk.get() == t) moves.push_back ({ tr, tk, m });
+        }
+        for (auto& [tr, t, m] : moves)
+        {
+            const auto name = t->file.getFileNameWithoutExtension();
+            juce::String line = name + ": ";
+            if (m.lag == 0) line << "already lined up";
+            else
+            {
+                console.deck.move (*tr, t.get(), t->start - m.lag, *tr);
+                line << "moved " << (m.lag > 0 ? "earlier" : "later") << " by " << ms (std::abs (m.lag));
+            }
+            line << ", match " << juce::roundToInt (m.score * 100) << "%";
+            if (m.inverted)
+            {
+                const int lane = laneOf (tr);
+                if (tr != ref.first && lane < (int) tracks.size())
+                {
+                    if (auto* ch = console.channelAt (lane)) { ch->strip->phase = ! ch->strip->phase.load(); line << ", and its track's phase flipped (it matched upside down)"; }
+                }
+                else line << " (it matches best upside down, but it shares a track with the reference: flip it by hand if it sounds thin)";
+            }
+            lines.add (line);
+        }
+        frame->rebuild();
+        if (reelView != nullptr) { reelView->reel().deselectAll(); reelView->repaint(); }
+        info ("Line up takes", "Lined up with " + ref.second->file.getFileNameWithoutExtension() + ":\n" + lines.joinIntoString ("\n") + "\n\nCtrl Z puts them back.");
+    }
+
     // Takes folder: opens one of the session's folders in Explorer (or Finder), made first if it is not there yet
     void folderMenu()
     {
@@ -1511,6 +2118,7 @@ private:
                                            const juce::AudioIODeviceCallbackContext&) override
     {
         // a block that crosses the loop end runs in two parts, so the jump back is on the exact sample
+        if (probe.active()) { probe.process (in, numIn, out, numOut, n); return; }   // loopback calibration has the interface
         auto& t = console.deck.transport;
         std::array<const float*, 64> ins {};
         std::array<float*, 64> outs {};
@@ -1547,6 +2155,8 @@ private:
         updateTransport();
         frame->tick();
         if (midiScan % 3 == 0) history.tick();
+        if (midiScan % 15 == 0) console.deck.recordLatency = roundTrip() + console.engine.latency();
+        if (probing && probe.finished()) loopbackDone();
         updateStatus();
     }
 
@@ -1584,7 +2194,8 @@ private:
 
     // whole-window zoom, 70% to 200%, remembered between runs
     float zoom = 1.0f;
-    juce::TextButton zoomOut { "A-" }, zoomIn { "A+" };
+    juce::TextButton zoomOut { "A-" }, zoomIn { "A+" }, loupeB { "Loupe" };
+    Loupe loupe;
     juce::Label zoomLabel;
 
     static juce::File zoomFile() { return stateFile().getSiblingFile ("zoom.txt"); }

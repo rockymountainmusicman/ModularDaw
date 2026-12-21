@@ -62,13 +62,26 @@ check which applies before you share a build. Without the folder the app offers 
 ### Studio layout
 
 The modules sit in housings of their own, so each stays solid and in its place, all in one finish of gunmetal with
-copper inlays and tan leather: the console in a desk with gunmetal end cheeks and a leather armrest in the upper left,
-the reel in a tape-machine cabinet in the upper right (half the width to start), and along the bottom the patchbay zone,
-with the patchbay in its left half and the outboard rack in its right half (the patchbay takes the whole zone when the
-rack is not docked). **Reel**, **Rack** and **Patchbay** in the transport row bring each one out or put it away. Drag
-the bar between the console and the reel to share the width. **Detach** on a module's frame takes it out into its own
-window (for a second screen); **Dock** on the window puts it back, and **Hide** (or closing its window) puts it away.
-Which modules are out, docked or detached, the reel's width and the windows' places are remembered.
+copper inlays and tan leather. There are five: **Console** (the strips, in a desk), **Main output** (bus compressor,
+master insert, master fader and meter), **Reel**, **Patchbay** and **Rack**, in two rows: Console, Main output and Reel
+on top, Patchbay and Rack below.
+
+- **Move a module** by the tab at its top left corner. Drop it in the middle of another module and they swap places;
+  drop it near another's left or right edge and it goes in beside it (in that row). An outline shows where it will go.
+  Right-click a tab for the standard layout.
+- **The transport** (play, record, the clock, tempo and the module buttons) is a band of its own: drag its tab to put
+  it above the modules, between the two rows or below them.
+- **Resize** by dragging the bars between modules and between the rows. Let go and the bar snaps to the nearest set
+  place (a quarter, a third, a half, two thirds, three quarters), so everything sits square.
+- **Reel**, **Rack** and **Patchbay** in the transport row bring each one out or put it away. **Detach** on a module's
+  frame takes it out into its own window (for a second screen); **Dock** on the window puts it back, and **Hide** (or
+  closing its window) puts it away.
+
+**Loupe** (next to the zoom buttons) turns on a round magnifying glass that follows the mouse: click for 2x, again for
+3x, again for off. It redraws what is under it at the larger size, so small knobs and labels stay sharp, and clicks go
+straight through it.
+
+Which modules are out, docked or detached, where each sits, the bars' places and the windows' places are remembered.
 
 ## Recording
 
@@ -286,6 +299,24 @@ roll or a plugin window, by its title bar button or Windows key + M), the wall s
 **Modular DAW is minimised** with **Bring Modular DAW back** and **Show the desktop**. A click anywhere on the wall or
 Enter brings back every window that was minimised, and Esc goes to the desktop, so the wall never leaves you stuck
 behind it.
+
+## Latency correction
+
+**Latency** next to Audio settings shows how far new takes are moved earlier so they land where you heard the music:
+the interface's round trip plus the console's own plugin delay.
+
+- **Measure the round trip (loopback).** Connect an output to an input with a cable (or hold a mic to a speaker),
+  pick them, and Modular DAW plays five short bursts and finds them coming back by matching their shape. The result
+  is kept for that interface at that rate and buffer size, and replaces the figure the driver reports (often wrong).
+- **Check the plugins' latency.** A copy of every VST3 in the inserts, the rack and the master gets the same bursts
+  offline (the plugin that is playing is not touched). A plugin whose sound comes out later or earlier than it says
+  is listed, and **Correct** makes the console compensate the measured figure (kept with the session). Reverbs,
+  delays and generators that change the sound too much to match are reported as "can't tell". **Trust every
+  plugin's own figure again** undoes the corrections.
+- **Line up takes by waveform.** Select two or more takes on the reel (drag over empty space, or Ctrl click),
+  right-click one, and choose **Line up the selected takes by waveform**. Each is moved, to the sample, to match the
+  top one (up to a quarter second either way); one that matches best upside down gets its track's phase (Ø) switched.
+  Good for overdubs of the same part and for several mics on one source. Ctrl Z puts them back.
 
 ## Sessions
 

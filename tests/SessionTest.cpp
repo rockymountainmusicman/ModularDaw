@@ -5,6 +5,7 @@
 #include "app/TrackClipboard.h"
 #include "app/MidiTools.h"
 #include "app/History.h"
+#include "app/Latency.h"
 #include <cstdio>
 
 static int fails = 0;
@@ -725,6 +726,96 @@ static void consoleUndo (const juce::File& take)
     CHECK (! h.undo(), "fresh history");
 }
 
+static juce::File writeSignal (const juce::File& f, const std::vector<float>& v)
+{
+    juce::WavAudioFormat fmt;
+    f.deleteFile();
+    std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (f.createOutputStream().release(), 48000.0, 1, 32, {}, 0));
+    juce::AudioBuffer<float> b (1, (int) v.size());
+    for (size_t i = 0; i < v.size(); ++i) b.setSample (0, (int) i, v[i]);
+    w->writeFromAudioSampleBuffer (b, 0, (int) v.size());
+    return f;
+}
+
+// latency correction: loopback, the record offset, and lining up takes by waveform
+static void latencyCorrection (const juce::File& dir)
+{
+    const double sr = 48000.0;
+    // a loopback through a pretend interface that gives the signal back 1234 samples later, quieter and with hiss
+    {
+        latency::LoopbackProbe probe;
+        probe.start (1, 0, sr);
+        std::vector<float> line (1234, 0.0f);   // the cable and converters
+        juce::Random hiss (5);
+        std::vector<float> o0 (256), o1 (256), i0 (256);
+        int blocks = 0;
+        while (probe.active() && blocks++ < 10000)
+        {
+            const float* ins[1] = { i0.data() };
+            float* outs[2] = { o0.data(), o1.data() };
+            probe.process (ins, 1, outs, 2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                line.push_back (o1[(size_t) i]);
+                i0[(size_t) i] = 0.3f * line.front() + 0.01f * (hiss.nextFloat() - 0.5f);
+                line.erase (line.begin());
+            }
+            CHECK (o0[10] == 0.0f, "only the chosen output plays");
+        }
+        // a block's input comes in before its output goes out, so the round trip includes one buffer, as the tape sees it
+        const auto r = probe.result();
+        CHECK (probe.finished() && r.found() && r.lag == 1234 + 256 && ! r.inverted, "round trip measured: %d (match %.2f)", r.lag, (double) r.score);
+    }
+
+    // a take recorded with 500 samples of round trip lands 500 samples earlier
+    {
+        Console c;
+        auto& deck = c.deck;
+        dir.getChildFile ("Latency reel").createDirectory();
+        deck.setFolder (dir.getChildFile ("Latency reel"));
+        deck.recordLatency = 500;
+        deck.transport.sampleRate = sr;
+        deck.trackList()[0].track->armed = true;
+        deck.locate (300);
+        CHECK (deck.record(), "recording");
+        auto& tape = *deck.trackList()[0].track;
+        float il[256], ir[256], ol[256], orr[256];
+        mdaw::StereoBuf in { il, ir }, out { ol, orr };
+        for (int b = 0; b < 20; ++b)
+        {
+            for (int i = 0; i < 256; ++i) il[i] = ir[i] = 0.25f;
+            tape.process (&in, &out, 256);
+            deck.transport.advance (256);
+        }
+        deck.stop();
+        auto& takes = deck.trackList()[0].track->takes->takes;
+        CHECK (takes.size() == 1 && takes[0]->start == 0, "early take starts at 0 (%d takes)", (int) takes.size());
+        // a punch at 300 with 500 of latency: the first 200 samples of the file fall before the tape and are trimmed
+        if (! takes.empty()) CHECK (takes[0]->offset == takes[0]->fileLength - takes[0]->length, "offset trims the start");
+    }
+
+    // two takes of the same part, one 777 samples late and upside down: lined up, and the flip found
+    {
+        std::vector<float> part ((size_t) sr * 2, 0.0f);
+        juce::Random rng (9);
+        for (size_t i = 0; i < part.size(); ++i) part[i] = (i / 4800) % 2 == 0 ? 0.4f * (rng.nextFloat() - 0.5f) : 0.0f;
+        std::vector<float> late (part.size() + 777, 0.0f);
+        for (size_t i = 0; i < part.size(); ++i) late[i + 777] = -0.8f * part[i];
+        Take a, b;
+        a.file = writeSignal (dir.getChildFile ("align a.wav"), part); a.start = 48000; a.length = a.fileLength = (int64_t) part.size();
+        b.file = writeSignal (dir.getChildFile ("align b.wav"), late); b.start = 48000; b.length = b.fileLength = (int64_t) late.size();
+        const auto m = latency::alignment (a, b, sr);
+        CHECK (m.found() && m.lag == 777 && m.inverted, "take alignment: lag %d, inverted %d, match %.2f", m.lag, (int) m.inverted, (double) m.score);
+        b.start = 48000 - 777;
+        const auto again = latency::alignment (a, b, sr);
+        CHECK (again.lag == 0, "after the move: lag %d", again.lag);
+        Take silent; silent.file = writeSignal (dir.getChildFile ("align c.wav"), std::vector<float> (part.size(), 0.0f));
+        silent.start = 48000; silent.length = silent.fileLength = (int64_t) part.size();
+        CHECK (! latency::alignment (a, silent, sr).found(), "nothing to match: left alone");
+    }
+    std::printf ("latency: loopback, record offset and take alignment checked\n");
+}
+
 // the master's plugin slot: in the signal path after the bus comp, and saved with the session
 static void masterInsert (const juce::File& dir)
 {
@@ -824,6 +915,7 @@ int main()
     undoRedo (dir, take);
     masterInsert (dir);
     consoleUndo (take);
+    latencyCorrection (dir);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

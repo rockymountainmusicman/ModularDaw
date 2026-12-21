@@ -405,6 +405,11 @@ public:
 
     void play() { if (! isRolling()) transport.state = Transport::playing; }
 
+    // how late the input reaches the tape after what you heard: the interface's round trip (measured by loopback
+    // calibration, Latency.h, or what the driver reports) plus the console's own plugin delay. A new take is laid that
+    // much earlier, so it lines up with what was playing when you played it. The app keeps this up to date.
+    std::atomic<int> recordLatency { 0 };   // samples
+
     // starts recording every armed track from where the tape is (punch in when already playing)
     bool record()
     {
@@ -451,7 +456,7 @@ public:
         for (auto& [track, w] : done)
         {
             delete w;   // flushes and closes the file
-            addTake (*track, files[track], track->recordStart);
+            addTake (*track, files[track], track->recordStart, recordLatency.load());
         }
         for (auto& m : midiTracks)
         {
@@ -614,12 +619,17 @@ private:
         return true;
     }
 
-    void addTake (TapeTrack& track, const juce::File& file, int64_t start)
+    // early: lay the take this many samples before start (latency correction); what would fall before 0 is trimmed
+    void addTake (TapeTrack& track, const juce::File& file, int64_t start, int64_t early = 0)
     {
         auto reader = openReader (file);
         if (reader == nullptr) return;
         auto take = std::make_shared<Take>();
-        take->file = file; take->start = start; take->length = take->fileLength = reader->lengthInSamples;
+        take->file = file; take->fileLength = reader->lengthInSamples;
+        take->start = start - std::max<int64_t> (0, early);
+        if (take->start < 0) { take->offset = std::min (-take->start, take->fileLength); take->start = 0; }
+        take->length = take->fileLength - take->offset;
+        if (take->length <= 0) return;
         take->reader = std::move (reader);
         auto list = std::make_shared<TakeList> (*track.takes);
         list->takes.push_back (take);

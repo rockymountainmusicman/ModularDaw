@@ -120,7 +120,9 @@ public:
         if (inst == nullptr) { err = d.name + " (VST3): " + err; return nullptr; }
         juce::MemoryBlock state;
         if (state.fromBase64Encoding (x.getStringAttribute ("state"))) inst->setStateInformation (state.getData(), (int) state.getSize());
-        return std::make_shared<Vst3Unit> (std::move (inst), &d);
+        auto u = std::make_shared<Vst3Unit> (std::move (inst), &d);
+        u->latencyFix = x.getIntAttribute ("latencyFix", -1);
+        return u;
     }
 
     // ---- sessions ----
@@ -138,6 +140,7 @@ public:
             juce::MemoryBlock state;
             v->plugin->getStateInformation (state);
             x->setAttribute ("state", state.toBase64Encoding());
+            if (v->latencyFix.load() >= 0) x->setAttribute ("latencyFix", v->latencyFix.load());
         }
         else if (u.file() == juce::File())
         {

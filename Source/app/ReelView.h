@@ -32,6 +32,8 @@ public:
     std::function<void()> onTogglePlay;
     std::function<void (MidiTrack&, uint64_t clipId)> onEditClip;   // open the piano roll
     std::function<void()> onBounceArea, onLoopChanged;               // the loop bar's menu, and any change to the area
+    std::function<void (std::vector<std::pair<TapeTrack*, Take*>>)> onAlignTakes;   // line up the selected takes (Latency.h)
+    void deselectAll() { clearGroup(); repaint(); }
 
     explicit ReelContent (TapeDeck& d) : deck (d), cache (64)
     {
@@ -1126,6 +1128,8 @@ private:
         m.addItem ("Duplicate after it  (Ctrl D)", ! rec, false, [this, t, tr] { selected = deck.duplicate (*tr, t); selectedTrack = tr; repaint(); });
         m.addItem (t->muted.load() ? "Unmute  (M)" : "Mute  (M)", true, false, [this, t] { deck.toggleMute (*t); repaint(); });
         m.addItem ("Remove from the reel  (Delete)", ! rec, false, [this, t, tr] { deck.removeTake (*tr, t); selected = nullptr; repaint(); });
+        if (grouped (t) && groupTakes.size() > 1)
+            m.addItem ("Line up the selected takes by waveform  (to the top one)", ! rec, false, [this] { if (onAlignTakes) onAlignTakes (groupTakes); });
         m.addSeparator();
         m.addItem ("Show the file", [f = t->file] { f.revealToUser(); });
         m.showMenuAsync (juce::PopupMenu::Options());
