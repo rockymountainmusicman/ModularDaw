@@ -491,6 +491,17 @@ public:
     }
     ~BusCompView() override { setLookAndFeel (nullptr); }
 
+    // after an undo set the controls behind its back
+    void refresh()
+    {
+        inSw->setToggleState (comp.in.load(), juce::dontSendNotification);
+        thresh->setValue (comp.threshDb.load(), juce::dontSendNotification);
+        makeup->setValue (comp.makeupDb.load(), juce::dontSendNotification);
+        ratio.setValue (comp.ratio.load(), juce::dontSendNotification);
+        attack.setValue (comp.attack.load(), juce::dontSendNotification);
+        release.setValue (comp.release.load(), juce::dontSendNotification);
+    }
+
     void paint (juce::Graphics& g) override
     {
         using namespace graphite;

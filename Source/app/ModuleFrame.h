@@ -1,9 +1,10 @@
 #pragma once
 
-// The housings the modules sit in, so each one reads as a solid piece of studio furniture with its edges fixed:
-//   desk     the console: hardwood end cheeks either side, a padded armrest along the bottom, a meter-bridge lip on top
-//   cabinet  the tape machine (the reel): a brushed-metal transport plate with rounded corners and a screw in each
-//   chassis  the outboard rack: a steel cabinet with vented side panels, and a top and bottom trim
+// The housings the modules sit in, so each one reads as a solid piece of studio furniture with its edges fixed. All
+// three share one finish: gunmetal with copper inlays and screws, and tan leather and lettering.
+//   desk     the console: gunmetal end cheeks either side, a tan leather armrest along the bottom, a meter-bridge lip on top
+//   cabinet  the tape machine (the reel): a gunmetal transport plate with rounded corners and a screw in each
+//   chassis  the outboard rack: a gunmetal cabinet with vented side panels, and a top and bottom trim
 // A ModuleFrame holds one child (the module's own view) inside the housing and lays it out in the area the housing
 // leaves, with Detach / Dock and Hide on its top edge: docked it sits in the main window, detached in its own window.
 // The console's desk is painted straight onto the main window (housing() and inner()). Everything is drawn: no
@@ -112,43 +113,52 @@ private:
     juce::Component* content = nullptr;
     juce::TextButton detachB, hideB { "Hide" };
 
-    // hardwood: a warm base with long, slightly wavy grain lines
-    static void wood (juce::Graphics& g, juce::Rectangle<float> r, bool vertical)
+    // the finish: gunmetal (a dark blue-grey, lightly brushed), with copper trim and tan leather
+    static inline const juce::Colour gunHi { 0xff4a5058 }, gunLo { 0xff23272c }, copper { 0xffb87333 }, copperDark { 0xff7a4a22 },
+                                     tan { 0xffb38c63 }, tanDark { 0xff74563a };
+
+    static void gunmetal (juce::Graphics& g, juce::Rectangle<float> r, bool vertical, float corner = 0.0f)
     {
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff5a3520), r.getX(), r.getY(), juce::Colour (0xff3b2214),
+        g.setGradientFill (juce::ColourGradient (gunHi, r.getX(), r.getY(), gunLo,
                                                  vertical ? r.getRight() : r.getX(), vertical ? r.getY() : r.getBottom(), false));
-        g.fillRect (r);
-        juce::Random rng (1234);
-        const int lines = (int) ((vertical ? r.getWidth() : r.getHeight()) / 2.5f);
-        for (int i = 0; i < lines; ++i)
-        {
-            const float t = (float) i / (float) std::max (1, lines);
-            g.setColour (juce::Colour (0xff2a170d).withAlpha (0.18f + 0.2f * rng.nextFloat()));
-            juce::Path p;
-            if (vertical)
+        if (corner > 0) g.fillRoundedRectangle (r, corner); else g.fillRect (r);
+        juce::Random rng (4321);
+        const auto inner = r.reduced (corner * 0.6f);
+        if (vertical)
+            for (float x = inner.getX() + 1; x < inner.getRight() - 1; x += 1.5f)
             {
-                const float x = r.getX() + t * r.getWidth();
-                p.startNewSubPath (x, r.getY());
-                for (float y = r.getY(); y <= r.getBottom(); y += 40.0f) p.lineTo (x + std::sin ((y + (float) i * 13.0f) * 0.02f) * 1.2f, y);
+                g.setColour ((rng.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha (0.03f + 0.03f * rng.nextFloat()));
+                g.drawVerticalLine ((int) x, inner.getY(), inner.getBottom());
             }
-            else
+        else
+            for (float y = inner.getY() + 1; y < inner.getBottom() - 1; y += 1.5f)
             {
-                const float y = r.getY() + t * r.getHeight();
-                p.startNewSubPath (r.getX(), y);
-                for (float x = r.getX(); x <= r.getRight(); x += 40.0f) p.lineTo (x, y + std::sin ((x + (float) i * 13.0f) * 0.02f) * 1.2f);
+                g.setColour ((rng.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha (0.03f + 0.03f * rng.nextFloat()));
+                g.drawHorizontalLine ((int) y, inner.getX(), inner.getRight());
             }
-            g.strokePath (p, juce::PathStrokeType (0.8f));
-        }
-        g.setColour (juce::Colours::white.withAlpha (0.06f));
-        g.drawRect (r, 1.0f);
+    }
+
+    // a fine copper inlay: a bright line with a dark shadow beside it
+    static void inlay (juce::Graphics& g, juce::Rectangle<float> r, float corner = 0.0f)
+    {
+        g.setColour (copperDark); g.drawRoundedRectangle (r.translated (0.5f, 0.8f), corner, 1.6f);
+        g.setColour (copper);     g.drawRoundedRectangle (r, corner, 1.2f);
+    }
+
+    // a desk cheek: gunmetal with a copper inlay running its length
+    static void cheek (juce::Graphics& g, juce::Rectangle<float> r)
+    {
+        gunmetal (g, r, true);
+        inlay (g, r.reduced (r.getWidth() * 0.32f, 10.0f), 2.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.5f)); g.drawRect (r, 1.0f);
     }
 
     static void screw (juce::Graphics& g, juce::Point<float> c, float d)
     {
         auto r = juce::Rectangle<float> (d, d).withCentre (c);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffd0d3d6), r.getX(), r.getY(), juce::Colour (0xff6a6e72), r.getRight(), r.getBottom(), false));
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffe0a878), r.getX(), r.getY(), copperDark, r.getRight(), r.getBottom(), false));
         g.fillEllipse (r);
-        g.setColour (juce::Colour (0xff3a3d40));
+        g.setColour (juce::Colour (0xff3a2414));
         g.drawLine (c.x - d * 0.32f, c.y - d * 0.12f, c.x + d * 0.32f, c.y + d * 0.12f, 1.3f);
     }
 
@@ -162,17 +172,18 @@ private:
     static void paintDesk (juce::Graphics& g, juce::Rectangle<int> area)
     {
         auto r = area.toFloat();
-        wood (g, r.removeFromLeft ((float) kCheek), true);
-        wood (g, r.removeFromRight ((float) kCheek), true);
-        // the meter-bridge lip
+        cheek (g, r.removeFromLeft ((float) kCheek));
+        cheek (g, r.removeFromRight ((float) kCheek));
+        // the meter-bridge lip: gunmetal edged in copper
         auto lip = r.removeFromTop ((float) kLip);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3e44), 0, lip.getY(), juce::Colour (0xff1c1e21), 0, lip.getBottom(), false));
-        g.fillRect (lip);
-        // the padded armrest: dark leather with a stitched seam
+        gunmetal (g, lip, false);
+        g.setColour (copper); g.drawHorizontalLine ((int) lip.getBottom() - 1, lip.getX(), lip.getRight());
+        // the padded armrest: tan leather with a stitched seam, on a copper strip
         auto arm = r.removeFromBottom ((float) kArmrest);
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff2b2522), 0, arm.getY(), juce::Colour (0xff120f0e), 0, arm.getBottom(), false));
+        g.setColour (copperDark); g.fillRect (arm.removeFromTop (2.0f));
+        g.setGradientFill (juce::ColourGradient (tan, 0, arm.getY(), tanDark, 0, arm.getBottom(), false));
         g.fillRoundedRectangle (arm.reduced (0, 1), 6.0f);
-        g.setColour (juce::Colour (0x44c9b9a6));
+        g.setColour (juce::Colour (0x66f3e3cc));
         const float y = arm.getCentreY();
         for (float x = arm.getX() + 6; x < arm.getRight() - 6; x += 9) g.drawLine (x, y, x + 5, y, 1.0f);
     }
@@ -180,17 +191,9 @@ private:
     static void paintCabinet (juce::Graphics& g, juce::Rectangle<int> area, const juce::String& title)
     {
         auto r = area.toFloat().reduced (2);
-        // brushed metal: fine horizontal streaks over a cool grey
-        g.setGradientFill (juce::ColourGradient (juce::Colour (0xff8d9196), 0, r.getY(), juce::Colour (0xff5e6267), 0, r.getBottom(), false));
-        g.fillRoundedRectangle (r, 14.0f);
-        juce::Random rng (77);
-        for (float y = r.getY() + 3; y < r.getBottom() - 3; y += 1.5f)
-        {
-            g.setColour ((rng.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha (0.04f + 0.04f * rng.nextFloat()));
-            g.drawHorizontalLine ((int) y, r.getX() + 8, r.getRight() - 8);
-        }
-        g.setColour (juce::Colour (0xff2a2c2f));
-        g.drawRoundedRectangle (r, 14.0f, 2.0f);
+        gunmetal (g, r, false, 14.0f);
+        g.setColour (juce::Colour (0xff15171a)); g.drawRoundedRectangle (r, 14.0f, 2.0f);
+        inlay (g, r.reduced (5), 10.0f);
         // the window the reel shows through, with a dark bezel
         auto win = inner (Style::cabinet, area).toFloat().expanded (3);
         g.setColour (juce::Colour (0xff15171a)); g.fillRoundedRectangle (win, 6.0f);
@@ -198,22 +201,22 @@ private:
         for (auto c : { r.getTopLeft() + juce::Point<float> (9, 9), r.getTopRight() + juce::Point<float> (-9, 9),
                         r.getBottomLeft() + juce::Point<float> (9, -9), r.getBottomRight() + juce::Point<float> (-9, -9) })
             screw (g, c, 8.0f);
-        badge (g, juce::Rectangle<int> (area.getX(), area.getY() + kPlate - 2, area.getWidth(), kBadge), juce::Colour (0xff24272a), title);
+        badge (g, juce::Rectangle<int> (area.getX(), area.getY() + kPlate - 2, area.getWidth(), kBadge), tan, title);
     }
 
     static void paintChassis (juce::Graphics& g, juce::Rectangle<int> area, const juce::String& title)
     {
         auto r = area.toFloat();
-        // the cabinet's steel side panels, with a column of vent slots
+        // the cabinet's gunmetal side panels, with a column of vent slots edged in copper
         auto side = [&] (juce::Rectangle<float> a)
         {
-            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3d4146), a.getX(), 0, juce::Colour (0xff24272a), a.getRight(), 0, false));
-            g.fillRect (a);
+            gunmetal (g, a, true);
             g.setColour (juce::Colours::black.withAlpha (0.5f)); g.drawRect (a, 1.0f);
             for (float y = a.getY() + 40; y < a.getBottom() - 40; y += 14.0f)
             {
-                g.setColour (juce::Colour (0xff0e0f11));
-                g.fillRoundedRectangle (juce::Rectangle<float> (a.getWidth() * 0.45f, 5).withCentre ({ a.getCentreX(), y }), 2.5f);
+                const auto slot = juce::Rectangle<float> (a.getWidth() * 0.45f, 5).withCentre ({ a.getCentreX(), y });
+                g.setColour (juce::Colour (0xff0e0f11)); g.fillRoundedRectangle (slot, 2.5f);
+                g.setColour (copperDark.withAlpha (0.8f)); g.drawRoundedRectangle (slot, 2.5f, 0.8f);
             }
             for (float y : { a.getY() + 16, a.getBottom() - 16 }) screw (g, { a.getCentreX(), y }, 8.0f);
         };
@@ -221,9 +224,9 @@ private:
         side (r.removeFromRight ((float) kSide));
         for (auto trim : { r.removeFromTop ((float) (kTrim + kBadge)), r.removeFromBottom ((float) kTrim) })
         {
-            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff35383c), 0, trim.getY(), juce::Colour (0xff1f2124), 0, trim.getBottom(), false));
-            g.fillRect (trim);
+            gunmetal (g, trim, false);
+            g.setColour (copper); g.drawHorizontalLine ((int) trim.getY(), trim.getX(), trim.getRight());
         }
-        badge (g, juce::Rectangle<int> (area.getX() + kSide, area.getY() + kTrim / 2, area.getWidth() - 2 * kSide, kBadge), juce::Colour (0xff9aa0a7), title);
+        badge (g, juce::Rectangle<int> (area.getX() + kSide, area.getY() + kTrim / 2, area.getWidth() - 2 * kSide, kBadge), tan, title);
     }
 };

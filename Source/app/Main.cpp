@@ -42,20 +42,53 @@ private:
             backdrops.onRestore = [this] { restore(); };
             backdrops.onShowDesktop = [this] { showDesktop(); };
             if (Backdrop::enabled()) juce::MessageManager::callAsync ([this] { showBackdrop(); });
+            watch.check = [this] { watchWindows(); };
+            watch.startTimer (250);
         }
-        ~Window() override { backdrops.hide(); }
+        ~Window() override { watch.stopTimer(); backdrops.hide(); }
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
 
         Backdrops backdrops;
+        struct Watch final : juce::Timer { std::function<void()> check; void timerCallback() override { if (check) check(); } } watch;
         std::vector<juce::Component::SafePointer<juce::Component>> hidden;   // the app's other windows, while the desktop shows
 
+        // the app's windows other than the walls: the console, a detached Reel or Rack, piano rolls, plugin windows
+        std::vector<juce::Component*> appWindows()
+        {
+            std::vector<juce::Component*> v;
+            auto& d = juce::Desktop::getInstance();
+            for (int i = 0; i < d.getNumComponents(); ++i)
+                if (auto* c = d.getComponent (i); c != nullptr && ! backdrops.isWall (c) && dynamic_cast<juce::TopLevelWindow*> (c) != nullptr
+                                                  && dynamic_cast<juce::TooltipWindow*> (c) == nullptr)
+                    v.push_back (c);
+            return v;
+        }
+
+        static bool minimised (juce::Component* c) { auto* p = c->getPeer(); return p != nullptr && p->isMinimised(); }
+
+        // brings back every window of the app that was minimised, the console in front
         void restore()
         {
             backdrops.setPrompt (false);
+            for (auto* c : appWindows())
+                if (c != this && c->isVisible() && minimised (c))
+                    if (auto* p = c->getPeer()) p->setMinimised (false);
             setMinimised (false);
             setVisible (true);
+            for (auto* c : appWindows()) if (c != this && c->isVisible()) backdrops.sendBehind (*c);
             backdrops.sendBehind (*this);
             toFront (true);
+        }
+
+        // with the wall up, once the last of the app's windows is minimised (whichever module it is), the wall asks
+        // whether to bring the app back or show the desktop
+        void watchWindows()
+        {
+            if (! backdrops.showing() || ! hidden.empty()) return;   // Show desktop put them away on purpose
+            bool open = false;
+            for (auto* c : appWindows()) if (c->isVisible() && ! minimised (c)) { open = true; break; }
+            if (! open && ! backdrops.prompting()) backdrops.setPrompt (true);
+            else if (open && backdrops.prompting()) backdrops.setPrompt (false);   // one was brought back from the taskbar
         }
 
         void showBackdrop()
@@ -80,8 +113,9 @@ private:
 
         void minimisationStateChanged (bool minimised) override
         {
-            // minimised with the wall up (the title bar's button, Windows key + M): the wall offers the way back
-            if (minimised) { if (backdrops.showing()) backdrops.setPrompt (true); return; }
+            // minimised with the wall up (the title bar's button, Windows key + M): if it was the last window open, the
+            // wall offers the way back
+            if (minimised) { watchWindows(); return; }
             backdrops.setPrompt (false);
             for (auto& c : hidden) if (c != nullptr) c->setVisible (true);
             hidden.clear();

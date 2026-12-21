@@ -4,6 +4,7 @@
 #include "app/Session.h"
 #include "app/TrackClipboard.h"
 #include "app/MidiTools.h"
+#include "app/History.h"
 #include <cstdio>
 
 static int fails = 0;
@@ -653,11 +654,75 @@ static void undoRedo (const juce::File& dir, const juce::File& take)
     int n = 0; while (deck.undo()) ++n;
     CHECK (n == TapeDeck::kUndoSteps, "undid %d", n);
 
-    // a removed track drops out of the history
+    // steps keep tracks by their place: with a track gone, the rest still go back where they were
     c.removeChannel (0);
     while (deck.redo()) {}
     CHECK (true, "redo after a removal does not touch the gone track");
     (void) dir;
+}
+
+// every move on the console is a step too: knobs and faders, cords, inserts, tracks coming and going
+static void consoleUndo (const juce::File& take)
+{
+    InsertHost host;
+    Console c;
+    c.engine.prepare (48000.0, 256);
+    ConsoleHistory h (c, host);
+    auto& deck = c.deck;
+    const float fader0 = c.channelAt (0)->dsp->faderDb.load(), hmf0 = c.channelAt (0)->strip->hmfDb.load(), thr0 = c.busComp->threshDb.load();
+
+    c.channelAt (0)->dsp->faderDb = -6.0f; h.flush();
+    c.channelAt (0)->strip->hmfDb = 5.0f; c.busComp->threshDb = -10.0f; h.flush();
+    h.flush();
+    CHECK (deck.undoSteps() == 2, "two moves, two steps: %d", deck.undoSteps());
+    CHECK (h.undo() && c.channelAt (0)->strip->hmfDb.load() == hmf0 && c.busComp->threshDb.load() == thr0 && c.channelAt (0)->dsp->faderDb.load() == -6.0f, "undo the EQ and bus comp");
+    CHECK (h.undo() && c.channelAt (0)->dsp->faderDb.load() == fader0, "undo the fader");
+    CHECK (! h.undo(), "nothing more");
+    CHECK (h.redo() && c.channelAt (0)->dsp->faderDb.load() == -6.0f, "redo the fader");
+
+    // the timer: a move is kept once it has settled
+    c.channelAt (1)->dsp->pan = 0.5f;
+    h.tick();
+    CHECK (deck.undoSteps() == 1, "still moving: no step yet (%d)", deck.undoSteps());
+    juce::Thread::sleep ((int) ConsoleHistory::kSettleMs + 50);
+    h.tick();
+    CHECK (deck.undoSteps() == 2 && h.undo() && c.channelAt (1)->dsp->pan.load() == 0.0f, "settled pan kept and undone");
+    h.redo();
+
+    // a take edit and a console move in between: each its own step
+    auto& tr = *deck.trackList()[0].track;
+    c.channelAt (2)->dsp->mute = true;   // not yet kept when the take arrives
+    tr.publish (std::make_shared<TakeList> (TakeList { { deck.restoreTake (take, 0, 0, 4800, 0, 0, false) } })); deck.endEdit();
+    CHECK (h.undo() && tr.takes->takes.empty() && c.channelAt (2)->dsp->mute.load(), "undo the take, the mute stays");
+    CHECK (h.undo() && ! c.channelAt (2)->dsp->mute.load(), "undo the mute");
+    h.redo(); h.redo();
+    CHECK (tr.takes->takes.size() == 1 && c.channelAt (2)->dsp->mute.load(), "both redone");
+
+    // structure: a bus, an insert on it, a cord, then the section swapped for another
+    CHECK (c.addBus(), "bus"); h.flush();
+    auto unit = std::make_shared<AlignUnit>();
+    c.buses[0].rack->set (0, unit); unit->bypassed = true; h.flush();
+    mdaw::Jack from, to;
+    CHECK (c.jackFromName ("tape:0", true, from) && c.jackFromName ("in:1", false, to) && c.bay.patch ({ from, to }), "cord"); h.flush();
+    c.removeSection (0); c.addSection ("Vox", 2); h.flush();
+    CHECK (c.sections.size() == 1 && c.totalChannels() == 2, "section swapped");
+    CHECK (h.undo() && c.sections.size() == 1 && c.sections[0].name == "Tracks" && c.totalChannels() == 8, "undo brings the section back");
+    CHECK (deck.trackList()[0].track->takes->takes.size() == 1, "with its take");
+    CHECK (c.channelAt (0)->dsp->faderDb.load() == -6.0f && c.channelAt (2)->dsp->mute.load(), "and its fader and mute");
+    CHECK (c.bay.cords().size() == 1 && c.buses.size() == 1 && c.buses[0].rack->units()[0] == unit, "and the cord, the bus and the same plugin");
+    CHECK (h.undo() && c.bay.cords().empty(), "undo the cord");
+    unit->bypassed = false;   // a move not yet kept: Ctrl Z takes it back first
+    CHECK (h.undo() && unit->bypassed.load() && c.buses[0].rack->units()[0] == unit, "undo the bypass that had not settled");
+    CHECK (h.undo() && c.buses[0].rack->units()[0] == nullptr, "undo the insert");
+    CHECK (h.redo() && c.buses[0].rack->units()[0] == unit && unit->bypassed.load(), "redo puts the same unit back, bypassed as it was");
+    CHECK (h.undo() && h.undo() && c.buses.empty(), "undo the bus");
+    while (h.redo()) {}
+    // the bypass change made while undoing was a new move: redo ends there (the section swap after it is gone)
+    CHECK (c.sections[0].name == "Tracks" && c.buses.size() == 1 && c.bay.cords().empty() && ! unit->bypassed.load(), "redo ends at the newest move");
+
+    // history begins again after a session opens
+    h.reset();
+    CHECK (! h.undo(), "fresh history");
 }
 
 // the master's plugin slot: in the signal path after the bus comp, and saved with the session
@@ -758,6 +823,7 @@ int main()
     namesAndNoteTools (dir);
     undoRedo (dir, take);
     masterInsert (dir);
+    consoleUndo (take);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

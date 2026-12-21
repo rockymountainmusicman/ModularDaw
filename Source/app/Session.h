@@ -32,41 +32,113 @@ namespace session
         return c.deck.reelFolder().getParentDirectory();
     }
 
-    inline void saveInserts (InsertRack& rack, InsertHost& host, const juce::File& dir, juce::XmlElement& parent)
+    // The console as undo keeps it (History.h): no takes or clips (the deck keeps those), and the units in the racks
+    // held by reference instead of saved, so a step costs no plugin state and puts back the very same plugin.
+    struct Live { std::vector<std::shared_ptr<InsertUnit>> units; };
+
+    inline void saveInserts (InsertRack& rack, InsertHost& host, const juce::File& dir, juce::XmlElement& parent, Live* live = nullptr)
     {
         const auto& units = rack.units();
         for (int i = 0; i < InsertRack::kSlots; ++i)
             if (auto& u = units[(size_t) i])
             {
-                auto ix = host.saveUnit (*u, dir);
+                std::unique_ptr<juce::XmlElement> ix;
+                if (live != nullptr)
+                {
+                    ix = std::make_unique<juce::XmlElement> ("Insert");
+                    ix->setAttribute ("ref", (int) live->units.size());
+                    live->units.push_back (u);
+                    ix->setAttribute ("bypassed", u->bypassed.load());
+                    ix->setAttribute ("inDb", u->inDb.load()); ix->setAttribute ("outDb", u->outDb.load()); ix->setAttribute ("mix", u->mix.load());
+                    for (auto& p : u->params()) ix->setAttribute ("p_" + p.key, p.value->load());
+                }
+                else ix = host.saveUnit (*u, dir);
                 ix->setAttribute ("slot", i);
                 parent.addChildElement (ix.release());
             }
     }
 
-    inline void restoreInserts (InsertRack& rack, InsertHost& host, const juce::File& dir, const juce::XmlElement& parent, juce::StringArray& warnings)
+    // fills the rack's slots from the session; a slot the session leaves empty is emptied
+    inline void restoreInserts (InsertRack& rack, InsertHost& host, const juce::File& dir, const juce::XmlElement& parent, juce::StringArray& warnings, const Live* live = nullptr)
     {
+        std::array<bool, InsertRack::kSlots> listed {};
         for (auto* ix : parent.getChildWithTagNameIterator ("Insert"))
         {
-            const auto w = host.restoreUnit (rack, ix->getIntAttribute ("slot"), *ix, dir);
+            const int slot = ix->getIntAttribute ("slot");
+            if (slot < 0 || slot >= InsertRack::kSlots) continue;
+            listed[(size_t) slot] = true;
+            if (live != nullptr)
+            {
+                const int ref = ix->getIntAttribute ("ref", -1);
+                if (ref < 0 || ref >= (int) live->units.size()) continue;
+                const auto& u = live->units[(size_t) ref];
+                if (rack.units()[(size_t) slot] != u) rack.set (slot, u);   // a unit already in place is left running
+                u->bypassed = ix->getBoolAttribute ("bypassed");
+                u->inDb = (float) ix->getDoubleAttribute ("inDb"); u->outDb = (float) ix->getDoubleAttribute ("outDb");
+                u->mix = (float) ix->getDoubleAttribute ("mix", 1.0);
+                for (auto& p : u->params())
+                    if (ix->hasAttribute ("p_" + p.key)) *p.value = (float) ix->getDoubleAttribute ("p_" + p.key);
+                continue;
+            }
+            const auto w = host.restoreUnit (rack, slot, *ix, dir);
             if (w.isNotEmpty()) warnings.add (w);
         }
+        for (int i = 0; i < InsertRack::kSlots; ++i)
+            if (! listed[(size_t) i] && rack.units()[(size_t) i] != nullptr) rack.set (i, nullptr);
     }
 
-    inline bool save (Console& c, InsertHost& host, const juce::File& file, juce::String& err)
+    template <class T> void writeFader (T& t, juce::XmlElement& parent)
     {
-        const auto dir = file.getParentDirectory();
-        dir.createDirectory();
-        juce::XmlElement root ("ModularDawSession");
+        auto* fx = parent.createNewChildElement ("Fader");
+        fx->setAttribute ("db", t.dsp->faderDb.load()); fx->setAttribute ("pan", t.dsp->pan.load()); fx->setAttribute ("mute", t.dsp->mute.load());
+        if (t.dsp->solo.load()) fx->setAttribute ("solo", true);
+    }
+    template <class T> void readFader (T& t, const juce::XmlElement& parent)
+    {
+        if (auto* x = parent.getChildByName ("Fader"))
+        {
+            t.dsp->faderDb = (float) x->getDoubleAttribute ("db"); t.dsp->pan = (float) x->getDoubleAttribute ("pan");
+            t.dsp->mute = x->getBoolAttribute ("mute"); t.dsp->setSolo (x->getBoolAttribute ("solo"));
+        }
+    }
+    template <class T> void writeSends (T& t, juce::XmlElement& parent)
+    {
+        auto* snx = parent.createNewChildElement ("Sends");
+        for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+        {
+            snx->setAttribute ("level" + juce::String (k + 1), t.sends->levelDb[(size_t) k].load());
+            snx->setAttribute ("pre" + juce::String (k + 1), t.sends->pre[(size_t) k].load());
+        }
+    }
+    template <class T> void readSends (T& t, const juce::XmlElement& parent)
+    {
+        if (auto* x = parent.getChildByName ("Sends"))
+            for (int a = 0; a < mdaw::SendNode::kSends; ++a)
+            {
+                t.sends->levelDb[(size_t) a] = (float) x->getDoubleAttribute ("level" + juce::String (a + 1), -90.0);
+                t.sends->pre[(size_t) a] = x->getBoolAttribute ("pre" + juce::String (a + 1));
+            }
+    }
+    template <class T> void readStrip (T& t, const juce::XmlElement& parent) { if (auto* x = parent.getChildByName ("Strip")) t.strip->visit (Reader { *x }); }
+
+    // the whole session as XML (live: as undo keeps it, see Live)
+    inline std::unique_ptr<juce::XmlElement> toXml (Console& c, InsertHost& host, const juce::File& dir, Live* live = nullptr)
+    {
+        auto rootPtr = std::make_unique<juce::XmlElement> ("ModularDawSession");
+        auto& root = *rootPtr;
+        auto path = [&] (const juce::File& f) { return live != nullptr ? f.getFullPathName() : f.getRelativePathFrom (dir); };
         root.setAttribute ("version", 1);
-        root.setAttribute ("sampleRate", c.deck.transport.sampleRate.load());
-        root.setAttribute ("position", juce::String (c.deck.transport.position.load()));
+        if (live == nullptr)
+        {
+            root.setAttribute ("sampleRate", c.deck.transport.sampleRate.load());
+            root.setAttribute ("position", juce::String (c.deck.transport.position.load()));
+            root.setAttribute ("reel", c.deck.reelFolder().getRelativePathFrom (dir));
+            root.setAttribute ("loopStart", juce::String (c.deck.transport.loopStart.load()));
+            root.setAttribute ("loopEnd", juce::String (c.deck.transport.loopEnd.load()));
+            root.setAttribute ("loopOn", c.deck.transport.loopOn.load());
+        }
         root.setAttribute ("bpm", HostPlayHead::get().bpm.load());
         root.setAttribute ("timeSig", juce::String (HostPlayHead::get().numerator.load()) + "/" + juce::String (HostPlayHead::get().denominator.load()));
-        root.setAttribute ("reel", c.deck.reelFolder().getRelativePathFrom (dir));
-        root.setAttribute ("loopStart", juce::String (c.deck.transport.loopStart.load()));
-        root.setAttribute ("loopEnd", juce::String (c.deck.transport.loopEnd.load()));
-        root.setAttribute ("loopOn", c.deck.transport.loopOn.load());
 
         for (auto& s : c.sections)
         {
@@ -76,17 +148,12 @@ namespace session
             {
                 auto* cx = sx->createNewChildElement ("Channel");
                 if (! ch.label.empty()) cx->setAttribute ("name", juce::String (ch.label));
-                if (ch.freeze->frozen()) cx->setAttribute ("frozen", ch.freeze->file.getRelativePathFrom (dir));
+                if (ch.freeze->frozen()) cx->setAttribute ("frozen", path (ch.freeze->file));
                 ch.strip->visit (Writer { *cx->createNewChildElement ("Strip") });
-                auto* fx = cx->createNewChildElement ("Fader");
-                fx->setAttribute ("db", ch.dsp->faderDb.load()); fx->setAttribute ("pan", ch.dsp->pan.load()); fx->setAttribute ("mute", ch.dsp->mute.load()); if (ch.dsp->solo.load()) fx->setAttribute ("solo", true);
-                saveInserts (*ch.rack, host, dir, *cx);
-                auto* snx = cx->createNewChildElement ("Sends");
-                for (int k = 0; k < mdaw::SendNode::kSends; ++k)
-                {
-                    snx->setAttribute ("level" + juce::String (k + 1), ch.sends->levelDb[(size_t) k].load());
-                    snx->setAttribute ("pre" + juce::String (k + 1), ch.sends->pre[(size_t) k].load());
-                }
+                writeFader (ch, *cx);
+                saveInserts (*ch.rack, host, dir, *cx, live);
+                writeSends (ch, *cx);
+                if (live != nullptr) continue;
                 for (auto& t : ch.tape->takes->takes)
                 {
                     auto* tx = cx->createNewChildElement ("Take");
@@ -103,42 +170,43 @@ namespace session
             auto* bx = root.createNewChildElement ("Bus");
             bx->setAttribute ("name", juce::String (b.name));
             b.strip->visit (Writer { *bx->createNewChildElement ("Strip") });
-            auto* fx = bx->createNewChildElement ("Fader");
-            fx->setAttribute ("db", b.dsp->faderDb.load()); fx->setAttribute ("pan", b.dsp->pan.load()); fx->setAttribute ("mute", b.dsp->mute.load()); if (b.dsp->solo.load()) fx->setAttribute ("solo", true);
-            saveInserts (*b.rack, host, dir, *bx);
-            if (b.freeze->frozen()) bx->setAttribute ("frozen", b.freeze->file.getRelativePathFrom (dir));
+            writeFader (b, *bx);
+            saveInserts (*b.rack, host, dir, *bx, live);
+            if (b.freeze->frozen()) bx->setAttribute ("frozen", path (b.freeze->file));
         }
         for (auto& t : c.instruments)
         {
             auto* ix = root.createNewChildElement ("Instrument");
             ix->setAttribute ("name", juce::String (t.name));
             ix->setAttribute ("listening", t.src->listening.load());
-            if (t.freeze->frozen()) ix->setAttribute ("frozen", t.freeze->file.getRelativePathFrom (dir));
-            for (auto& clip : t.src->midi.list().clips) midixml::save (*clip, *ix);
+            if (t.freeze->frozen()) ix->setAttribute ("frozen", path (t.freeze->file));
+            if (live == nullptr) for (auto& clip : t.src->midi.list().clips) midixml::save (*clip, *ix);
             if (auto u = t.src->unit())
             {
-                auto px = host.saveUnit (*u, dir);
-                px->setTagName ("Plugin");
-                ix->addChildElement (px.release());
+                if (live != nullptr)
+                {
+                    ix->createNewChildElement ("Plugin")->setAttribute ("ref", (int) live->units.size());
+                    live->units.push_back (u);
+                }
+                else
+                {
+                    auto px = host.saveUnit (*u, dir);
+                    px->setTagName ("Plugin");
+                    ix->addChildElement (px.release());
+                }
             }
             t.strip->visit (Writer { *ix->createNewChildElement ("Strip") });
-            auto* fx = ix->createNewChildElement ("Fader");
-            fx->setAttribute ("db", t.dsp->faderDb.load()); fx->setAttribute ("pan", t.dsp->pan.load()); fx->setAttribute ("mute", t.dsp->mute.load()); if (t.dsp->solo.load()) fx->setAttribute ("solo", true);
-            saveInserts (*t.rack, host, dir, *ix);
-            auto* snx = ix->createNewChildElement ("Sends");
-            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
-            {
-                snx->setAttribute ("level" + juce::String (k + 1), t.sends->levelDb[(size_t) k].load());
-                snx->setAttribute ("pre" + juce::String (k + 1), t.sends->pre[(size_t) k].load());
-            }
+            writeFader (t, *ix);
+            saveInserts (*t.rack, host, dir, *ix, live);
+            writeSends (t, *ix);
         }
         auto* ox = root.createNewChildElement ("Outboard");
-        for (auto& u : c.outboard) saveInserts (*u.rack, host, dir, *ox->createNewChildElement ("Unit"));
+        for (auto& u : c.outboard) saveInserts (*u.rack, host, dir, *ox->createNewChildElement ("Unit"), live);
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
         {
             auto* mx = root.createNewChildElement ("Master");
             mx->setAttribute ("db", c.master->faderDb.load());
-            saveInserts (*c.masterRack, host, dir, *mx);   // the master's plugin
+            saveInserts (*c.masterRack, host, dir, *mx, live);   // the master's plugin
         }
         for (auto& cord : c.bay.cords())
         {
@@ -146,7 +214,15 @@ namespace session
             x->setAttribute ("from", juce::String (c.jackName (cord.from)));
             x->setAttribute ("to", juce::String (c.jackName (cord.to)));
         }
-        if (! root.writeTo (file)) { err = "Could not write " + file.getFullPathName(); return false; }
+        return rootPtr;
+    }
+
+    inline bool save (Console& c, InsertHost& host, const juce::File& file, juce::String& err)
+    {
+        const auto dir = file.getParentDirectory();
+        dir.createDirectory();
+        auto root = toXml (c, host, dir);
+        if (! root->writeTo (file)) { err = "Could not write " + file.getFullPathName(); return false; }
         return true;
     }
 
@@ -196,49 +272,49 @@ namespace session
         return true;
     }
 
-    inline bool load (Console& c, InsertHost& host, const juce::File& file, juce::String& err, juce::StringArray& warnings)
+    // Puts a session's console in place. build: from scratch (the caller has stopped the tape and closed the plugin
+    // windows); otherwise onto the console as it stands, which must have the same tracks, buses and units (undo of a
+    // mixer move). live: an undo step (Live), so takes and clips are left to the deck.
+    inline void fromXml (Console& c, InsertHost& host, const juce::XmlElement& root, const juce::File& dir, juce::StringArray& warnings,
+                         const Live* live = nullptr, bool build = true)
     {
-        auto root = juce::XmlDocument::parse (file);
-        if (root == nullptr || ! root->hasTagName ("ModularDawSession")) { err = file.getFileName() + " is not a Modular DAW session."; return false; }
-        const auto dir = file.getParentDirectory();
-
-        c.deck.stop();
-        host.closeAll();
-        c.clear();
-        HostPlayHead::get().bpm = root->getDoubleAttribute ("bpm", 120.0);
+        if (build)
         {
-            const auto sig = root->getStringAttribute ("timeSig", "4/4");
+            c.clear();
+            if (live != nullptr) { c.commit(); c.deck.waitForAudio(); }   // the old racks are off the audio thread before their units move
+        }
+        HostPlayHead::get().bpm = root.getDoubleAttribute ("bpm", 120.0);
+        {
+            const auto sig = root.getStringAttribute ("timeSig", "4/4");
             HostPlayHead::get().numerator = std::max (1, sig.upToFirstOccurrenceOf ("/", false, false).getIntValue());
             HostPlayHead::get().denominator = std::max (1, sig.fromFirstOccurrenceOf ("/", false, false).getIntValue());
         }
 
         std::vector<std::pair<Console::FreezeRef, juce::File>> frozen;   // applied once every track is in
-        int channelIndex = 0;
-        for (auto* sx : root->getChildWithTagNameIterator ("Section"))
+        int channelIndex = 0, sectionIndex = 0;
+        for (auto* sx : root.getChildWithTagNameIterator ("Section"))
         {
-            const int count = sx->getNumChildElements() == 0 ? 0 : [&] { int n = 0; for (auto* x : sx->getChildWithTagNameIterator ("Channel")) { (void) x; ++n; } return n; }();
-            if (count == 0 || ! c.addSection (sx->getStringAttribute ("name").toStdString(), count)) continue;
-            auto& sec = c.sections.back();
+            int count = 0;
+            for (auto* x : sx->getChildWithTagNameIterator ("Channel")) { (void) x; ++count; }
+            if (count == 0) continue;
+            if (build) { if (! c.addSection (sx->getStringAttribute ("name").toStdString(), count)) continue; }
+            else if (sectionIndex >= (int) c.sections.size()) break;
+            auto& sec = build ? c.sections.back() : c.sections[(size_t) sectionIndex];
+            ++sectionIndex;
+            sec.name = sx->getStringAttribute ("name").toStdString();
             int k = 0;
             for (auto* cx : sx->getChildWithTagNameIterator ("Channel"))
             {
+                if (k >= (int) sec.channels.size()) break;
                 auto& ch = sec.channels[(size_t) k++];
                 ch.label = cx->getStringAttribute ("name").toStdString();
-                if (cx->hasAttribute ("frozen")) frozen.push_back ({ { Console::FreezeRef::channel, channelIndex }, dir.getChildFile (cx->getStringAttribute ("frozen")) });
+                if (build && cx->hasAttribute ("frozen")) frozen.push_back ({ { Console::FreezeRef::channel, channelIndex }, dir.getChildFile (cx->getStringAttribute ("frozen")) });
                 ++channelIndex;
-                if (auto* x = cx->getChildByName ("Strip")) ch.strip->visit (Reader { *x });
-                if (auto* x = cx->getChildByName ("Fader"))
-                {
-                    ch.dsp->faderDb = (float) x->getDoubleAttribute ("db"); ch.dsp->pan = (float) x->getDoubleAttribute ("pan");
-                    ch.dsp->mute = x->getBoolAttribute ("mute"); ch.dsp->setSolo (x->getBoolAttribute ("solo"));
-                }
-                restoreInserts (*ch.rack, host, dir, *cx, warnings);
-                if (auto* x = cx->getChildByName ("Sends"))
-                    for (int a = 0; a < mdaw::SendNode::kSends; ++a)
-                    {
-                        ch.sends->levelDb[(size_t) a] = (float) x->getDoubleAttribute ("level" + juce::String (a + 1), -90.0);
-                        ch.sends->pre[(size_t) a] = x->getBoolAttribute ("pre" + juce::String (a + 1));
-                    }
+                readStrip (ch, *cx);
+                readFader (ch, *cx);
+                restoreInserts (*ch.rack, host, dir, *cx, warnings, live);
+                readSends (ch, *cx);
+                if (live != nullptr) continue;
                 auto list = std::make_shared<TakeList>();
                 for (auto* tx : cx->getChildWithTagNameIterator ("Take"))
                 {
@@ -252,33 +328,40 @@ namespace session
                 ch.tape->publish (list);
             }
         }
-        if (c.sections.empty()) c.addSection ("Tracks", 8);
+        if (build && c.sections.empty()) c.addSection ("Tracks", 8);
 
-        for (auto* bx : root->getChildWithTagNameIterator ("Bus"))
+        int busIndex = 0;
+        for (auto* bx : root.getChildWithTagNameIterator ("Bus"))
         {
-            if (! c.addBus (bx->getStringAttribute ("name").toStdString())) break;
-            auto& b = c.buses.back();
-            if (auto* x = bx->getChildByName ("Strip")) b.strip->visit (Reader { *x });
-            if (auto* x = bx->getChildByName ("Fader"))
-            {
-                b.dsp->faderDb = (float) x->getDoubleAttribute ("db"); b.dsp->pan = (float) x->getDoubleAttribute ("pan");
-                b.dsp->mute = x->getBoolAttribute ("mute"); b.dsp->setSolo (x->getBoolAttribute ("solo"));
-            }
-            restoreInserts (*b.rack, host, dir, *bx, warnings);
-            if (bx->hasAttribute ("frozen"))
+            if (build) { if (! c.addBus (bx->getStringAttribute ("name").toStdString())) break; }
+            else if (busIndex >= (int) c.buses.size()) break;
+            const int bi = build ? (int) c.buses.size() - 1 : busIndex;
+            ++busIndex;
+            auto& b = c.buses[(size_t) bi];
+            b.name = bx->getStringAttribute ("name").toStdString();
+            readStrip (b, *bx);
+            readFader (b, *bx);
+            restoreInserts (*b.rack, host, dir, *bx, warnings, live);
+            if (build && bx->hasAttribute ("frozen"))
             {
                 const auto f = dir.getChildFile (bx->getStringAttribute ("frozen"));
-                if (! BusRender::freeze (c, (int) c.buses.size() - 1, f)) warnings.add (f.getFileName() + ": frozen render not found, the bus plays live");
+                if (! BusRender::freeze (c, bi, f)) warnings.add (f.getFileName() + ": frozen render not found, the bus plays live");
             }
         }
 
-        for (auto* ix : root->getChildWithTagNameIterator ("Instrument"))
+        int instIndex = 0;
+        for (auto* ix : root.getChildWithTagNameIterator ("Instrument"))
         {
-            if (! c.addInstrument (ix->getStringAttribute ("name").toStdString())) break;
-            auto& t = c.instruments.back();
+            if (build) { if (! c.addInstrument (ix->getStringAttribute ("name").toStdString())) break; }
+            else if (instIndex >= (int) c.instruments.size()) break;
+            const int ti = build ? (int) c.instruments.size() - 1 : instIndex;
+            ++instIndex;
+            auto& t = c.instruments[(size_t) ti];
+            t.name = ix->getStringAttribute ("name").toStdString();
             t.src->listening = ix->getBoolAttribute ("listening", true);
-            if (ix->hasAttribute ("frozen"))
-                frozen.push_back ({ { Console::FreezeRef::instrument, (int) c.instruments.size() - 1 }, dir.getChildFile (ix->getStringAttribute ("frozen")) });
+            if (build && ix->hasAttribute ("frozen"))
+                frozen.push_back ({ { Console::FreezeRef::instrument, ti }, dir.getChildFile (ix->getStringAttribute ("frozen")) });
+            if (live == nullptr)
             {
                 auto clips = std::make_shared<ClipList>();
                 for (auto* cx : ix->getChildWithTagNameIterator ("Clip")) clips->clips.push_back (midixml::load (*cx));
@@ -286,46 +369,78 @@ namespace session
             }
             if (auto* px = ix->getChildByName ("Plugin"))
             {
-                juce::String e;
-                if (auto u = host.makeVst3 (*px, t.src->sampleRate(), t.src->blockSize(), e)) t.src->setUnit (u);
-                else warnings.add (e);
-            }
-            if (auto* x = ix->getChildByName ("Strip")) t.strip->visit (Reader { *x });
-            if (auto* x = ix->getChildByName ("Fader"))
-            {
-                t.dsp->faderDb = (float) x->getDoubleAttribute ("db"); t.dsp->pan = (float) x->getDoubleAttribute ("pan");
-                t.dsp->mute = x->getBoolAttribute ("mute"); t.dsp->setSolo (x->getBoolAttribute ("solo"));
-            }
-            restoreInserts (*t.rack, host, dir, *ix, warnings);
-            if (auto* x = ix->getChildByName ("Sends"))
-                for (int a = 0; a < mdaw::SendNode::kSends; ++a)
+                if (live != nullptr)
                 {
-                    t.sends->levelDb[(size_t) a] = (float) x->getDoubleAttribute ("level" + juce::String (a + 1), -90.0);
-                    t.sends->pre[(size_t) a] = x->getBoolAttribute ("pre" + juce::String (a + 1));
+                    const int ref = px->getIntAttribute ("ref", -1);
+                    if (ref >= 0 && ref < (int) live->units.size())
+                        if (auto u = std::dynamic_pointer_cast<Vst3Unit> (live->units[(size_t) ref]); u != t.src->unit()) t.src->setUnit (u);
                 }
+                else
+                {
+                    juce::String e;
+                    if (auto u = host.makeVst3 (*px, t.src->sampleRate(), t.src->blockSize(), e)) t.src->setUnit (u);
+                    else warnings.add (e);
+                }
+            }
+            else if (t.src->unit() != nullptr) t.src->setUnit (nullptr);
+            readStrip (t, *ix);
+            readFader (t, *ix);
+            restoreInserts (*t.rack, host, dir, *ix, warnings, live);
+            readSends (t, *ix);
         }
-        if (auto* ox = root->getChildByName ("Outboard"))
+        if (auto* ox = root.getChildByName ("Outboard"))
+        {
+            int u = 0;
             for (auto* ux : ox->getChildWithTagNameIterator ("Unit"))
             {
-                if (! c.addOutboard()) break;
-                restoreInserts (*c.outboard.back().rack, host, dir, *ux, warnings);
+                if (build) { if (! c.addOutboard()) break; }
+                else if (u >= (int) c.outboard.size()) break;
+                restoreInserts (*c.outboard[(size_t) (build ? (int) c.outboard.size() - 1 : u)].rack, host, dir, *ux, warnings, live);
+                ++u;
             }
-        if (auto* x = root->getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
-        if (auto* x = root->getChildByName ("Master"))
+        }
+        if (auto* x = root.getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
+        if (auto* x = root.getChildByName ("Master"))
         {
             c.master->faderDb = (float) x->getDoubleAttribute ("db");
-            restoreInserts (*c.masterRack, host, dir, *x, warnings);
+            restoreInserts (*c.masterRack, host, dir, *x, warnings, live);
         }
-        for (auto* x : root->getChildWithTagNameIterator ("Cord"))
+
+        std::vector<mdaw::Cord> cords;
+        for (auto* x : root.getChildWithTagNameIterator ("Cord"))
         {
             mdaw::Jack from, to;
             if (c.jackFromName (x->getStringAttribute ("from").toStdString(), true, from) && c.jackFromName (x->getStringAttribute ("to").toStdString(), false, to))
-                c.bay.patch ({ from, to });
+                cords.push_back ({ from, to });
+        }
+        auto same = [] (const std::vector<mdaw::Cord>& a, const std::vector<mdaw::Cord>& b)
+        {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                if (! (a[i].from == b[i].from && a[i].to == b[i].to)) return false;
+            return true;
+        };
+        if (! same (cords, c.bay.cords()))
+        {
+            for (auto cord : c.bay.cords()) c.bay.unpatch (cord.from, cord.to);
+            for (auto& cord : cords) c.bay.patch (cord);
         }
 
         c.refreshNames();   // channel names from the reel
         for (auto& [ref, f] : frozen)
             if (! FreezeRender::freeze (c, ref, f)) warnings.add (f.getFileName() + ": frozen render not found, the track plays live");
+    }
+
+    // rebuilds the console from a session; problems that did not stop the load (a missing plugin or file) go in warnings
+    inline bool load (Console& c, InsertHost& host, const juce::File& file, juce::String& err, juce::StringArray& warnings)
+    {
+        auto root = juce::XmlDocument::parse (file);
+        if (root == nullptr || ! root->hasTagName ("ModularDawSession")) { err = file.getFileName() + " is not a Modular DAW session."; return false; }
+        const auto dir = file.getParentDirectory();
+
+        c.deck.stop();
+        host.closeAll();
+        fromXml (c, host, *root, dir, warnings);
         c.deck.transport.loopOn = false;
         c.deck.transport.loopEnd = std::max<int64_t> (0, root->getStringAttribute ("loopEnd").getLargeIntValue());
         c.deck.transport.loopStart = std::clamp<int64_t> (root->getStringAttribute ("loopStart").getLargeIntValue(), 0, c.deck.transport.loopEnd.load());
@@ -338,5 +453,25 @@ namespace session
             warnings.add ("The session was recorded at " + juce::String (savedRate / 1000.0, 1) + " kHz and the interface runs at "
                           + juce::String (c.deck.transport.sampleRate.load() / 1000.0, 1) + " kHz: set Audio settings to match, or the tape plays at the wrong speed.");
         return true;
+    }
+
+    // what must match for an undo step to go back onto the console in place: the same tracks, buses, units and freezes
+    inline juce::String shapeOf (const juce::XmlElement& root, const Live& live)
+    {
+        juce::String s;
+        std::function<void (const juce::XmlElement&)> walk = [&] (const juce::XmlElement& e)
+        {
+            const auto tag = e.getTagName();
+            if (tag == "Section" || tag == "Channel" || tag == "Bus" || tag == "Instrument" || tag == "Unit" || tag == "Insert" || tag == "Plugin")
+            {
+                s << tag << "(";
+                if (e.hasAttribute ("slot")) s << e.getStringAttribute ("slot") << ":";
+                if (const int ref = e.getIntAttribute ("ref", -1); ref >= 0 && ref < (int) live.units.size()) s << juce::String::toHexString ((juce::pointer_sized_int) live.units[(size_t) ref].get());
+                s << e.getStringAttribute ("frozen") << ")";
+            }
+            for (auto* c : e.getChildIterator()) walk (*c);
+        };
+        walk (root);
+        return s;
     }
 }

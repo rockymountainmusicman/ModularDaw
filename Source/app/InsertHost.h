@@ -420,7 +420,23 @@ public:
     void setFloatOnTop (bool b)
     {
         floatOnTop = b;
-        for (auto& [k, w] : windows) w->setAlwaysOnTop (b);
+        for (auto& [k, w] : windows) { w->setAlwaysOnTop (b); if (! b) sinkWindow (*w); }
+    }
+
+    // When the app goes to the background, a window that stops floating would otherwise land on top of the window
+    // the user just switched to (Windows puts a window that leaves "always on top" at the top of the rest), which
+    // is how opening Explorer used to bring the plugin windows up over it. On Windows this puts it at the back.
+    static void sinkWindow (juce::Component& w)
+    {
+       #if JUCE_WINDOWS
+        using SetPos = int (__stdcall*) (void*, void*, int, int, int, int, unsigned int);
+        static juce::DynamicLibrary user32 ("user32.dll");
+        static auto setPos = (SetPos) user32.getFunction ("SetWindowPos");
+        if (auto* peer = w.getPeer(); peer != nullptr && setPos != nullptr)
+            setPos (peer->getNativeHandle(), (void*) 1 /* HWND_BOTTOM */, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 /* NOSIZE NOMOVE NOACTIVATE */);
+       #else
+        (void) w;
+       #endif
     }
 
     void openWindow (const std::shared_ptr<InsertUnit>& unit)

@@ -156,6 +156,11 @@ public:
     }
     void hide() { walls.clear(); }
     bool showing() const { return ! walls.empty(); }
+    bool prompting() const { return prompt; }
+    bool isWall (const juce::Component* c) const
+    {
+        return std::any_of (walls.begin(), walls.end(), [c] (auto& b) { return b.get() == c; });
+    }
     // behind the given window (a desktop window cannot simply be sent to the back)
     void sendBehind (juce::Component& front)
     {

@@ -61,12 +61,14 @@ check which applies before you share a build. Without the folder the app offers 
 
 ### Studio layout
 
-The modules sit in housings of their own, so each stays solid and in its place: the console in a desk with hardwood
-end cheeks and an armrest, the reel in a brushed-metal tape-machine cabinet along the bottom, and the outboard rack in
-a steel cabinet on the right. **Reel** and **Rack** in the transport row bring each one out or put it away. Drag the
-bar between the console and the reel to share the height. **Detach** on a module's frame takes it out into its own
+The modules sit in housings of their own, so each stays solid and in its place, all in one finish of gunmetal with
+copper inlays and tan leather: the console in a desk with gunmetal end cheeks and a leather armrest in the upper left,
+the reel in a tape-machine cabinet in the upper right (half the width to start), and along the bottom the patchbay zone,
+with the patchbay in its left half and the outboard rack in its right half (the patchbay takes the whole zone when the
+rack is not docked). **Reel**, **Rack** and **Patchbay** in the transport row bring each one out or put it away. Drag
+the bar between the console and the reel to share the width. **Detach** on a module's frame takes it out into its own
 window (for a second screen); **Dock** on the window puts it back, and **Hide** (or closing its window) puts it away.
-Which modules are out, docked or detached, the reel's height and the windows' places are remembered.
+Which modules are out, docked or detached, the reel's width and the windows' places are remembered.
 
 ## Recording
 
@@ -121,8 +123,13 @@ remove, Ctrl D duplicate (a copy right after it; press again for more), Space pl
 
 **Undo.** Ctrl Z undoes, Ctrl Y (or Ctrl Shift Z) redoes, up to 100 steps: moves, trims, splits, fades, mutes,
 duplicates and deletes on the reel, dropped files, recordings, and every piano roll edit. One drag or one key is one
-step. It works from the console, the reel (docked or detached) and the piano roll. Mixer moves (faders, knobs) and
-adding or removing tracks are not in the history. Opening a session starts a fresh history.
+step. It works from the console, the reel (docked or detached) and the piano roll.
+Every console move is in the same history: faders, pans, knobs and switches on the strips, sends, mute and solo, the
+inserts' bypass and their own knobs, the bus compressor, the master fader, patch cords, track names and tempo, and
+adding or removing tracks, sections, aux buses, instrument tracks, rack units and plugins. A fader ride or a knob turn
+is one step once you let go. Undoing an added or removed track, bus or plugin rebuilds the console with the very same
+plugins (no reload); plugin windows close while it does. Settings inside a VST3's own window are not in the history
+(use the plugin's own undo). Opening a session starts a fresh history.
 
 **Selecting several.** Hold the left button and drag over empty space on the reel to select every take and clip the
 box touches (a click alone still moves the playhead). Ctrl click adds one or takes it out, Ctrl A selects everything
@@ -274,9 +281,11 @@ stay out of sight. Clicking it brings the console back to the front. **Show desk
 windows and the backdrop at once; click Modular DAW on the taskbar to bring everything back. **Backdrop** next to it
 turns the wall off or on (remembered).
 
-If you minimise Modular DAW while the wall is up (its title bar button, or Windows key + M), the wall shows
+If you minimise the last open window of Modular DAW while the wall is up (the console, a detached Reel or Rack, a piano
+roll or a plugin window, by its title bar button or Windows key + M), the wall shows
 **Modular DAW is minimised** with **Bring Modular DAW back** and **Show the desktop**. A click anywhere on the wall or
-Enter brings it back, and Esc goes to the desktop, so the wall never leaves you stuck behind it.
+Enter brings back every window that was minimised, and Esc goes to the desktop, so the wall never leaves you stuck
+behind it.
 
 ## Sessions
 

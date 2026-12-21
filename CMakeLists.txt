@@ -99,6 +99,7 @@ target_sources(ModularDAW PRIVATE
     Source/app/MidiTrack.h
     Source/app/MidiEditor.h
     Source/app/MidiTools.h
+    Source/app/History.h
     Source/app/Backdrop.h
     Source/app/ModuleFrame.h
     Source/app/MasterInsert.h

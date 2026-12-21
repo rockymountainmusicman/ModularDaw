@@ -16,6 +16,7 @@
 #include "LevelMeter.h"
 #include "ModuleFrame.h"
 #include "MasterInsert.h"
+#include "History.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 // the freeze items on a track's menu (channels, instrument tracks and aux buses)
@@ -424,8 +425,8 @@ public:
         bounceB.setTooltip ("Bounce the mix to a WAV: the loop / render area or the whole song");
         bounceB.onClick = [this] { bounceMenu(); };
         addAndMakeVisible (bounceB);
-        folderB.setTooltip ("Open the folder with the recorded takes");
-        folderB.onClick = [&deck] { if (deck.reelFolder().isDirectory()) deck.reelFolder().revealToUser(); };
+        folderB.setTooltip ("Open the session's folders: the recorded takes, the bounced mixes, or the whole session");
+        folderB.onClick = [this] { folderMenu(); };
         bayB.setClickingTogglesState (true);
         bayB.setToggleState (true, juce::dontSendNotification);
         bayB.setTooltip ("Show or hide the patchbay (hiding it gives the strips more room)");
@@ -559,6 +560,14 @@ public:
         addAndMakeVisible (masterInsert->plateView());
         addChildComponent (masterInsert->panelView());
         setupModules();
+        history.onRestored = [this] (bool rebuilt)
+        {
+            if (rebuilt) editors.clear();   // the piano rolls belonged to the tracks that were rebuilt
+            structureChanged();
+            masterFader.setValue (console.master->faderDb.load(), juce::dontSendNotification);
+            busComp->refresh();
+            if (reelView != nullptr) reelView->repaint();
+        };
         setSize (1500, 980);
     }
 
@@ -566,6 +575,7 @@ public:
     {
         saveDeviceState();
         saveLayout();
+        history.onRestored = nullptr;
         masterInsert.reset();   // its editor goes before the plugins do
         editors.clear();
         inserts.closeAll();   // plugin windows close before their plugins
@@ -664,25 +674,33 @@ public:
         head.removeFromRight (8);
         status.setBounds (head);
 
-        if (bayB.getToggleState()) bayViewport.setBounds (r.removeFromBottom (170));
+        // the docked modules: the console upper left, the reel upper right (drag the bar between them to share the
+        // width, half each to start); along the bottom the patchbay zone, the patchbay in its left half and the
+        // outboard rack in its right half
+        const bool rackDocked = rackModule.frame != nullptr && rackModule.shown && rackModule.docked;
+        const bool bayShown = bayB.getToggleState();
+        if (bayShown || rackDocked)
+        {
+            auto zone = r.removeFromBottom (rackDocked ? 230 : 170);
+            r.removeFromBottom (4);
+            if (rackDocked)
+            {
+                auto right = bayShown ? zone.removeFromRight (zone.getWidth() / 2) : zone;
+                rackModule.frame->setBounds (right);
+                zone.removeFromRight (4);
+            }
+            if (bayShown) bayViewport.setBounds (zone);   // the whole zone when the rack is not docked
+        }
         layoutBay();
 
-        // the docked modules: the reel along the bottom (drag the bar above it for its height), the rack on the right
         r.removeFromTop (2);
         const bool reelDocked = reelModule.frame != nullptr && reelModule.shown && reelModule.docked;
         reelDivider.setVisible (reelDocked);
         if (reelDocked)
         {
-            const int h = std::clamp (reelHeight, 150, std::max (150, r.getHeight() - 260));
-            reelModule.frame->setBounds (r.removeFromBottom (h));
-            reelDivider.setBounds (r.removeFromBottom (8));
-        }
-        if (rackModule.frame != nullptr && rackModule.shown && rackModule.docked)
-        {
-            const auto want = rack->wanted();
-            const auto outer = ModuleFrame::outerSize (ModuleFrame::Style::chassis, want.x, want.y);
-            rackModule.frame->setBounds (r.removeFromRight (std::min (outer.x, r.getWidth() * 7 / 10)));
-            r.removeFromRight (4);
+            const int w = std::clamp (juce::roundToInt (reelShare * (float) r.getWidth()), 300, std::max (300, r.getWidth() - 420));
+            reelModule.frame->setBounds (r.removeFromRight (w));
+            reelDivider.setBounds (r.removeFromRight (8));
         }
         deskArea = r;
         auto stripsArea = ModuleFrame::inner (ModuleFrame::Style::desk, r).reduced (0, 4);
@@ -712,6 +730,7 @@ public:
 private:
     InsertHost inserts;   // before the console: plugin instances must go before the plugin formats that made them
     Console console;
+    ConsoleHistory history { console, inserts };   // Ctrl Z for every move on the console (History.h)
     std::unique_ptr<BusCompView> busComp;
     std::unique_ptr<MainOutMeter> mainMeter;
     std::unique_ptr<MasterInsert> masterInsert;
@@ -755,6 +774,7 @@ private:
             if (! session::saveAs (console, inserts, file, err)) { info ("Save as", err); return; }
             juce::StringArray warnings;
             if (! session::load (console, inserts, file, err, warnings)) { info ("Save as", "Saved, but could not open the copy: " + err); return; }
+            history.reset();
             sessionFile = file;
             sessionNamed = true;
             lastSave = juce::Time::getMillisecondCounter();
@@ -829,6 +849,7 @@ private:
             if (! f.existsAsFile()) return;
             juce::String err; juce::StringArray warnings;
             if (! session::load (console, inserts, f, err, warnings)) { info ("Open", err); return; }
+            history.reset();
             sessionFile = f;
             sessionNamed = true;
             structureChanged();
@@ -867,26 +888,26 @@ private:
         juce::Rectangle<int> windowBounds, beforeEdit;
         juce::String name;
     };
-    // the bar between the console and the docked reel: drag it to share the height between them
+    // the bar between the console and the docked reel: drag it to share the width between them
     struct Divider final : juce::Component, juce::SettableTooltipClient
     {
-        std::function<void (int dy)> onDrag;
+        std::function<void (int dx)> onDrag;
         int last = 0;
-        Divider() { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); setTooltip ("Drag to give the reel more or less room"); }
+        Divider() { setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); setTooltip ("Drag to give the reel more or less room"); }
         void paint (juce::Graphics& g) override
         {
-            g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (getLocalBounds().reduced (0, 2));
-            g.setColour (juce::Colour (0xff5a6168));
-            for (int i = -1; i <= 1; ++i) g.fillEllipse ((float) getWidth() / 2 + (float) i * 10 - 1.5f, (float) getHeight() / 2 - 1.5f, 3, 3);
+            g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (getLocalBounds().reduced (2, 0));
+            g.setColour (juce::Colour (0xffb87333));
+            for (int i = -1; i <= 1; ++i) g.fillEllipse ((float) getWidth() / 2 - 1.5f, (float) getHeight() / 2 + (float) i * 10 - 1.5f, 3, 3);
         }
-        void mouseDown (const juce::MouseEvent& e) override { last = e.getScreenY(); }
-        void mouseDrag (const juce::MouseEvent& e) override { if (onDrag) onDrag (e.getScreenY() - last); last = e.getScreenY(); }
+        void mouseDown (const juce::MouseEvent& e) override { last = e.getScreenX(); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (onDrag) onDrag (e.getScreenX() - last); last = e.getScreenX(); }
     };
     Module reelModule, rackModule;
     std::unique_ptr<ReelView> reelView;
     std::unique_ptr<RackModule> rack;
     Divider reelDivider;
-    int reelHeight = 320;
+    float reelShare = 0.5f;   // of the upper area's width, for the docked reel
 
     void setupModules()
     {
@@ -911,7 +932,12 @@ private:
             m->frame->onDetach = [this, m] { m->docked = ! m->docked; place (*m); saveLayout(); };
             m->frame->onHide = [this, m] { m->shown = false; place (*m); saveLayout(); };
         }
-        reelDivider.onDrag = [this] (int dy) { reelHeight = std::clamp (reelModule.frame->getHeight() - dy, 150, std::max (150, getHeight() - 360)); resized(); };
+        reelDivider.onDrag = [this] (int dx)
+        {
+            const int upper = reelModule.frame->getWidth() + reelDivider.getWidth() + deskArea.getWidth();
+            if (upper > 0) reelShare = juce::jlimit (0.15f, 0.85f, (float) (reelModule.frame->getWidth() - dx) / (float) upper);
+            resized();
+        };
         addChildComponent (reelDivider);
         loadLayout();
         place (reelModule);
@@ -1005,7 +1031,7 @@ private:
     {
         if (reelModule.frame == nullptr) return;
         juce::XmlElement x ("Layout");
-        x.setAttribute ("reelHeight", reelHeight);
+        x.setAttribute ("reelShare", (double) reelShare);
         for (auto* m : { &reelModule, &rackModule })
         {
             auto* e = x.createNewChildElement (m == &reelModule ? "Reel" : "Rack");
@@ -1021,7 +1047,7 @@ private:
     {
         auto x = juce::XmlDocument::parse (layoutFile());
         if (x == nullptr) return;
-        reelHeight = x->getIntAttribute ("reelHeight", reelHeight);
+        reelShare = juce::jlimit (0.15f, 0.85f, (float) x->getDoubleAttribute ("reelShare", reelShare));
         for (auto* m : { &reelModule, &rackModule })
             if (auto* e = x->getChildByName (m == &reelModule ? "Reel" : "Rack"))
             {
@@ -1043,8 +1069,8 @@ private:
         if (front == floating && ! force) return;
         floating = front;
         for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackModule.window.get(), (juce::DocumentWindow*) reelModule.window.get(), (juce::DocumentWindow*) keysWindow.get() })
-            if (w != nullptr) w->setAlwaysOnTop (front);
-        for (auto& [id, w] : editors) w->setAlwaysOnTop (front);
+            if (w != nullptr) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
+        for (auto& [id, w] : editors) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
         if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (true);   // asked for: it always floats
         inserts.setFloatOnTop (front);
     }
@@ -1148,7 +1174,7 @@ private:
     };
     std::map<uint64_t, std::unique_ptr<EditorWindow>> editors;
 
-    // Ctrl Z undo, Ctrl Y or Ctrl Shift Z redo: the reel's and the piano roll's edits, 100 steps (TapeDeck.h)
+    // Ctrl Z undo, Ctrl Y or Ctrl Shift Z redo: every move on the reel, the piano roll and the console, 100 steps (History.h)
     bool undoKey (const juce::KeyPress& k)
     {
         if (! k.getModifiers().isCommandDown()) return false;
@@ -1163,7 +1189,7 @@ private:
     {
         auto& d = console.deck;
         if (d.isRecording()) { flash ("Stop recording first"); return; }
-        if (! (redo ? d.redo() : d.undo())) { flash (redo ? "Nothing to redo" : "Nothing to undo"); return; }
+        if (! (redo ? history.redo() : history.undo())) { flash (redo ? "Nothing to redo" : "Nothing to undo"); return; }
         flash (juce::String (redo ? "Redo" : "Undo") + "  (" + juce::String (d.undoSteps()) + " more to undo)");
         if (reelView != nullptr) reelView->repaint();
         for (auto& [id, w] : editors) w->repaint();
@@ -1375,6 +1401,19 @@ private:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bounceB));
     }
 
+    // Takes folder: opens one of the session's folders in Explorer (or Finder), made first if it is not there yet
+    void folderMenu()
+    {
+        auto& deck = console.deck;
+        deck.ensureFolder();
+        auto open = [] (juce::File f) { f.createDirectory(); f.startAsProcess(); };
+        juce::PopupMenu m;
+        m.addItem ("Open the takes folder (" + deck.reelFolder().getFileName() + ")", [this, open] { open (console.deck.reelFolder()); });
+        m.addItem ("Open the mixes folder (bounces)", [this, open] { open (bounceFolder()); });
+        m.addItem ("Open the session folder", [this, open] { open (console.deck.reelFolder().getParentDirectory()); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (folderB));
+    }
+
     juce::File bounceFolder()
     {
         console.deck.ensureFolder();
@@ -1507,6 +1546,7 @@ private:
         console.collect();
         updateTransport();
         frame->tick();
+        if (midiScan % 3 == 0) history.tick();
         updateStatus();
     }
 
