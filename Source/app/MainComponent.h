@@ -15,11 +15,34 @@
 #include "TrackClipboard.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
+// the freeze items on a track's menu (channels, instrument tracks and aux buses)
+namespace freezeui
+{
+    using Ref = Console::FreezeRef;
+    inline void addItems (juce::PopupMenu& m, Console& c, Ref r, std::function<void (Ref)> freeze, std::function<void()> changed)
+    {
+        const bool frozen = FreezeRender::frozen (c, r);
+        auto t = c.target (r);
+        m.addSeparator();
+        m.addItem (frozen ? "Freeze again (render it anew)" : "Freeze (render it to a file, its plugins stop using CPU)", [freeze, r] { if (freeze) freeze (r); });
+        m.addItem ("Unfreeze (play it live)", frozen, false, [&c, r, changed] { FreezeRender::unfreeze (c, r); if (changed) changed(); });
+        if (frozen) m.addItem ("Show the frozen file", [f = t.player->file] { f.revealToUser(); });
+    }
+    inline void markStrip (StripView& v, Console& c, Ref r)
+    {
+        if (! FreezeRender::frozen (c, r)) return;
+        v.setTitleColour (juce::Colour (0xff7fd4ff));
+        v.setTitleTooltip ("Frozen: plays " + c.target (r).player->file.getFileName() + " in place of its plugins. Click for its menu.");
+    }
+}
+
 class SectionView final : public juce::Component
 {
 public:
     static constexpr int kStripWidth = StripView::kWidth;
     std::function<void()> onChange;   // structure changed
+
+    std::function<void (Console::FreezeRef)> onFreeze;
 
     SectionView (Console& c, InsertHost& h, int index) : console (c), host (h), section (index)
     {
@@ -46,7 +69,8 @@ public:
             strips.push_back (std::make_unique<StripView> (juce::String ((int) k + 1), *ch.strip, *ch.rack, *ch.dsp, ch.tape.get(), ch.sends.get()));
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
             strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { trackMenu ((int) k, anchor); };
-            strips.back()->setTitleTooltip ("Click to copy this track's settings, or paste them here");
+            strips.back()->setTitleTooltip ("Click to copy this track's settings, paste them here, or freeze the track");
+            freezeui::markStrip (*strips.back(), console, { Console::FreezeRef::channel, firstChannel() + (int) k });
             addAndMakeVisible (*strips.back());
         }
     }
@@ -77,6 +101,7 @@ private:
     Console& console;
     InsertHost& host;
     int section;
+    int firstChannel() const { int n = 0; for (int i = 0; i < section; ++i) n += (int) console.sections[(size_t) i].channels.size(); return n; }
     juce::Label name;
     juce::TextButton add { "+" }, less { "-" }, close { "x" };
     std::vector<std::unique_ptr<StripView>> strips;
@@ -102,6 +127,7 @@ private:
         m.addSeparator();
         m.addItem (9, "Paste all to every track in " + juce::String (console.sections[(size_t) section].name), have);
         m.addItem (10, "Paste all to every track", have);
+        freezeui::addItems (m, console, { Console::FreezeRef::channel, firstChannel() + k }, onFreeze, [this] { changed(); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [this, k] (int r)
         {
             if (r <= 0) return;
@@ -148,6 +174,8 @@ class InstrumentSectionView final : public juce::Component
 public:
     std::function<void()> onChange;
 
+    std::function<void (Console::FreezeRef)> onFreeze;
+
     InstrumentSectionView (Console& c, InsertHost& h) : console (c), host (h)
     {
         title.setText ("Instruments", juce::dontSendNotification);
@@ -173,11 +201,18 @@ public:
             const auto label = unit != nullptr ? unit->name().substring (0, 9) : "Inst " + juce::String ((int) k + 1);
             strips.push_back (std::make_unique<StripView> (label, *t.strip, *t.rack, *t.dsp, nullptr, t.sends.get()));
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
-            strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { host.showInstrumentMenu (*console.instruments[k].src, anchor); };
+            strips.back()->onTrackMenu = [this, k] (juce::Component& anchor)
+            {
+                host.showInstrumentMenu (*console.instruments[k].src, anchor, [this, k] (juce::PopupMenu& m)
+                {
+                    freezeui::addItems (m, console, { Console::FreezeRef::instrument, (int) k }, onFreeze, [this] { changed(); });
+                });
+            };
             strips.back()->setArm (t.src->midi.armed, "Record-arm: Rec records what you play onto this track's lane in the reel");
             strips.back()->setTitleColour (unit == nullptr ? juce::Colour (0xff8e959c) : t.src->listening.load() ? juce::Colour (0xff8fd6a0) : juce::Colour (0xffe8ebef));
             strips.back()->setTitleTooltip (unit == nullptr ? juce::String ("Click to load a VST3 instrument")
                                                             : unit->name() + (t.src->listening.load() ? " (playing from the keyboard)" : " (not taking notes)") + ". Click for its menu.");
+            freezeui::markStrip (*strips.back(), console, { Console::FreezeRef::instrument, (int) k });
             addAndMakeVisible (*strips.back());
         }
     }
@@ -292,14 +327,14 @@ private:
         m.addItem (3, "Show the frozen file", frozen);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [this, k] (int r)
         {
-            if (r == 1 && ! busy() && onFreeze) onFreeze (k);
+            if (r == 1 && ! busy() && onFreeze) onFreeze ({ Console::FreezeRef::bus, k });
             if (r == 2) { BusRender::unfreeze (console, k); changed(); }
             if (r == 3) console.buses[(size_t) k].freeze->file.revealToUser();
         });
     }
 
 public:
-    std::function<void (int bus)> onFreeze;
+    std::function<void (Console::FreezeRef)> onFreeze;
 
 private:
     void changed() { if (onChange) juce::MessageManager::callAsync ([cb = onChange] { cb(); }); }
@@ -316,7 +351,7 @@ class FrameView final : public juce::Component
 {
 public:
     std::function<void()> onChange;
-    std::function<void (int bus)> onFreeze;
+    std::function<void (Console::FreezeRef)> onFreeze;
     FrameView (Console& c, InsertHost& h) : console (c), host (h) { rebuild(); }
 
     void rebuild()
@@ -326,14 +361,16 @@ public:
         {
             sections.push_back (std::make_unique<SectionView> (console, host, i));
             sections.back()->onChange = [this] { if (onChange) onChange(); };
+            sections.back()->onFreeze = [this] (Console::FreezeRef r) { if (onFreeze) onFreeze (r); };
             addAndMakeVisible (*sections.back());
         }
         instrumentsView = std::make_unique<InstrumentSectionView> (console, host);
         instrumentsView->onChange = [this] { if (onChange) onChange(); };
+        instrumentsView->onFreeze = [this] (Console::FreezeRef r) { if (onFreeze) onFreeze (r); };
         addAndMakeVisible (*instrumentsView);
         auxes = std::make_unique<BusSectionView> (console, host);
         auxes->onChange = [this] { if (onChange) onChange(); };
-        auxes->onFreeze = [this] (int b) { if (onFreeze) onFreeze (b); };
+        auxes->onFreeze = [this] (Console::FreezeRef r) { if (onFreeze) onFreeze (r); };
         addAndMakeVisible (*auxes);
         int w = 8;
         for (auto& s : sections) w += s->idealWidth() + 12;
@@ -376,6 +413,14 @@ public:
         playB.setTooltip ("Play (Space)");            playB.onClick = [&deck] { deck.play(); };
         recB.setTooltip ("Record the armed tracks. Press while playing to punch in.");
         recB.onClick = [this] { startRecording(); };
+        loopB.setClickingTogglesState (true);
+        loopB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff9a7f22));
+        loopB.setTooltip ("Loop: play the loop / render area over and over (set it in the reel's top bar; L)");
+        loopB.onClick = [this] { setLoop (loopB.getToggleState()); };
+        addAndMakeVisible (loopB);
+        bounceB.setTooltip ("Bounce the mix to a WAV: the loop / render area or the whole song");
+        bounceB.onClick = [this] { bounceMenu(); };
+        addAndMakeVisible (bounceB);
         folderB.setTooltip ("Open the folder with the recorded takes");
         folderB.onClick = [&deck] { if (deck.reelFolder().isDirectory()) deck.reelFolder().revealToUser(); };
         bayB.setClickingTogglesState (true);
@@ -445,7 +490,7 @@ public:
         inserts.onChanged = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp) sp->structureChanged(); }); };
         frame = std::make_unique<FrameView> (console, inserts);
         frame->onChange = [this] { structureChanged(); };
-        frame->onFreeze = [this] (int b) { freezeBus (b); };
+        frame->onFreeze = [this] (Console::FreezeRef r) { freezeTrack (r); };
         frameViewport.setViewedComponent (frame.get(), false);
         frameViewport.setScrollBarsShown (true, true);
         addAndMakeVisible (frameViewport);
@@ -460,6 +505,17 @@ public:
         addAndMakeVisible (*busComp);
 
         settings.onClick = [this] { showAudioSettings(); };
+        desktopB.setTooltip ("Show the desktop: hides Modular DAW and its backdrop until you click it on the taskbar");
+        desktopB.onClick = [this] { if (onShowDesktop) onShowDesktop(); };
+        addAndMakeVisible (desktopB);
+        backdropB.setClickingTogglesState (true);
+        backdropB.setTooltip ("The Modular DAW backdrop: covers the desktop behind the app's windows");
+        backdropB.onClick = [this] { if (onBackdrop) onBackdrop (backdropB.getToggleState()); };
+        juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)]
+        {
+            if (sp != nullptr) sp->backdropB.setToggleState (sp->backdropOn && sp->backdropOn(), juce::dontSendNotification);
+        });
+        addAndMakeVisible (backdropB);
         addSection.onClick = [this] { askNewSection(); };
         addSection.setTooltip ("Add a section with as many channels as you need");
         zoomOut.setTooltip ("Smaller (Ctrl -)");  zoomOut.onClick = [this] { setZoom (zoom - 0.1f); };
@@ -521,6 +577,11 @@ public:
             if (console.deck.isRolling()) stopTape(); else console.deck.play();
             return true;
         }
+        if ((k.getTextCharacter() == 'l' || k.getTextCharacter() == 'L') && ! k.getModifiers().isAnyModifierKeyDown())
+        {
+            setLoop (! console.deck.transport.loopOn.load());
+            return true;
+        }
         return false;
     }
 
@@ -538,11 +599,11 @@ public:
         auto head = r.removeFromTop (40).reduced (8, 6);
         auto tbar = r.removeFromTop (40).reduced (8, 4);
         const bool floated = transportFloating();
-        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &clock }) c->setVisible (! floated);
+        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &clock }) c->setVisible (! floated);
         if (floated) { floatB.setBounds (tbar.removeFromLeft (140)); tbar.removeFromLeft (12); }
         else
         {
-            for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
+            for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
             floatB.setBounds (tbar.removeFromLeft (56));
             tbar.removeFromLeft (4);
             clock.setBounds (tbar.removeFromLeft (150));
@@ -552,6 +613,8 @@ public:
         tbar.removeFromLeft (8);
         tbar.removeFromLeft (8);
         folderB.setBounds (tbar.removeFromLeft (110));
+        tbar.removeFromLeft (8);
+        bounceB.setBounds (tbar.removeFromLeft (80));
         tbar.removeFromLeft (8);
         bayB.setBounds (tbar.removeFromLeft (90));
         tbar.removeFromLeft (8);
@@ -575,6 +638,10 @@ public:
         zoomLabel.setBounds (head.removeFromLeft (52));
         zoomIn.setBounds (head.removeFromLeft (38));
         head.removeFromLeft (12);
+        desktopB.setBounds (head.removeFromRight (110));
+        head.removeFromRight (4);
+        backdropB.setBounds (head.removeFromRight (84));
+        head.removeFromRight (8);
         status.setBounds (head);
 
         if (bayB.getToggleState()) bayViewport.setBounds (r.removeFromBottom (170));
@@ -599,7 +666,7 @@ private:
     juce::Viewport frameViewport, bayViewport;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, floatB { "Float" }, saveB { "Save" }, openB { "Open" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, openB { "Open" };
     juce::File sessionFile;
     std::unique_ptr<juce::FileChooser> sessionChooser;
 
@@ -708,22 +775,94 @@ private:
     };
     std::unique_ptr<ReelWindow> reelWindow;
 
+    // the rack in its own window; Edit on a unit opens the unit's editor full size inside the window, which goes back
+    // to the rack (at its own size) when the editor closes
     struct RackWindow final : juce::DocumentWindow
     {
-        RackWindow (Console& c, InsertHost& h) : juce::DocumentWindow ("Outboard rack", juce::Colour (0xff131416), juce::DocumentWindow::allButtons)
+        RackWindow (Console& c, InsertHost& h) : juce::DocumentWindow ("Outboard rack", juce::Colour (0xff131416), juce::DocumentWindow::allButtons), host (h)
         {
             setUsingNativeTitleBar (true);
             view = new RackView (c, h);
             viewport.setViewedComponent (view, true);
             viewport.setScrollBarsShown (true, false);
+            view->onEdit = [this] (std::shared_ptr<InsertUnit> u) { showEditor (std::move (u)); };
+            showRack();
+            centreWithSize (view->getWidth() + 20, std::min (view->getHeight(), 760));
+        }
+        ~RackWindow() override { closeEditor(); }
+        void closeButtonPressed() override { if (panel != nullptr) closeEditor(); else setVisible (false); }
+
+        // the editor with a bar above it: the unit's name and the way back to the rack
+        struct Panel final : juce::Component
+        {
+            static constexpr int kBar = 30;
+            juce::Label name;
+            juce::TextButton back { "Back to the rack" };
+            std::unique_ptr<juce::Component> editor;
+            Panel (const juce::String& title, std::unique_ptr<juce::Component> ed) : editor (std::move (ed))
+            {
+                name.setText (title, juce::dontSendNotification);
+                name.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
+                name.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+                addAndMakeVisible (name); addAndMakeVisible (back); addAndMakeVisible (*editor);
+                fit();
+            }
+            void fit() { setSize (std::max (420, editor->getWidth()), editor->getHeight() + kBar); }
+            void resized() override
+            {
+                auto r = getLocalBounds();
+                auto bar = r.removeFromTop (kBar).reduced (6, 3);
+                back.setBounds (bar.removeFromRight (140));
+                name.setBounds (bar);
+                editor->setTopLeftPosition (r.getX() + (r.getWidth() - editor->getWidth()) / 2, r.getY());
+            }
+            void childBoundsChanged (juce::Component* c) override { if (c == editor.get()) fit(); }   // a plugin that resizes itself
+            void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1b1d20)); }
+        };
+
+        void showEditor (std::shared_ptr<InsertUnit> u)
+        {
+            if (u == nullptr) return;
+            closeEditor();
+            rackBounds = getBounds();
+            unit = u.get();
+            host.embed (unit, [this] { closeEditor (false); });   // the host closes it first if the unit goes
+            panel = std::make_unique<Panel> (u->kind() + ": " + u->name(), host.makeEditor (*u));
+            panel->back.onClick = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<RackWindow> (this)] { if (sp != nullptr) sp->closeEditor(); }); };
+            setResizeLimits (200, 100, 8000, 6000);
+            setResizable (false, false);
+            setContentNonOwned (panel.get(), true);   // the window takes the editor's full size
+            setName ("Outboard rack: " + u->name());
+            if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))   // keep it on screen
+                setBounds (getBounds().constrainedWithin (d->userArea));
+        }
+
+        void closeEditor (bool tellHost = true)
+        {
+            if (panel == nullptr) return;
+            if (tellHost && unit != nullptr) host.release (unit);
+            unit = nullptr;
+            showRack();
+            panel.reset();   // the plugin's editor goes; the plugin stays in its slot
+            setName ("Outboard rack");
+            if (! rackBounds.isEmpty()) setBounds (rackBounds);
+        }
+
+        juce::Viewport viewport;
+        RackView* view = nullptr;
+
+    private:
+        InsertHost& host;
+        std::unique_ptr<Panel> panel;
+        InsertUnit* unit = nullptr;
+        juce::Rectangle<int> rackBounds;
+
+        void showRack()
+        {
             setContentNonOwned (&viewport, false);
             setResizable (true, false);
             setResizeLimits (view->getWidth() + 20, 200, view->getWidth() + 20, 4000);
-            centreWithSize (view->getWidth() + 20, std::min (view->getHeight(), 760));
         }
-        void closeButtonPressed() override { setVisible (false); }
-        juce::Viewport viewport;
-        RackView* view = nullptr;
     };
     std::unique_ptr<RackWindow> rackWindow;
 
@@ -759,26 +898,27 @@ private:
     // ---- the floating transport: the same buttons and clock in a small window that stays on top ----
     struct TransportPanel final : juce::Component
     {
-        juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, dockB { "Dock" };
+        juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, loopB { "Loop" }, dockB { "Dock" };
         juce::Label clock, tempo;
         TransportPanel()
         {
             dockB.setTooltip ("Put the transport back in the console window");
-            for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &dockB }) addAndMakeVisible (*b);
+            for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &dockB }) addAndMakeVisible (*b);
+            loopB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff9a7f22));
             clock.setFont (juce::FontOptions (22.0f, juce::Font::bold));
             clock.setJustificationType (juce::Justification::centred);
             tempo.setFont (juce::FontOptions (13.0f));
             tempo.setJustificationType (juce::Justification::centred);
             tempo.setColour (juce::Label::textColourId, juce::Colour (0xffc9ced4));
             addAndMakeVisible (clock); addAndMakeVisible (tempo);
-            setSize (584, 46);
+            setSize (640, 46);
         }
         void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1b1d20)); }
         void resized() override
         {
             auto r = getLocalBounds().reduced (6);
             for (auto* b : { &rtz, &rew, &ffw }) { b->setBounds (r.removeFromLeft (44)); r.removeFromLeft (4); }
-            for (auto* b : { &stopB, &playB, &recB }) { b->setBounds (r.removeFromLeft (52)); r.removeFromLeft (4); }
+            for (auto* b : { &stopB, &playB, &recB, &loopB }) { b->setBounds (r.removeFromLeft (52)); r.removeFromLeft (4); }
             dockB.setBounds (r.removeFromRight (56));
             r.removeFromRight (4);
             tempo.setBounds (r.removeFromRight (90));
@@ -806,6 +946,8 @@ private:
         {
             transportWindow = std::make_unique<TransportWindow>();
             auto& p = transportWindow->panel;
+            p.loopB.setTooltip (loopB.getTooltip());
+            p.loopB.onClick = [this] { setLoop (! console.deck.transport.loopOn.load()); };
             for (auto [mine, main] : { std::pair { &p.rtz, &rtz }, { &p.rew, &rew }, { &p.ffw, &ffw }, { &p.stopB, &stopB }, { &p.playB, &playB }, { &p.recB, &recB } })
             {
                 mine->setTooltip (main->getTooltip());
@@ -927,10 +1069,35 @@ private:
             reelWindow = std::make_unique<ReelWindow> (console.deck);
             reelWindow->view->reel().onTogglePlay = [this] { if (console.deck.isRolling()) stopTape(); else console.deck.play(); };
             reelWindow->view->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
+            reelWindow->view->reel().onBounceArea = [this] { bounce (true); };
+            reelWindow->view->reel().onLoopChanged = [this] { updateTransport(); };
         }
         reelWindow->setAlwaysOnTop (floating);
         reelWindow->setVisible (true);
         reelWindow->toFront (true);
+    }
+
+    // ---- the backdrop and the desktop (the app's window owns the backdrop) ----
+public:
+    std::function<void()> onShowDesktop;
+    std::function<void (bool)> onBackdrop;
+    std::function<bool()> backdropOn;
+private:
+
+    // the loop needs an area: without one it opens the reel to set it
+    void setLoop (bool on)
+    {
+        auto& t = console.deck.transport;
+        if (on && ! t.hasArea())
+        {
+            t.loopOn = false;
+            loopB.setToggleState (false, juce::dontSendNotification);
+            flash ("Drag along the reel's top bar to set the loop area");
+            showReel();
+            return;
+        }
+        t.loopOn = on;
+        updateTransport();
     }
 
     void stopTape()
@@ -962,6 +1129,7 @@ private:
         const int mins = (int) (t / 60.0);
         clock.setText (juce::String (mins).paddedLeft ('0', 2) + ":" + juce::String (t - 60.0 * mins, 2).paddedLeft ('0', 5), juce::dontSendNotification);
         const bool rec = d.isRecording();
+        loopB.setToggleState (d.transport.loopOn.load(), juce::dontSendNotification);
         blink = (blink + 1) % 30;
         recB.setColour (juce::TextButton::buttonColourId, rec ? (blink < 15 ? juce::Colour (0xffd0453a) : juce::Colour (0xff7a2a24)) : juce::Colour (0xff2e3238));
         playB.setColour (juce::TextButton::buttonColourId, d.isRolling() && ! rec ? juce::Colour (0xff3f8f5a) : juce::Colour (0xff2e3238));
@@ -974,6 +1142,7 @@ private:
             p.tempo.setText (tempo.getText() + "  " + meter.getText(), juce::dontSendNotification);
             p.recB.setColour (juce::TextButton::buttonColourId, recB.findColour (juce::TextButton::buttonColourId));
             p.playB.setColour (juce::TextButton::buttonColourId, playB.findColour (juce::TextButton::buttonColourId));
+            p.loopB.setToggleState (console.deck.transport.loopOn.load(), juce::dontSendNotification);
         }
     }
     juce::Label status, brand;
@@ -989,37 +1158,99 @@ private:
     class RenderWindow final : public juce::ThreadWithProgressWindow
     {
     public:
-        RenderWindow (BusRender& r, std::function<void()> done)
-            : juce::ThreadWithProgressWindow ("Freezing the bus...", true, true), render (r), onDone (std::move (done)) {}
+        RenderWindow (const juce::String& title, RenderPass& r, std::function<void()> done)
+            : juce::ThreadWithProgressWindow (title, true, true), render (r), onDone (std::move (done)) {}
         void run() override { render.run ([this] (double p) { setProgress (p); return ! threadShouldExit(); }); }
         void threadComplete (bool) override { if (onDone) onDone(); }
     private:
-        BusRender& render;
+        RenderPass& render;
         std::function<void()> onDone;
     };
-    std::unique_ptr<BusRender> render;
+    std::unique_ptr<RenderPass> render;
     std::unique_ptr<RenderWindow> renderWindow;
 
-    void freezeBus (int bus)
+    // renders a bus, a channel or an instrument track and plays the file in place of its plugins
+    void freezeTrack (Console::FreezeRef ref)
     {
         if (render != nullptr) return;
         deviceManager.removeAudioCallback (this);   // the render drives the engine itself
-        render = std::make_unique<BusRender> (console, bus);
+        auto pass = std::make_unique<FreezeRender> (console, ref);
+        auto* fr = pass.get();
         juce::String err;
-        if (! render->start (err))
+        if (! fr->start (err))
         {
-            render.reset();
             deviceManager.addAudioCallback (this);
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Freeze", err);
             return;
         }
-        renderWindow = std::make_unique<RenderWindow> (*render, [this]
+        render = std::move (pass);
+        renderWindow = std::make_unique<RenderWindow> ("Freezing " + juce::String (console.target (ref).name) + "...", *render, [this, fr]
         {
             juce::String e;
-            const bool ok = render->finish (e);
+            const bool ok = fr->finish (e);
             deviceManager.addAudioCallback (this);
             if (! ok && e.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Freeze", e);
             juce::MessageManager::callAsync ([this] { renderWindow.reset(); render.reset(); structureChanged(); });
+        });
+        renderWindow->launchThread();
+    }
+
+    // ---- bouncing the mix ----
+    bool bounceTail = true;
+    void bounceMenu()
+    {
+        auto& t = console.deck.transport;
+        juce::PopupMenu m;
+        m.addSectionHeader ("Bounce the mix to a WAV (24-bit stereo)");
+        m.addItem ("The loop / render area", t.hasArea(), false, [this] { bounce (true); });
+        m.addItem ("The whole song (from the start to the end of the last take or clip)", console.deck.lastSample() > 0, false, [this] { bounce (false); });
+        m.addSeparator();
+        m.addItem ("Add 3 seconds after the end (reverb and delay tails)", true, bounceTail, [this] { bounceTail = ! bounceTail; });
+        m.addItem ("Open the bounces folder", [this] { auto f = bounceFolder(); f.createDirectory(); f.revealToUser(); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bounceB));
+    }
+
+    juce::File bounceFolder()
+    {
+        console.deck.ensureFolder();
+        return console.deck.reelFolder().getParentDirectory().getChildFile ("Bounces");
+    }
+
+    void bounce (bool area)
+    {
+        if (render != nullptr) return;
+        auto& t = console.deck.transport;
+        if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
+        const int64_t from = area ? t.loopStart.load() : 0, to = area ? t.loopEnd.load() : console.deck.lastSample();
+        const auto folder = bounceFolder();
+        const auto base = juce::File::createLegalFileName (folder.getParentDirectory().getFileName()) + (area ? " area " : " mix ");
+        juce::File f;
+        for (int k = 1;; ++k) { f = folder.getChildFile (base + juce::String (k) + ".wav"); if (! f.exists()) break; }
+        deviceManager.removeAudioCallback (this);
+        auto pass = std::make_unique<MixBounce> (console, from, to, bounceTail ? 3.0 : 0.0, f);
+        auto* mb = pass.get();
+        juce::String err;
+        if (! mb->start (err))
+        {
+            deviceManager.addAudioCallback (this);
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", err);
+            return;
+        }
+        render = std::move (pass);
+        renderWindow = std::make_unique<RenderWindow> ("Bouncing the mix...", *render, [this, mb]
+        {
+            juce::String e;
+            const bool ok = mb->finish (e);
+            deviceManager.addAudioCallback (this);
+            const auto file = mb->output();
+            const float peak = mb->peakLevel();
+            juce::MessageManager::callAsync ([this, ok, e, file, peak]
+            {
+                renderWindow.reset(); render.reset();
+                if (! ok) { if (e.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Bounce", e); return; }
+                flash ("Bounced to " + file.getFileName() + (peak > 1.0f ? "  (it clipped: peak " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dB)" : ""));
+                file.revealToUser();
+            });
         });
         renderWindow->launchThread();
     }
@@ -1075,8 +1306,22 @@ private:
     void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut, int n,
                                            const juce::AudioIODeviceCallbackContext&) override
     {
-        console.engine.process (in, numIn, out, numOut, n);
-        console.deck.transport.advance (n);
+        // a block that crosses the loop end runs in two parts, so the jump back is on the exact sample
+        auto& t = console.deck.transport;
+        std::array<const float*, 64> ins {};
+        std::array<float*, 64> outs {};
+        numIn = std::min (numIn, 64); numOut = std::min (numOut, 64);
+        for (int done = 0; done < n;)
+        {
+            const int part = t.untilLoopEnd (n - done);
+            for (int c = 0; c < numIn; ++c) ins[(size_t) c] = in[c] != nullptr ? in[c] + done : nullptr;
+            for (int c = 0; c < numOut; ++c) outs[(size_t) c] = out[c] != nullptr ? out[c] + done : nullptr;
+            const int64_t at = t.position.load();
+            console.engine.process (ins.data(), numIn, outs.data(), numOut, part);
+            t.advance (part);
+            t.wrapLoop (at);
+            done += part;
+        }
     }
 
     void audioDeviceAboutToStart (juce::AudioIODevice* d) override

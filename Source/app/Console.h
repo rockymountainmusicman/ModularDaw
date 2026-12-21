@@ -31,7 +31,8 @@ struct Console
         std::shared_ptr<mdaw::PlainChannel> dsp;      // pan, fader, mute, meter
         std::shared_ptr<TapeTrack> tape;
         std::shared_ptr<mdaw::SendNode> sends;       // aux sends 1-4, to aux buses 1-4
-        int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, sendNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
+        std::shared_ptr<FreezePlayer> freeze;         // plays the track's render in place of its strip and inserts when frozen
+        int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, sendNode = -1, freezeNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
     };
 
     // An aux bus: sums its sends and its "in" jack, then a full Graphite E strip, inserts and a fader, normalled to the mix.
@@ -69,7 +70,8 @@ struct Console
         std::shared_ptr<InsertRack> rack;
         std::shared_ptr<mdaw::PlainChannel> dsp;
         std::shared_ptr<mdaw::SendNode> sends;
-        int srcNode = -1, stripNode = -1, rackNode = -1, node = -1, sendNode = -1, srcPair = -1, outPair = -1;
+        std::shared_ptr<FreezePlayer> freeze;   // plays the track's render in place of its instrument, strip and inserts
+        int srcNode = -1, stripNode = -1, rackNode = -1, node = -1, sendNode = -1, freezeNode = -1, srcPair = -1, outPair = -1;
     };
     static constexpr int kMaxInstruments = 16;
     std::vector<Instrument> instruments;
@@ -144,8 +146,11 @@ struct Console
             ch.sends = std::make_shared<mdaw::SendNode>();
             ch.sends->mute = &ch.dsp->mute;
             ch.sendNode = engine.add (ch.sends, "Sends");
-            engine.graph().connect ({ { ch.rackNode, 0 }, { ch.node, 0 } });
-            engine.graph().connect ({ { ch.rackNode, 0 }, { ch.sendNode, 0 } });   // pre-fader
+            ch.freeze = std::make_shared<FreezePlayer> (deck.transport);
+            ch.freezeNode = engine.add (ch.freeze, "Freeze");
+            engine.graph().connect ({ { ch.rackNode, 0 }, { ch.freezeNode, 0 } });
+            engine.graph().connect ({ { ch.freezeNode, 0 }, { ch.node, 0 } });
+            engine.graph().connect ({ { ch.freezeNode, 0 }, { ch.sendNode, 0 } });   // pre-fader
             engine.graph().connect ({ { ch.node, 0 }, { ch.sendNode, 1 } });       // post-fader
             ch.inPair = bay.addPair ({ "", { -1, 0 }, { ch.tapeNode, 0 }, mdaw::Normal::normalled });
             ch.tapePair = bay.addPair ({ "", { ch.tapeNode, 0 }, { ch.stripNode, 0 }, mdaw::Normal::normalled });
@@ -258,9 +263,12 @@ struct Console
         t.rackNode = engine.add (t.rack, "Inst inserts");
         t.node = engine.add (t.dsp, "Inst fader");
         t.sendNode = engine.add (t.sends, "Inst sends");
+        t.freeze = std::make_shared<FreezePlayer> (deck.transport);
+        t.freezeNode = engine.add (t.freeze, "Inst freeze");
         g.connect ({ { t.stripNode, 0 }, { t.rackNode, 0 } });
-        g.connect ({ { t.rackNode, 0 }, { t.node, 0 } });
-        g.connect ({ { t.rackNode, 0 }, { t.sendNode, 0 } });
+        g.connect ({ { t.rackNode, 0 }, { t.freezeNode, 0 } });
+        g.connect ({ { t.freezeNode, 0 }, { t.node, 0 } });
+        g.connect ({ { t.freezeNode, 0 }, { t.sendNode, 0 } });
         g.connect ({ { t.node, 0 }, { t.sendNode, 1 } });
         t.srcPair = bay.addPair ({ "", { t.srcNode, 0 }, { t.stripNode, 0 }, mdaw::Normal::normalled });
         t.outPair = bay.addPair ({ "", { t.node, 0 }, { mixSum, 0 }, mdaw::Normal::normalled });
@@ -274,7 +282,7 @@ struct Console
         if (i < 0 || i >= (int) instruments.size()) return;
         auto& t = instruments[(size_t) i];
         bay.removePair (t.srcPair); bay.removePair (t.outPair);
-        for (int id : { t.srcNode, t.stripNode, t.rackNode, t.node, t.sendNode }) engine.graph().remove (id);
+        for (int id : { t.srcNode, t.stripNode, t.rackNode, t.node, t.sendNode, t.freezeNode }) engine.graph().remove (id);
         bay.dropDeadCords();
         instruments.erase (instruments.begin() + i);
         renumber();
@@ -400,10 +408,49 @@ struct Console
     // message thread, from a timer: frees insert units the audio thread has let go of
     void collect()
     {
-        for (auto& s : sections) for (auto& c : s.channels) c.rack->collect();
+        for (auto& s : sections) for (auto& c : s.channels) { c.rack->collect(); c.freeze->collect(); }
         for (auto& b : buses) { b.rack->collect(); b.freeze->collect(); }
         for (auto& u : outboard) u.rack->collect();
-        for (auto& t : instruments) { t.src->collect(); t.rack->collect(); }
+        for (auto& t : instruments) { t.src->collect(); t.rack->collect(); t.freeze->collect(); }
+        for (auto* f : freezes()) f->updateLoop();
+    }
+
+    // ---- freezing: a bus, a channel or an instrument track rendered to a file that plays in place of its plugins ----
+    struct FreezeRef { enum Kind { bus, channel, instrument } kind = bus; int index = 0; };   // channel: across all sections
+    struct FreezeTarget
+    {
+        std::string name;
+        FreezePlayer* player = nullptr;
+        std::vector<mdaw::Processor*> bypass;   // what the file replaces
+    };
+    FreezeTarget target (FreezeRef r)
+    {
+        FreezeTarget t;
+        if (r.kind == FreezeRef::bus && r.index >= 0 && r.index < (int) buses.size())
+        {
+            auto& b = buses[(size_t) r.index];
+            t = { b.name.empty() ? "Aux " + std::to_string (r.index + 1) : b.name, b.freeze.get(), { b.strip.get(), b.rack.get() } };
+        }
+        else if (r.kind == FreezeRef::channel)
+        {
+            auto all = allChannels();
+            if (r.index >= 0 && r.index < (int) all.size())
+                t = { "Track " + std::to_string (r.index + 1), all[(size_t) r.index]->freeze.get(), { all[(size_t) r.index]->strip.get(), all[(size_t) r.index]->rack.get() } };
+        }
+        else if (r.kind == FreezeRef::instrument && r.index >= 0 && r.index < (int) instruments.size())
+        {
+            auto& i = instruments[(size_t) r.index];
+            t = { i.name, i.freeze.get(), { i.src.get(), i.strip.get(), i.rack.get() } };
+        }
+        return t;
+    }
+    std::vector<FreezePlayer*> freezes()
+    {
+        std::vector<FreezePlayer*> v;
+        for (auto& s : sections) for (auto& c : s.channels) v.push_back (c.freeze.get());
+        for (auto& b : buses) v.push_back (b.freeze.get());
+        for (auto& t : instruments) v.push_back (t.freeze.get());
+        return v;
     }
 
 private:
@@ -418,6 +465,7 @@ private:
         engine.graph().remove (ch.rackNode);
         engine.graph().remove (ch.sendNode);
         engine.graph().remove (ch.tapeNode);
+        engine.graph().remove (ch.freezeNode);
         bay.dropDeadCords();
     }
 

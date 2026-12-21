@@ -12,6 +12,26 @@ struct Transport
     std::atomic<uint32_t> blocks { 0 };      // audio blocks processed, for hand-shakes with the message thread
     std::atomic<double> sampleRate { 48000.0 };
 
+    // the loop / render area on the reel, in samples; while loopOn and playing, the tape jumps from loopEnd back to
+    // loopStart (not while recording)
+    std::atomic<bool> loopOn { false };
+    std::atomic<int64_t> loopStart { 0 }, loopEnd { 0 };
+    bool hasArea() const { return loopEnd.load() > loopStart.load(); }
+    bool looping() const { return loopOn.load() && state.load() == playing && hasArea(); }
+
+    // audio thread: how much of a block of n can run before the loop end (n if the block does not cross it)
+    int untilLoopEnd (int n) const
+    {
+        if (! looping()) return n;
+        const int64_t p = position.load(), e = loopEnd.load();
+        return p < e && p + n > e ? (int) (e - p) : n;
+    }
+    // audio thread, after advance: the jump back
+    void wrapLoop (int64_t blockStart)
+    {
+        if (looping() && blockStart < loopEnd.load() && position.load() >= loopEnd.load()) position = loopStart.load();
+    }
+
     // audio thread, after the engine has run the block
     void advance (int n)
     {

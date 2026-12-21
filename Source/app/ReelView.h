@@ -26,9 +26,10 @@
 class ReelContent final : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr int kRuler = 26, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
+    static constexpr int kLoopBar = 14, kRuler = 40, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
     std::function<void()> onTogglePlay;
     std::function<void (MidiTrack&, uint64_t clipId)> onEditClip;   // open the piano roll
+    std::function<void()> onBounceArea, onLoopChanged;               // the loop bar's menu, and any change to the area
 
     explicit ReelContent (TapeDeck& d) : deck (d), cache (64)
     {
@@ -121,9 +122,26 @@ public:
             drawTake (g, *drag.take, lane, true, true, true, p.start, p.end, p.fadeIn, p.fadeOut, off);
         }
 
-        // ruler
-        auto ruler = juce::Rectangle<int> (vis.getX(), 0, vis.getWidth(), kRuler);
+        // the loop / render area, lit across the lanes while the loop is on
+        auto& tp = deck.transport;
+        const bool area = tp.hasArea(), loopOn = tp.loopOn.load();
+        const float ax0 = xOf (tp.loopStart.load()), ax1 = xOf (tp.loopEnd.load());
+        if (area && loopOn) { g.setColour (juce::Colour (0x14e8c547)); g.fillRect (ax0, (float) vis.getY(), ax1 - ax0, (float) vis.getHeight()); }
+
+        // ruler (it stays at the top while the tracks scroll), with the loop bar above the times
+        const int top = vis.getY();
+        auto ruler = juce::Rectangle<int> (vis.getX(), top, vis.getWidth(), kRuler);
         g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (ruler);
+        g.setColour (juce::Colour (0xff202326)); g.fillRect (vis.getX(), top, vis.getWidth(), kLoopBar);
+        if (area)
+        {
+            auto band = juce::Rectangle<float> (ax0, (float) top + 1, std::max (2.0f, ax1 - ax0), (float) kLoopBar - 2);
+            g.setColour (loopOn ? juce::Colour (0xffd8b23f) : juce::Colour (0xff6c6550));
+            g.fillRoundedRectangle (band, 2);
+            g.setColour (juce::Colour (0xff17191c));
+            g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+            g.drawText (loopOn ? "LOOP" : "AREA", band.reduced (4, 0).toNearestInt(), juce::Justification::centredLeft, false);
+        }
         g.setColour (juce::Colour (0xff8e959d)); g.setFont (juce::FontOptions (11.0f));
         const double step = pps >= 80 ? 1 : pps >= 30 ? 5 : pps >= 10 ? 10 : 30;
         const double s0 = std::floor ((double) sampleAt ((float) vis.getX()) / sr() / step) * step;
@@ -131,9 +149,9 @@ public:
         {
             const float x = xOf ((int64_t) (s * sr()));
             if (x < (float) kNames) continue;
-            g.drawVerticalLine ((int) x, (float) kRuler - 8, (float) kRuler);
+            g.drawVerticalLine ((int) x, (float) (top + kRuler - 8), (float) (top + kRuler));
             const int m = (int) (s / 60), sec = (int) s % 60;
-            g.drawText (juce::String (m) + ":" + juce::String (sec).paddedLeft ('0', 2), (int) x + 3, 2, 60, 14, juce::Justification::left);
+            g.drawText (juce::String (m) + ":" + juce::String (sec).paddedLeft ('0', 2), (int) x + 3, top + kLoopBar + 2, 60, 14, juce::Justification::left);
         }
 
         // playhead
@@ -158,13 +176,17 @@ public:
             g.setColour (midis[(size_t) i].track->armed.load() ? juce::Colour (0xffff6b5e) : juce::Colour (0xff8fd6a0));
             g.drawFittedText (juce::String (midis[(size_t) i].name) + "\nMIDI", r, juce::Justification::centredLeft, 2);
         }
-        g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (vis.getX(), 0, kNames, kRuler);
+        g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (vis.getX(), top, kNames, kRuler);
+        g.setColour (juce::Colour (0xff8e959d)); g.setFont (juce::FontOptions (10.0f));
+        g.drawText ("loop / render", vis.getX() + 4, top, kNames - 6, kLoopBar, juce::Justification::centredLeft);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
         grabKeyboardFocus();
-        if (e.y < kRuler) { scrubbing = true; deck.locate (sampleAt ((float) e.x)); repaint(); return; }
+        const int top = visibleArea().getY();
+        if (e.y < top + kLoopBar && e.x >= visibleArea().getX() + kNames) { loopMouseDown (e); return; }
+        if (e.y < top + kRuler) { scrubbing = true; deck.locate (sampleAt ((float) e.x)); repaint(); return; }
 
         if (laneAt (e.position.y) >= tapeLanes() && e.position.x >= (float) (visibleArea().getX() + kNames))
         {
@@ -188,6 +210,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (scrubbing) { deck.locate (sampleAt ((float) e.x)); repaint(); return; }
+        if (loopDrag.active) { loopMouseDrag (e); return; }
         if (clipDrag.clip != nullptr)
         {
             if (! clipDrag.active && e.getDistanceFromDragStart() < 3) return;
@@ -209,6 +232,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override
     {
         scrubbing = false;
+        if (loopDrag.active) { loopDrag = {}; if (onLoopChanged) onLoopChanged(); repaint(); return; }
         if (clipDrag.clip != nullptr)
         {
             if (clipDrag.active)
@@ -252,6 +276,12 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
+        if (e.y < visibleArea().getY() + kLoopBar)
+        {
+            auto& t = deck.transport;
+            if (t.hasArea()) { t.loopOn = ! t.loopOn.load(); if (onLoopChanged) onLoopChanged(); repaint(); }
+            return;
+        }
         if (const auto ch = findClip (e.position); ch.clip != nullptr)
         {
             clipDrag = {};
@@ -383,6 +413,80 @@ private:
     TapeTrack* selectedTrack = nullptr;
     Drag drag;
 
+    // ---- the loop / render bar ----
+    struct LoopDrag { bool active = false; enum Mode { create, move, left, right } mode = create; int64_t down = 0, start = 0, end = 0; };
+    LoopDrag loopDrag;
+
+    int64_t beatSamples() const { return (int64_t) std::llround (60.0 / std::clamp (HostPlayHead::get().bpm.load(), 20.0, 400.0) * sr()); }
+    int64_t snapSample (int64_t s, bool free) const
+    {
+        if (free) return std::max<int64_t> (0, s);
+        const int64_t b = std::max<int64_t> (1, beatSamples());
+        return std::max<int64_t> (0, (int64_t) std::llround ((double) s / (double) b) * b);
+    }
+
+    void loopMouseDown (const juce::MouseEvent& e)
+    {
+        auto& t = deck.transport;
+        const float x0 = xOf (t.loopStart.load()), x1 = xOf (t.loopEnd.load());
+        const bool area = t.hasArea();
+        if (e.mods.isPopupMenu()) { loopMenu(); return; }
+        loopDrag = {};
+        loopDrag.active = true;
+        loopDrag.down = sampleAt ((float) e.x);
+        loopDrag.start = t.loopStart.load(); loopDrag.end = t.loopEnd.load();
+        if (area && std::abs ((float) e.x - x0) < (float) kEdge) loopDrag.mode = LoopDrag::left;
+        else if (area && std::abs ((float) e.x - x1) < (float) kEdge) loopDrag.mode = LoopDrag::right;
+        else if (area && (float) e.x > x0 && (float) e.x < x1) loopDrag.mode = LoopDrag::move;
+        else loopDrag.mode = LoopDrag::create;
+    }
+
+    void loopMouseDrag (const juce::MouseEvent& e)
+    {
+        auto& t = deck.transport;
+        const bool free = e.mods.isAltDown();
+        const int64_t at = sampleAt ((float) e.x);
+        const int64_t minLen = std::max<int64_t> (64, free ? 64 : beatSamples());
+        int64_t a = loopDrag.start, b = loopDrag.end;
+        switch (loopDrag.mode)
+        {
+            case LoopDrag::create:
+            {
+                const int64_t p = snapSample (loopDrag.down, free), q = snapSample (at, free);
+                a = std::min (p, q); b = std::max (p, q);
+                if (b - a < minLen) return;
+                break;
+            }
+            case LoopDrag::move:
+            {
+                const int64_t len = loopDrag.end - loopDrag.start;
+                a = snapSample (std::max<int64_t> (0, loopDrag.start + (at - loopDrag.down)), free); b = a + len;
+                break;
+            }
+            case LoopDrag::left:  a = std::min (snapSample (at, free), loopDrag.end - minLen); break;
+            case LoopDrag::right: b = std::max (snapSample (at, free), loopDrag.start + minLen); break;
+        }
+        t.loopEnd = std::max<int64_t> (a, b);   // end first: the audio thread never sees an area that runs backwards
+        t.loopStart = std::max<int64_t> (0, a);
+        repaint();
+    }
+
+    void loopMenu()
+    {
+        auto& t = deck.transport;
+        juce::PopupMenu m;
+        m.addItem ("Loop on", t.hasArea(), t.loopOn.load(), [this] { deck.transport.loopOn = ! deck.transport.loopOn.load(); if (onLoopChanged) onLoopChanged(); repaint(); });
+        m.addItem ("Bounce this area to a WAV...", t.hasArea() && ! deck.isRolling(), false, [this] { if (onBounceArea) onBounceArea(); });
+        m.addSeparator();
+        m.addItem ("Clear the area", t.hasArea(), false, [this]
+        {
+            deck.transport.loopOn = false; deck.transport.loopStart = 0; deck.transport.loopEnd = 0;
+            if (onLoopChanged) onLoopChanged();
+            repaint();
+        });
+        m.showMenuAsync (juce::PopupMenu::Options());
+    }
+
     // ---- MIDI lanes ----
     struct ClipHit { MidiClip* clip = nullptr; MidiTrack* track = nullptr; int lane = -1; Zone zone = Zone::none; };
     struct ClipDrag
@@ -399,7 +503,7 @@ private:
     int tapeLanes() const { return (int) deck.trackList().size(); }
     int lanes() const { return tapeLanes() + (int) deck.midiList().size(); }
     int laneAt (float y) const { return (int) std::floor ((y - (float) kRuler) / (float) kLane); }
-    double bps() const { return std::max (1e-12, deck.beatsPerSample()); }
+    double bps() const { return std::clamp (HostPlayHead::get().bpm.load(), 20.0, 400.0) / 60.0 / std::max (1.0, sr()); }
     float xOfBeat (double b) const { return xOf ((int64_t) std::llround (b / bps())); }
     double beatAt (float x) const { return std::max (0.0, (double) (x - (float) kNames) / pps * sr() * bps()); }
     static double beatsPerBar() { auto& ph = HostPlayHead::get(); return std::max (1, ph.numerator.load()) * 4.0 / std::max (1, ph.denominator.load()); }
@@ -408,7 +512,7 @@ private:
     ClipHit findClip (juce::Point<float> p)
     {
         ClipHit h;
-        if (p.y < (float) kRuler || p.x < (float) (visibleArea().getX() + kNames)) return h;
+        if (p.y < (float) (visibleArea().getY() + kRuler) || p.x < (float) (visibleArea().getX() + kNames)) return h;
         const int m = laneAt (p.y) - tapeLanes();
         auto& midis = deck.midiList();
         if (m < 0 || m >= (int) midis.size()) return h;
@@ -630,7 +734,7 @@ private:
     Hit findTake (juce::Point<float> p)
     {
         Hit h;
-        if (p.y < (float) kRuler || p.x < (float) (visibleArea().getX() + kNames)) return h;
+        if (p.y < (float) (visibleArea().getY() + kRuler) || p.x < (float) (visibleArea().getX() + kNames)) return h;
         const int lane = (int) ((p.y - (float) kRuler) / (float) kLane);
         auto& tracks = deck.trackList();
         if (lane < 0 || lane >= (int) tracks.size()) return h;
@@ -703,7 +807,8 @@ public:
         addAndMakeVisible (viewport);
         hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click: bring to top.  "
                       "S split, M mute, Delete remove.  Ctrl + wheel zooms.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
-                      "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.", juce::dontSendNotification);
+                      "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.  "
+                      "Top bar: drag to set the loop / render area, double-click it to loop, right-click to bounce.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
         hint.setFont (juce::FontOptions (12.0f));
         addAndMakeVisible (hint);

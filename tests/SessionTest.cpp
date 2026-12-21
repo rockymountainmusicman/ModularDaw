@@ -108,7 +108,7 @@ static std::vector<float> playFromTop (Console& c, int blocks)
     c.engine.prepare (48000.0, N);
     c.commit();
     c.deck.setReadTimeouts (5000);
-    for (auto& b : c.buses) if (auto* r = dynamic_cast<juce::BufferingAudioReader*> (b.freeze->currentReader())) r->setReadTimeout (5000);
+    for (auto* f : c.freezes()) if (auto* r = dynamic_cast<juce::BufferingAudioReader*> (f->currentReader())) r->setReadTimeout (5000);
     std::vector<float> zeros (N, 0.0f), l (N), r (N), all;
     std::vector<const float*> in (Console::kDeviceInputs, zeros.data());
     float* out[] = { l.data(), r.data() };
@@ -389,6 +389,96 @@ static void midiClips (const juce::File& dir)
     }
 }
 
+// the loop jumps back on the exact sample and the tape plays straight on after the jump; a bounce writes the mix of
+// the area; a channel freeze plays like the live channel and comes back from a session
+static void loopBounceFreeze (const juce::File& dir, const juce::File& take, const juce::File& ir)
+{
+    {
+        Transport t;
+        t.loopStart = 1000; t.loopEnd = 5000; t.loopOn = true; t.state = Transport::playing; t.position = 4900;
+        const int part = t.untilLoopEnd (256);
+        t.advance (part); t.wrapLoop (4900);
+        CHECK (part == 100 && t.position.load() == 1000, "loop wraps on the sample (%d, %lld)", part, (long long) t.position.load());
+        t.state = Transport::recording; t.position = 4900;
+        CHECK (t.untilLoopEnd (256) == 256, "no loop while recording");
+    }
+    const auto file = dir.getChildFile ("loop.mdaw");
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, 256);
+        c.deck.transport.sampleRate = 48000.0;
+        c.deck.setFolder (dir.getChildFile ("Reel 1"));
+        auto& ch = c.sections[0].channels[0];
+        auto tk = c.deck.restoreTake (take, 0, 0, 48000, 0, 0, false);
+        auto list = std::make_shared<TakeList>(); list->takes.push_back (tk); ch.tape->publish (list);
+        ch.rack->set (0, std::make_shared<IrUnit> (ir));
+        for (int k = 0; k < 20; ++k) { ch.tape->collect(); ch.rack->collect(); playFromTop (c, 1); }
+
+        // loop [24000, 36000): blocks as the audio callback runs them
+        auto& t = c.deck.transport;
+        t.loopStart = 24000; t.loopEnd = 36000; t.loopOn = true;
+        c.deck.collect();   // reads the loop start into memory
+        for (int k = 0; k < 5; ++k) { ch.tape->loopCache.collect(); c.deck.collect(); }
+        constexpr int N = 256;
+        std::vector<float> zeros (N, 0.0f), l (N), r (N);
+        std::vector<const float*> in (Console::kDeviceInputs, zeros.data());
+        t.position = 30000; t.state = Transport::playing;
+        int wraps = 0; float minAfter = 1.0f;
+        for (int k = 0; k < 100; ++k)
+        {
+            for (int done = 0; done < N;)
+            {
+                const int part = t.untilLoopEnd (N - done);
+                float* out[] = { l.data() + done, r.data() + done };
+                std::vector<const float*> ins (in.size()); for (size_t i = 0; i < in.size(); ++i) ins[i] = zeros.data();
+                const int64_t at = t.position.load();
+                c.engine.process (ins.data(), (int) ins.size(), out, 2, part);
+                t.advance (part); t.wrapLoop (at);
+                if (t.position.load() < at) ++wraps;
+                done += part;
+            }
+            if (wraps > 0) for (float v : l) minAfter = std::min (minAfter, std::abs (v));
+        }
+        t.state = Transport::stopped;
+        CHECK (wraps >= 2 && minAfter > 0.05f, "loop plays on after the jump (%d wraps, quietest %g)", wraps, minAfter);
+
+        // bounce the area
+        MixBounce mb (c, 24000, 36000, 0.0, dir.getChildFile ("Bounces/area.wav"));
+        juce::String err;
+        CHECK (mb.start (err) && mb.run() && mb.finish (err), "bounce: %s", err.toRawUTF8());
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (mb.output().createInputStream().release(), true));
+            CHECK (rd != nullptr && rd->lengthInSamples == 12000 && rd->numChannels == 2 && rd->bitsPerSample == 24 && mb.peakLevel() > 0.05f,
+                   "bounce is the area, stereo 24-bit (%lld samples, peak %g)", rd != nullptr ? (long long) rd->lengthInSamples : -1LL, mb.peakLevel());
+        }
+        CHECK (t.loopOn.load() && t.state.load() == Transport::stopped, "the bounce leaves the loop and transport as they were");
+
+        // freeze the channel
+        t.loopOn = false;
+        const auto live = playFromTop (c, 200);
+        FreezeRender fr (c, { Console::FreezeRef::channel, 0 }, 0.5);
+        CHECK (fr.start (err) && fr.run() && fr.finish (err), "channel freeze: %s", err.toRawUTF8());
+        CHECK (ch.freeze->frozen() && ch.strip->bypassed.load() && ch.rack->bypassed.load(), "channel frozen, strip and inserts bypassed");
+        for (int k = 0; k < 20; ++k) { ch.freeze->collect(); playFromTop (c, 1); }
+        const auto frozen = playFromTop (c, 200);
+        float diff = 0, peak = 0;
+        for (size_t i = 0; i < live.size(); ++i) { diff = std::max (diff, std::abs (live[i] - frozen[i])); peak = std::max (peak, std::abs (live[i])); }
+        CHECK (peak > 0.05f && diff < 1e-5f, "frozen channel plays like the live channel (peak %g, difference %g)", peak, diff);
+        t.loopOn = true;
+        CHECK (session::save (c, host, file, err), "save loop and freeze: %s", err.toRawUTF8());
+    }
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, 256);
+        juce::String err; juce::StringArray warnings;
+        CHECK (session::load (c, host, file, err, warnings) && warnings.isEmpty(), "load loop and freeze: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
+        auto& t = c.deck.transport;
+        CHECK (t.loopOn.load() && t.loopStart.load() == 24000 && t.loopEnd.load() == 36000, "loop area restored");
+        CHECK (c.sections[0].channels[0].freeze->frozen() && c.sections[0].channels[0].rack->bypassed.load(), "channel still frozen after open");
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -460,6 +550,7 @@ int main()
     }
     trackCopy (ir);
     freezeBus (dir, take, ir);
+    loopBounceFreeze (dir, take, ir);
     outboard (dir);
     instruments (dir);
     midiClips (dir);

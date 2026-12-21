@@ -98,6 +98,7 @@ target_sources(ModularDAW PRIVATE
     Source/app/Transport.h
     Source/app/MidiTrack.h
     Source/app/MidiEditor.h
+    Source/app/Backdrop.h
     Source/engine/GraphiteE.h
     Source/engine/Handoff.h
     Source/engine/Resampler.h

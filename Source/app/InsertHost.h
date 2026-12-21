@@ -67,7 +67,8 @@ public:
     }
 
     // ---- instrument tracks ----
-    void showInstrumentMenu (InstrumentNode& node, juce::Component& anchor)
+    // extra: more items at the end (the track's freeze)
+    void showInstrumentMenu (InstrumentNode& node, juce::Component& anchor, const std::function<void (juce::PopupMenu&)>& extra = {})
     {
         auto unit = node.unit();
         juce::PopupMenu m, recent;
@@ -86,6 +87,7 @@ public:
         }
         m.addItem ("VST3 instrument...", [this, &node] { chooseVst3File ([this, &node] (const juce::PluginDescription& d) { loadInstrument (node, d); }); });
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent instruments", recent);
+        if (extra) extra (m);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
     }
 
@@ -102,12 +104,12 @@ public:
 
     void setInstrument (InstrumentNode& node, std::shared_ptr<Vst3Unit> u)
     {
-        if (auto old = node.unit()) windows.erase (old.get());   // the editor goes before its plugin
+        if (auto old = node.unit()) dropEditors (old.get());   // the editor goes before its plugin
         node.setUnit (std::move (u));
         changed();
     }
 
-    void forget (const InstrumentNode& node) { if (auto u = node.unit()) windows.erase (u.get()); }
+    void forget (const InstrumentNode& node) { if (auto u = node.unit()) dropEditors (u.get()); }
 
     // a VST3 plugin from a session's <Insert kind="VST3"> element
     std::shared_ptr<Vst3Unit> makeVst3 (const juce::XmlElement& x, double sr, int block, juce::String& err)
@@ -200,12 +202,34 @@ public:
         return {};
     }
 
-    void closeAll() { windows.clear(); }
+    void closeAll()
+    {
+        windows.clear();
+        auto closers = std::move (embedded);
+        embedded.clear();
+        for (auto& [u, f] : closers) f();
+    }
+
+    // a unit's editor shown inside another window (the rack): close() is called before the unit can go, and the
+    // caller must call release() when it closes the editor itself
+    std::unique_ptr<juce::Component> makeEditor (InsertUnit& unit)
+    {
+        if (auto* v = dynamic_cast<Vst3Unit*> (&unit))
+        {
+            crashlog::step (v->name() + ": opening its window");
+            juce::AudioProcessorEditor* ed = v->plugin->hasEditor() ? v->plugin->createEditorIfNeeded() : nullptr;
+            if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*v->plugin);
+            return std::unique_ptr<juce::Component> (ed);
+        }
+        return std::make_unique<Settings> (unit);
+    }
+    void embed (InsertUnit* unit, std::function<void()> close) { dropEditors (unit); embedded[unit] = std::move (close); }
+    void release (InsertUnit* unit) { embedded.erase (unit); }
 
     // closes windows of units that are no longer in any slot (called when channels are removed)
     void forget (const InsertRack& rack)
     {
-        for (auto& u : rack.units()) if (u != nullptr) windows.erase (u.get());
+        for (auto& u : rack.units()) if (u != nullptr) dropEditors (u.get());
     }
 
 private:
@@ -213,6 +237,14 @@ private:
     juce::KnownPluginList known;
     std::unique_ptr<juce::FileChooser> chooser;
     std::map<InsertUnit*, std::unique_ptr<juce::DocumentWindow>> windows;
+    std::map<InsertUnit*, std::function<void()>> embedded;
+
+    // every editor of a unit goes, its own window and one shown in the rack (before the unit itself can go)
+    void dropEditors (InsertUnit* u)
+    {
+        windows.erase (u);
+        if (auto it = embedded.find (u); it != embedded.end()) { auto f = std::move (it->second); embedded.erase (it); f(); }
+    }
     std::map<juce::String, juce::File> lastFolder;
 
     static juce::File dataFolder()
@@ -230,7 +262,7 @@ private:
 
     void replace (InsertRack& rack, int slot, std::shared_ptr<InsertUnit> u)
     {
-        if (auto old = rack.units()[(size_t) slot]) windows.erase (old.get());   // an editor must go before its plugin
+        if (auto old = rack.units()[(size_t) slot]) dropEditors (old.get());   // an editor must go before its plugin
         rack.set (slot, std::move (u));
         changed();
     }
@@ -395,18 +427,11 @@ public:
     {
         auto* key = unit.get();
         if (auto it = windows.find (key); it != windows.end()) { it->second->toFront (true); return; }
+        if (auto it = embedded.find (key); it != embedded.end()) dropEditors (key);   // one editor at a time
 
-        std::unique_ptr<juce::Component> content;
-        if (auto* v = dynamic_cast<Vst3Unit*> (key))
-        {
-            crashlog::step (v->name() + ": opening its window");
-            juce::AudioProcessorEditor* ed = v->plugin->hasEditor() ? v->plugin->createEditorIfNeeded() : nullptr;
-            if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*v->plugin);
-            content.reset (ed);
-        }
-        else content = std::make_unique<Settings> (*key);
+        auto content = makeEditor (*key);
 
-        auto w = std::make_unique<Window> (unit->kind() + ": " + unit->name(), [this, key] { windows.erase (key); });
+        auto w = std::make_unique<Window> (unit->kind() + ": " + unit->name(), [this, key] { dropEditors (key); });
         w->setContentOwned (content.release(), true);
         w->setResizable (false, false);
         w->centreWithSize (w->getWidth(), w->getHeight());

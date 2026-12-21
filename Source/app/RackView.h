@@ -34,6 +34,7 @@ class RackUnitView final : public juce::Component
 public:
     std::function<void (int index, int dir)> onMove;
     std::function<void (int index)> onRemove;
+    std::function<void (std::shared_ptr<InsertUnit>)> onEdit;   // show the unit's editor (in the rack window)
 
     RackUnitView (Console::Outboard& o, InsertHost& h, int idx) : out (o), host (h), index (idx)
     {
@@ -80,7 +81,7 @@ public:
             if (unit->kind() == "VST3")
             {
                 edit.setTooltip ("Open the plugin's own window");
-                edit.onClick = [this] { host.openWindow (unit); };
+                edit.onClick = [this] { if (onEdit) onEdit (unit); else host.openWindow (unit); };
                 addAndMakeVisible (edit);
             }
             const juce::Colour caps[] = { graphite::red, graphite::grey, graphite::blue, graphite::green };
@@ -187,6 +188,7 @@ class RackView final : public juce::Component
 {
 public:
     std::function<void()> onChange;   // units added, removed or moved: the console and patchbay rebuild
+    std::function<void (std::shared_ptr<InsertUnit>)> onEdit;
 
     RackView (Console& c, InsertHost& h) : console (c), host (h)
     {
@@ -208,6 +210,7 @@ public:
         {
             auto v = std::make_unique<RackUnitView> (console.outboard[(size_t) i], host, i);
             v->onMove = [this] (int idx, int dir) { console.moveOutboard (idx, dir); changed(); };
+            v->onEdit = [this] (std::shared_ptr<InsertUnit> u) { if (onEdit) onEdit (std::move (u)); else host.openWindow (u); };
             v->onRemove = [this] (int idx)
             {
                 host.forget (*console.outboard[(size_t) idx].rack);

@@ -14,6 +14,7 @@
 // without locks and freed on the message thread.
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "engine/Graph.h"
+#include "engine/Handoff.h"
 #include "Transport.h"
 #include "MidiTrack.h"
 
@@ -83,10 +84,26 @@ public:
         }
     }
 
+    // the first seconds after the loop start, read ahead into memory: the disk readers buffer forward from where the
+    // tape is, so after the jump back they would come up empty
+    struct LoopCache
+    {
+        const TakeList* list = nullptr;   // the takes it was read for
+        int64_t from = 0, to = 0;
+        struct Part { const Take* take; int64_t base; std::vector<float> samples; };   // samples from tape position base
+        std::vector<Part> parts;
+    };
+    mdaw::Handoff<LoopCache> loopCache;
+    // message thread: what the cache was built for
+    std::shared_ptr<TakeList> cachedFor;
+    int64_t cachedFrom = -1, cachedTo = -1;
+
     void process (const mdaw::StereoBuf* in, mdaw::StereoBuf* out, int n) override
     {
         if (retired.load() == nullptr)
             if (auto* p = pending.exchange (nullptr)) { retired.store (active); active = p; }
+        const LoopCache* lc = loopCache.current();
+        if (lc != nullptr && (active == nullptr || lc->list != active->list.get())) lc = nullptr;
 
         const int st = transport.state.load();
         const int64_t pos = transport.position.load();
@@ -118,7 +135,17 @@ public:
             if (b <= a || t->reader == nullptr || t->muted.load()) continue;
             const int count = (int) (b - a);
             float* dest[1] = { scratch.data() };
-            t->reader->read (dest, 1, t->offset + (a - t->start), count);
+            const LoopCache::Part* part = nullptr;
+            if (lc != nullptr && a >= lc->from && b <= lc->to)
+                for (auto& pt : lc->parts) if (pt.take == t.get() && a >= pt.base && b <= pt.base + (int64_t) pt.samples.size()) part = &pt;
+            if (part != nullptr)
+            {
+                std::memcpy (scratch.data(), part->samples.data() + (a - part->base), sizeof (float) * (size_t) count);
+                // keep the disk reader buffering from where the memory runs out
+                const int64_t resume = part->base + (int64_t) part->samples.size();
+                if (resume < t->end()) { float one[1]; float* o1[1] = { one }; t->reader->read (o1, 1, t->offset + (resume - t->start), 1); }
+            }
+            else t->reader->read (dest, 1, t->offset + (a - t->start), count);
             float* o = out[0].l + (a - pos);
             const bool fading = (t->fadeIn > 0 && a - t->start < t->fadeIn) || (t->fadeOut > 0 && t->end() - b < t->fadeOut);
             if (! fading) std::memcpy (o, scratch.data(), sizeof (float) * (size_t) count);
@@ -360,7 +387,8 @@ public:
 
     void collect()
     {
-        for (auto& t : tracks) t.track->collect();
+        for (auto& t : tracks) { t.track->collect(); t.track->loopCache.collect(); }
+        updateLoopCaches();
         for (auto& m : midiTracks) m.track->collect();
     }
 
@@ -372,6 +400,36 @@ private:
     juce::File folder;
 
 public:
+    // message thread: reads the start of the loop area into memory for each tape track whose takes or loop changed
+    void updateLoopCaches()
+    {
+        const bool on = transport.loopOn.load() && transport.hasArea();
+        const int64_t from = on ? transport.loopStart.load() : -1;
+        const int64_t to = on ? std::min (transport.loopEnd.load(), from + (int64_t) (3.0 * transport.sampleRate.load())) : -1;
+        for (auto& r : tracks)
+        {
+            auto& tr = *r.track;
+            if (tr.cachedFor == tr.takes && tr.cachedFrom == from && tr.cachedTo == to) continue;
+            tr.cachedFor = tr.takes; tr.cachedFrom = from; tr.cachedTo = to;
+            auto c = std::make_shared<TapeTrack::LoopCache>();
+            c->list = tr.takes.get(); c->from = from; c->to = to;
+            if (on)
+                for (auto& t : tr.takes->takes)
+                {
+                    const int64_t a = std::max (from, t->start), b = std::min (to, t->end());
+                    if (b <= a) continue;
+                    juce::WavAudioFormat wav;
+                    std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (t->file.createInputStream().release(), true));
+                    if (rd == nullptr) continue;
+                    TapeTrack::LoopCache::Part p { t.get(), a, std::vector<float> ((size_t) (b - a)) };
+                    float* d[1] = { p.samples.data() };
+                    rd->read (d, 1, t->offset + (a - t->start), (int) (b - a));
+                    c->parts.push_back (std::move (p));
+                }
+            tr.loopCache.publish (c);
+        }
+    }
+
     // the session folder's "Reel 1", made on first use
     void ensureFolder()
     {

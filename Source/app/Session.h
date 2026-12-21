@@ -64,6 +64,9 @@ namespace session
         root.setAttribute ("bpm", HostPlayHead::get().bpm.load());
         root.setAttribute ("timeSig", juce::String (HostPlayHead::get().numerator.load()) + "/" + juce::String (HostPlayHead::get().denominator.load()));
         root.setAttribute ("reel", c.deck.reelFolder().getRelativePathFrom (dir));
+        root.setAttribute ("loopStart", juce::String (c.deck.transport.loopStart.load()));
+        root.setAttribute ("loopEnd", juce::String (c.deck.transport.loopEnd.load()));
+        root.setAttribute ("loopOn", c.deck.transport.loopOn.load());
 
         for (auto& s : c.sections)
         {
@@ -72,6 +75,7 @@ namespace session
             for (auto& ch : s.channels)
             {
                 auto* cx = sx->createNewChildElement ("Channel");
+                if (ch.freeze->frozen()) cx->setAttribute ("frozen", ch.freeze->file.getRelativePathFrom (dir));
                 ch.strip->visit (Writer { *cx->createNewChildElement ("Strip") });
                 auto* fx = cx->createNewChildElement ("Fader");
                 fx->setAttribute ("db", ch.dsp->faderDb.load()); fx->setAttribute ("pan", ch.dsp->pan.load()); fx->setAttribute ("mute", ch.dsp->mute.load());
@@ -108,6 +112,7 @@ namespace session
             auto* ix = root.createNewChildElement ("Instrument");
             ix->setAttribute ("name", juce::String (t.name));
             ix->setAttribute ("listening", t.src->listening.load());
+            if (t.freeze->frozen()) ix->setAttribute ("frozen", t.freeze->file.getRelativePathFrom (dir));
             for (auto& clip : t.src->midi.list().clips) midixml::save (*clip, *ix);
             if (auto u = t.src->unit())
             {
@@ -157,6 +162,8 @@ namespace session
             HostPlayHead::get().denominator = std::max (1, sig.fromFirstOccurrenceOf ("/", false, false).getIntValue());
         }
 
+        std::vector<std::pair<Console::FreezeRef, juce::File>> frozen;   // applied once every track is in
+        int channelIndex = 0;
         for (auto* sx : root->getChildWithTagNameIterator ("Section"))
         {
             const int count = sx->getNumChildElements() == 0 ? 0 : [&] { int n = 0; for (auto* x : sx->getChildWithTagNameIterator ("Channel")) { (void) x; ++n; } return n; }();
@@ -166,6 +173,8 @@ namespace session
             for (auto* cx : sx->getChildWithTagNameIterator ("Channel"))
             {
                 auto& ch = sec.channels[(size_t) k++];
+                if (cx->hasAttribute ("frozen")) frozen.push_back ({ { Console::FreezeRef::channel, channelIndex }, dir.getChildFile (cx->getStringAttribute ("frozen")) });
+                ++channelIndex;
                 if (auto* x = cx->getChildByName ("Strip")) ch.strip->visit (Reader { *x });
                 if (auto* x = cx->getChildByName ("Fader"))
                 {
@@ -217,6 +226,8 @@ namespace session
             if (! c.addInstrument (ix->getStringAttribute ("name").toStdString())) break;
             auto& t = c.instruments.back();
             t.src->listening = ix->getBoolAttribute ("listening", true);
+            if (ix->hasAttribute ("frozen"))
+                frozen.push_back ({ { Console::FreezeRef::instrument, (int) c.instruments.size() - 1 }, dir.getChildFile (ix->getStringAttribute ("frozen")) });
             {
                 auto clips = std::make_shared<ClipList>();
                 for (auto* cx : ix->getChildWithTagNameIterator ("Clip")) clips->clips.push_back (midixml::load (*cx));
@@ -257,6 +268,12 @@ namespace session
                 c.bay.patch ({ from, to });
         }
 
+        for (auto& [ref, f] : frozen)
+            if (! FreezeRender::freeze (c, ref, f)) warnings.add (f.getFileName() + ": frozen render not found, the track plays live");
+        c.deck.transport.loopOn = false;
+        c.deck.transport.loopEnd = std::max<int64_t> (0, root->getStringAttribute ("loopEnd").getLargeIntValue());
+        c.deck.transport.loopStart = std::clamp<int64_t> (root->getStringAttribute ("loopStart").getLargeIntValue(), 0, c.deck.transport.loopEnd.load());
+        c.deck.transport.loopOn = root->getBoolAttribute ("loopOn") && c.deck.transport.hasArea();
         c.deck.setFolder (dir.getChildFile (root->getStringAttribute ("reel", "Reel 1")));
         c.deck.locate (root->getStringAttribute ("position").getLargeIntValue());
         const double savedRate = root->getDoubleAttribute ("sampleRate");

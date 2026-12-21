@@ -97,6 +97,19 @@ right edge to trim; drag the small square at a top corner to set that fade. Doub
 of its stack. Right-click for split at the playhead, mute, remove and show the file. Keys: S split, M mute, Delete
 remove, Space play / stop. Ctrl + wheel zooms. Edits never change the WAV files.
 
+### Loop and bounce
+
+The thin bar at the very top of the reel is the **loop / render area**. Drag along it to set the area (it snaps to the
+beat; hold Alt for no snap), drag its middle to move it or an end to change it, double-click it to turn the loop on or
+off, and right-click it to bounce it or clear it. **Loop** in the transport (or L) plays the area over and over: the
+jump back is on the exact sample and the tape, frozen tracks and MIDI play straight on (the first seconds after the
+loop start are held in memory). The loop is ignored while recording. The area and the loop are saved with the session.
+
+**Bounce** in the transport row writes the mix (what the master puts out, bus compressor included) to a 24-bit stereo
+WAV in the session's *Bounces* folder: the loop / render area, or the whole song from the start to the end of the last
+take or clip, with 3 seconds after the end for reverb and delay tails (untick that on the menu). It runs faster than
+real time with a progress bar, and the status line says if the bounce clipped.
+
 ## Aux sends and buses
 
 **+** on the *Aux buses* header (to the right of the sections) adds a bus; **-** removes the last one. Each bus is a
@@ -110,7 +123,7 @@ On the patchbay, **A*n* in** feeds a bus from any top jack (a channel's direct o
 is the bus's output, normalled into the mix; patch it elsewhere to take the bus out of the mix (for example to a
 channel's In to print the reverb to tape).
 
-### Freezing a bus
+### Freezing a bus, a track or an instrument
 
 A heavy reverb on a bus can be rendered once so it costs no CPU. Click the bus name (*Aux 1*) and choose **Freeze**. The
 whole tape plays through the console faster than real time (a progress bar shows it, Cancel stops it) and the bus's
@@ -118,6 +131,11 @@ output, after its strip and inserts, is written to *Aux 1 freeze 1.wav* in the r
 after the last take. From then on the bus plays that file while its strip and inserts are bypassed; its fader, pan and
 mute still work, and the name turns blue. Changes to the sends or the bus's plugins are not heard until you **Unfreeze**
 (or **Freeze again** to render anew). A frozen bus stays frozen when the session is saved and opened.
+
+Channels and instrument tracks freeze the same way: click the track's number (or an instrument track's name) and
+choose **Freeze**. A frozen channel plays the render of its strip and inserts; a frozen instrument track also stops
+running its instrument, so a heavy synth or drum sampler costs no CPU. While frozen, the track plays only with the tape
+(not live input or the keyboard).
 
 ## Instrument tracks
 
@@ -160,6 +178,9 @@ tempo-synced delays follow it. Both are saved with the session.
 
 ## Outboard rack
 
+**Edit** on a VST3 unit opens the plugin's window full size inside the rack window; **Back to the rack** (or closing
+the window) puts the rack back at its own size.
+
 **Float** (next to Rec) moves the transport buttons and clock into a small window that always stays on top; **Dock**
 on it (or closing it) puts them back.
 
@@ -183,6 +204,13 @@ input and filters, dynamics, EQ and pan, the inserts (VST3 plugins with their se
 routing (cords from the track's *Track n* jack, for example into a bus). Each part can also be pasted alone, and
 **Paste all to every track** (in the section, or in the whole console) sets up many tracks at once. The fader, mute,
 record arm and takes stay as they are.
+
+## Backdrop and Show desktop
+
+While Modular DAW runs, a dark Modular DAW wall covers every screen behind its windows, so the desktop and other apps
+stay out of sight. Clicking it brings the console back to the front. **Show desktop** (top right) hides the app, its
+windows and the backdrop at once; click Modular DAW on the taskbar to bring everything back. **Backdrop** next to it
+turns the wall off or on (remembered).
 
 ## Sessions
 

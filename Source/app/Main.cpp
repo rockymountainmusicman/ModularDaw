@@ -1,6 +1,7 @@
 // Modular DAW by uFx Audio: standalone app (phase 1 shell).
 #include "MainComponent.h"
 #include "CrashLog.h"
+#include "Backdrop.h"
 
 class ModularDawApp final : public juce::JUCEApplication
 {
@@ -27,14 +28,51 @@ private:
         Window() : DocumentWindow ("Modular DAW by uFx Audio", juce::Colour (0xff1b1d20), allButtons)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new MainComponent(), true);
+            auto* main = new MainComponent();
+            main->onShowDesktop = [this] { showDesktop(); };
+            main->onBackdrop = [this] (bool on) { Backdrop::setEnabled (on); if (on) showBackdrop(); else backdrops.hide(); };
+            main->backdropOn = [] { return Backdrop::enabled(); };
+            setContentOwned (main, true);
             setResizable (true, true);
             setResizeLimits (900, 560, 4000, 3000);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
             setFullScreen (true);   // with the native title bar this maximises the window: a console wants the whole screen
+            backdrops.onTouched = [this] { if (! isMinimised()) { backdrops.sendBehind (*this); toFront (true); } };
+            if (Backdrop::enabled()) juce::MessageManager::callAsync ([this] { showBackdrop(); });
         }
+        ~Window() override { backdrops.hide(); }
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+
+        Backdrops backdrops;
+        std::vector<juce::Component::SafePointer<juce::Component>> hidden;   // the app's other windows, while the desktop shows
+
+        void showBackdrop()
+        {
+            backdrops.show();
+            backdrops.sendBehind (*this);
+            toFront (true);
+        }
+
+        // the emergency exit: everything of the app out of the way until its window is brought back
+        void showDesktop()
+        {
+            backdrops.hide();
+            hidden.clear();
+            auto& d = juce::Desktop::getInstance();
+            for (int i = 0; i < d.getNumComponents(); ++i)
+                if (auto* c = d.getComponent (i); c != nullptr && c != this && c->isVisible()) hidden.push_back (c);
+            for (auto& c : hidden) c->setVisible (false);
+            setMinimised (true);
+        }
+
+        void minimisationStateChanged (bool minimised) override
+        {
+            if (minimised) return;
+            for (auto& c : hidden) if (c != nullptr) c->setVisible (true);
+            hidden.clear();
+            if (Backdrop::enabled()) showBackdrop();
+        }
     };
     std::unique_ptr<Window> window;
 };
