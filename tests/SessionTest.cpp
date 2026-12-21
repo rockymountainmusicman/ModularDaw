@@ -836,6 +836,98 @@ static void masterInsert (const juce::File& dir)
     CHECK (d.masterRack->units()[0] != nullptr && d.masterRack->units()[0]->bypassed.load(), "master plugin back from the session");
 }
 
+// the 500 lunchbox and the tape machines: each module and machine is sane, a tone through the lunchbox reaches the
+// mix, and the lunchbox slots and the machine come back with the session
+static float rms (const float* x, int n) { double a = 0; for (int i = 0; i < n; ++i) a += (double) x[i] * x[i]; return (float) std::sqrt (a / juce::jmax (1, n)); }
+
+static void fiveHundredAndTape (const juce::File& dir)
+{
+    const int n = 48000;
+    std::vector<float> sine ((size_t) n);
+    for (int i = 0; i < n; ++i) sine[(size_t) i] = 0.05f * (float) std::sin (2.0 * tape::kPi * 1000.0 * i / 48000.0);
+    {
+        tape::Colour c; auto x = sine;
+        c.process (x.data(), nullptr, n, 0, 0.0f, 48000.0);
+        CHECK (x == sine, "Direct leaves the signal untouched");
+    }
+    for (int m = 1; m < (int) tape::models().size(); ++m)
+    {
+        tape::Colour c; auto x = sine;
+        for (int k = 0; k < n; k += 256) c.process (x.data() + k, nullptr, juce::jmin (256, n - k), m, 0.0f, 48000.0);
+        bool finite = true; for (auto v : x) finite = finite && std::isfinite (v);
+        const float ratio = rms (x.data() + n / 2, n / 2) / rms (sine.data() + n / 2, n / 2);
+        CHECK (finite && ratio > 0.7f && ratio < 1.4f, "%s: about unity at a low level (%g)", tape::models()[(size_t) m].name, ratio);
+        std::vector<float> loud ((size_t) n); for (int i = 0; i < n; ++i) loud[(size_t) i] = sine[(size_t) i] * 30.0f;
+        tape::Colour h; h.process (loud.data(), nullptr, n, m, 6.0f, 48000.0);
+        float peak = 0; for (auto v : loud) peak = std::max (peak, std::abs (v));
+        CHECK (std::isfinite (peak) && peak < 2.0f, "%s: driven hard, the peaks are rounded (%g)", tape::models()[(size_t) m].name, peak);
+    }
+    CHECK (tape::Colour::latency (48000.0) == 24, "tape delay is 0.5 ms");
+
+    for (auto kind : { "IronlinePre", "QuadEQ", "CascadeComp" })
+    {
+        auto u = makeFiveHundred (kind);
+        CHECK (u != nullptr && u->kind() == kind && ! u->params().empty(), "500 module %s", kind);
+        if (u == nullptr) continue;
+        u->prepare (48000.0, 256);
+        auto l = sine, r = sine;
+        for (int k = 0; k < n; k += 256) u->process (l.data() + k, r.data() + k, juce::jmin (256, n - k));
+        bool finite = true; for (auto v : l) finite = finite && std::isfinite (v);
+        CHECK (finite && rms (l.data(), n) > 0.001f, "%s passes a tone", kind);
+    }
+    {
+        auto u = makeFiveHundred ("CascadeComp"); u->prepare (48000.0, 256);
+        for (auto& p : u->params()) if (p.key == "thresh") p.value->store (p.lo);
+        std::vector<float> l ((size_t) n), r ((size_t) n);
+        for (int i = 0; i < n; ++i) l[(size_t) i] = r[(size_t) i] = 10.0f * sine[(size_t) i];
+        for (int k = 0; k < n; k += 256) u->process (l.data() + k, r.data() + k, juce::jmin (256, n - k));
+        CHECK (rms (l.data() + n / 2, n / 2) < 0.7f * 10.0f * rms (sine.data() + n / 2, n / 2), "the compressor turns a loud tone down");
+    }
+
+    const auto file = dir.getChildFile ("five").getChildFile ("Session.mdaw");
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, 256);
+        auto eq = makeFiveHundred ("QuadEQ");
+        for (auto& p : eq->params()) if (p.key == "lmf") p.value->store (4.0f);
+        c.lunchbox[3].rack->set (0, eq);
+        c.lunchbox[7].rack->set (0, makeFiveHundred ("CascadeComp"));
+        c.lunchbox[7].rack->units()[0]->bypassed = true;
+        c.deck.transport.machine = 2; c.deck.transport.machineDrive = 3.0f;
+        auto tone = std::make_shared<ToneUnit>(); tone->freq = 440.0f; tone->level = -6.0f;
+        c.lunchbox[1].rack->set (0, std::make_shared<AlignUnit>());
+        CHECK (c.addOutboard(), "add outboard unit");
+        c.outboard[0].rack->set (0, tone);
+        for (int k = 0; k < 10; ++k) { c.outboard[0].rack->collect(); c.lunchbox[1].rack->collect(); }
+        c.sections[0].channels[0].dsp->faderDb = -90.0f;
+        mdaw::Jack from, to;
+        CHECK (c.jackFromName ("rack:0", true, from) && c.jackFromName ("five:1", false, to) && c.bay.patch ({ from, to }), "rack tone into 500 slot 2");
+        CHECK (c.jackFromName ("five:1", true, from) && c.jackFromName ("in:1", false, to) && c.bay.patch ({ from, to }), "500 slot 2 into In 2");
+        float level = 0.0f;
+        for (int k = 0; k < 4; ++k) level = std::max (level, outLevel (c));
+        CHECK (level > 0.1f, "the tone goes through the lunchbox into the mix (%g)", level);
+        juce::String err;
+        CHECK (session::save (c, host, file, err), "save lunchbox: %s", err.toRawUTF8());
+    }
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, 256);
+        juce::String err; juce::StringArray warnings;
+        CHECK (session::load (c, host, file, err, warnings) && warnings.isEmpty(), "load lunchbox: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
+        auto& eq = c.lunchbox[3].rack->units()[0];
+        float lmf = 0; if (eq != nullptr) for (auto& p : eq->params()) if (p.key == "lmf") lmf = p.value->load();
+        CHECK (eq != nullptr && eq->kind() == "QuadEQ" && std::abs (lmf - 4.0f) < 1e-4f, "EQ back in slot 4 with its setting");
+        CHECK (c.lunchbox[7].rack->units()[0] != nullptr && c.lunchbox[7].rack->units()[0]->bypassed.load(), "bypassed compressor back in slot 8");
+        CHECK (c.lunchbox[0].rack->units()[0] == nullptr, "slot 1 still empty");
+        CHECK (c.deck.transport.machine.load() == 2 && std::abs (c.deck.transport.machineDrive.load() - 3.0f) < 1e-4f, "tape machine and drive");
+        int cords = 0;
+        for (auto& cd : c.bay.cords())
+            if ((c.jackName (cd.from) == "rack:0" && c.jackName (cd.to) == "five:1") || (c.jackName (cd.from) == "five:1" && c.jackName (cd.to) == "in:1")) ++cords;
+        CHECK (cords == 2, "lunchbox cords restored (%d)", cords);
+    }
+    std::printf ("lunchbox and tape: modules, machines, patching and sessions checked\n");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -914,6 +1006,7 @@ int main()
     namesAndNoteTools (dir);
     undoRedo (dir, take);
     masterInsert (dir);
+    fiveHundredAndTape (dir);
     consoleUndo (take);
     latencyCorrection (dir);
     dir.deleteRecursively();

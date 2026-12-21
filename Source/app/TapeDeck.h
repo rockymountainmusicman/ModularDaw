@@ -17,6 +17,7 @@
 #include "engine/Handoff.h"
 #include "Transport.h"
 #include "MidiTrack.h"
+#include "TapeMachine.h"
 
 #include <cstring>
 #include <array>
@@ -132,10 +133,13 @@ public:
         // playing: tape only, silence where nothing was recorded. Later takes play over earlier ones; inside a fade
         // the later take crossfades with whatever is under it.
         std::memset (out[0].l, 0, sizeof (float) * (size_t) n);
+        const int machine = transport.machine.load();
+        if (machine > 0) std::memset (onTape.data(), 0, (size_t) n);
         for (auto& t : active->list->takes)
         {
             const int64_t a = std::max (pos, t->start), b = std::min (pos + n, t->end());
             if (b <= a || t->reader == nullptr || t->muted.load()) continue;
+            if (machine > 0) std::memset (onTape.data() + (a - pos), 1, (size_t) (b - a));
             const int count = (int) (b - a);
             float* dest[1] = { scratch.data() };
             const LoopCache::Part* part = nullptr;
@@ -159,13 +163,19 @@ public:
                     o[i] = o[i] * (1.0f - g) + scratch[(size_t) i] * g;
                 }
         }
+        colour.process (out[0].l, onTape.data(), n, machine, transport.machineDrive.load(), transport.sampleRate.load());
         std::memcpy (out[0].r, out[0].l, sizeof (float) * (size_t) n);
     }
+
+    // the tape machine's transport delay (wow and flutter need a little), compensated by the console
+    int latencySamples() const override { return transport.machine.load() > 0 ? tape::Colour::latency (transport.sampleRate.load()) : 0; }
 
 private:
     struct Snapshot { std::shared_ptr<TakeList> list; };
     Transport& transport;
     std::array<float, mdaw::kMaxBlock> scratch {};
+    std::array<uint8_t, mdaw::kMaxBlock> onTape {};   // where a take is under the head (hiss only there)
+    tape::Colour colour;
     Snapshot* active = nullptr;                      // audio thread
     std::atomic<Snapshot*> pending { nullptr }, retired { nullptr };
     bool waiting = false;

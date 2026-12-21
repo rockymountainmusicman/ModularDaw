@@ -60,6 +60,10 @@ struct Console
     static constexpr int kMaxOutboard = 24;
     std::vector<Outboard> outboard;
 
+    // The 500-series lunchbox (Lunchbox.h): ten slots, always there, each with open jacks "500 n" like outboard
+    static constexpr int kLunchSlots = 10;
+    std::array<Outboard, kLunchSlots> lunchbox;
+
     // An instrument track: a VST3 instrument played from MIDI, then a full Graphite E strip, inserts, aux sends and a
     // fader. Jacks: "Syn n" (the instrument's raw output, normalled into the strip) and "Inst n" (after the fader,
     // normalled into the mix); patch Inst n or Syn n into a tape track's In to record it.
@@ -114,6 +118,13 @@ struct Console
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
         for (int m = 0; m < mults; ++m) bay.addMult (std::make_shared<mdaw::MultNode>());
         addSection ("Tracks", 8);
+        for (auto& u : lunchbox)
+        {
+            u.rack = std::make_shared<InsertRack>();
+            u.node = engine.add (u.rack, "500 slot");
+            u.pair = bay.addPair ({ "", { u.node, 0 }, { u.node, 0 }, mdaw::Normal::open });
+        }
+        renumber();
         deck.onRename = [this] (bool midi, int index, const std::string& name) { renameTrack (midi, index, name); };
     }
 
@@ -411,6 +422,8 @@ struct Console
         }
         for (size_t u = 0; u < outboard.size(); ++u)
             if (j.index == outboard[u].pair) return "rack:" + std::to_string (u);
+        for (size_t u = 0; u < lunchbox.size(); ++u)
+            if (j.index == lunchbox[u].pair) return "five:" + std::to_string (u);
         for (size_t t = 0; t < instruments.size(); ++t)
         {
             if (j.index == instruments[t].srcPair) return "syn:" + std::to_string (t);
@@ -449,6 +462,12 @@ struct Console
             out = { kind, role == "syn" ? instruments[(size_t) n].srcPair : instruments[(size_t) n].outPair };
             return true;
         }
+        if (role == "five")
+        {
+            if (n < 0 || n >= kLunchSlots) return false;
+            out = { kind, lunchbox[(size_t) n].pair };
+            return true;
+        }
         if (role == "rack")
         {
             if (n < 0 || n >= (int) outboard.size()) return false;
@@ -470,6 +489,7 @@ struct Console
         for (auto& s : sections) for (auto& c : s.channels) { c.rack->collect(); c.freeze->collect(); }
         for (auto& b : buses) { b.rack->collect(); b.freeze->collect(); }
         for (auto& u : outboard) u.rack->collect();
+        for (auto& u : lunchbox) u.rack->collect();
         for (auto& t : instruments) { t.src->collect(); t.rack->collect(); t.freeze->collect(); }
         for (auto* f : freezes()) f->updateLoop();
     }
@@ -575,6 +595,7 @@ private:
             bay.pair (buses[b].outPair).label = "Aux " + std::to_string (b + 1);
         }
         for (size_t u = 0; u < outboard.size(); ++u) bay.pair (outboard[u].pair).label = "Rack " + std::to_string (u + 1);
+        for (size_t u = 0; u < lunchbox.size(); ++u) if (lunchbox[u].rack != nullptr) bay.pair (lunchbox[u].pair).label = "500 " + std::to_string (u + 1);
         for (size_t t = 0; t < instruments.size(); ++t)
         {
             bay.pair (instruments[t].srcPair).label = "Syn " + std::to_string (t + 1);

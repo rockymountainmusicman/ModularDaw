@@ -98,9 +98,11 @@ private:
     size_t w = 0;
 };
 
+#include "Lunchbox.h"
+
 inline std::shared_ptr<InsertUnit> makeUtility (const juce::String& kind)
 {
     if (kind == "Tone") return std::make_shared<ToneUnit>();
     if (kind == "Align") return std::make_shared<AlignUnit>();
-    return nullptr;
+    return makeFiveHundred (kind);   // the 500-series modules (Lunchbox.h)
 }

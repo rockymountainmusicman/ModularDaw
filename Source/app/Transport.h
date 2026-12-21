@@ -12,6 +12,10 @@ struct Transport
     std::atomic<uint32_t> blocks { 0 };      // audio blocks processed, for hand-shakes with the message thread
     std::atomic<double> sampleRate { 48000.0 };
 
+    // the tape machine the reel plays through (TapeMachine.h: 0 = direct, no tape) and how hard it is driven, dB
+    std::atomic<int> machine { 0 };
+    std::atomic<float> machineDrive { 0.0f };
+
     // the loop / render area on the reel, in samples; while loopOn and playing, the tape jumps from loopEnd back to
     // loopStart (not while recording)
     std::atomic<bool> loopOn { false };

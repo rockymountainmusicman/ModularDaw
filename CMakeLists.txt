@@ -69,7 +69,18 @@ endif()
 set(MDAW_ICON_ARGS "")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon.png")
     set(MDAW_ICON_ARGS ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/icon.png")
+    # a simpler mark for the 16 to 48 pixel sizes (taskbar, title bar, Explorer lists); the full logo above is the
+    # 256 pixel icon. Both go into the .exe's icon.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
+        list(APPEND MDAW_ICON_ARGS ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
+    endif()
 endif()
+
+# the splash screen's pictures, built into the program
+juce_add_binary_data(MdawAssets
+    HEADER_NAME MdawAssets.h
+    NAMESPACE MdawAssets
+    SOURCES Resources/splash-mdaw.jpg Resources/splash-ufx.jpg)
 
 juce_add_gui_app(ModularDAW
     PRODUCT_NAME "Modular DAW"
@@ -102,6 +113,10 @@ target_sources(ModularDAW PRIVATE
     Source/app/History.h
     Source/app/Latency.h
     Source/app/Loupe.h
+    Source/app/TapeMachine.h
+    Source/app/Lunchbox.h
+    Source/app/LunchboxView.h
+    Source/app/Splash.h
     Source/app/Backdrop.h
     Source/app/ModuleFrame.h
     Source/app/MasterInsert.h
@@ -127,6 +142,7 @@ target_compile_definitions(ModularDAW PRIVATE
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:ModularDAW,JUCE_VERSION>")
 
 target_link_libraries(ModularDAW PRIVATE
+    MdawAssets
     nam_core
     juce::juce_audio_utils
     juce::juce_audio_processors

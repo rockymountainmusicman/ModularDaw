@@ -24,6 +24,9 @@ public:
 
     ~InsertHost() { windows.clear(); }
 
+    // puts a unit in a slot (or empties it), closing the old one's editor first
+    void setUnit (InsertRack& rack, int slot, std::shared_ptr<InsertUnit> u) { replace (rack, slot, std::move (u)); }
+
     void showMenu (InsertRack& rack, int slot, juce::Component& anchor)
     {
         auto unit = rack.units()[(size_t) slot];
@@ -63,6 +66,10 @@ public:
         util.addItem ("Tone generator", [this, &rack, slot] { replace (rack, slot, makeUtility ("Tone")); });
         util.addItem ("Phase / align", [this, &rack, slot] { replace (rack, slot, makeUtility ("Align")); });
         m.addSubMenu ("Utilities", util);
+        juce::PopupMenu five;
+        for (auto* k : { "IronlinePre", "QuadEQ", "CascadeComp" })
+            five.addItem (makeUtility (k)->name(), [this, &rack, slot, k = juce::String (k)] { replace (rack, slot, makeUtility (k)); });
+        m.addSubMenu ("500 modules", five);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
     }
 

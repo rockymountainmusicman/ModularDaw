@@ -2,6 +2,7 @@
 #include "MainComponent.h"
 #include "CrashLog.h"
 #include "Backdrop.h"
+#include "Splash.h"
 
 class ModularDawApp final : public juce::JUCEApplication
 {
@@ -14,12 +15,15 @@ public:
     {
         crashlog::install();
         const auto last = crashlog::takeLastReport();
+        splash = std::make_unique<Splash>();
+        splash->onGone = [this] { splash.reset(); if (window != nullptr) window->toFront (true); };
         window = std::make_unique<Window>();
+        splash->toFront (false);
         if (last.isNotEmpty())
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Last session crashed",
                 last + "\nThe full report is crash-previous.txt in " + crashlog::folder().getFullPathName() + ".");
     }
-    void shutdown() override { window.reset(); }
+    void shutdown() override { splash.reset(); window.reset(); }
     void systemRequestedQuit() override { quit(); }
 
 private:
@@ -123,6 +127,7 @@ private:
         }
     };
     std::unique_ptr<Window> window;
+    std::unique_ptr<Splash> splash;
 };
 
 START_JUCE_APPLICATION (ModularDawApp)

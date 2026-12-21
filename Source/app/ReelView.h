@@ -1283,15 +1283,66 @@ public:
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
         hint.setFont (juce::FontOptions (12.0f));
         addAndMakeVisible (hint);
+
+        // the tape machine the reel plays through
+        machineLabel.setText ("MACHINE", juce::dontSendNotification);
+        driveLabel.setText ("DRIVE", juce::dontSendNotification);
+        for (auto* l : { &machineLabel, &driveLabel })
+        {
+            l->setFont (juce::FontOptions (10.0f, juce::Font::bold));
+            l->setColour (juce::Label::textColourId, juce::Colour (0xffc9a27a));
+            addAndMakeVisible (*l);
+        }
+        int id = 1;
+        for (auto& m : tape::models()) machine.addItem (m.name, id++);
+        machine.setSelectedId (deck.transport.machine.load() + 1, juce::dontSendNotification);
+        machine.setWantsKeyboardFocus (false);   // so Ctrl+Z still reaches the undo after picking a machine
+        machine.onChange = [this]
+        {
+            deck.transport.machine = machine.getSelectedId() - 1;
+            showAbout();
+            if (onMachineChanged) onMachineChanged();
+        };
+        addAndMakeVisible (machine);
+        drive.setSliderStyle (juce::Slider::LinearHorizontal);
+        drive.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 18);
+        drive.setRange (-12.0, 12.0, 0.1);
+        drive.setTextValueSuffix (" dB");
+        drive.setDoubleClickReturnValue (true, 0.0);
+        drive.setValue (deck.transport.machineDrive.load(), juce::dontSendNotification);
+        drive.setTooltip ("How hard the tape is driven: more saturation and rounder peaks (double-click for 0 dB)");
+        drive.onValueChange = [this] { deck.transport.machineDrive = (float) drive.getValue(); };
+        addAndMakeVisible (drive);
+        about.setFont (juce::FontOptions (11.0f));
+        about.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
+        addAndMakeVisible (about);
+        showAbout();
         startTimerHz (30);
         setSize (1200, 520);
     }
 
     ReelContent& reel() { return content; }
 
+    std::function<void()> onMachineChanged;   // the console recompiles (the tape's small delay is compensated)
+    // after a session opens or an undo: show the machine the deck has
+    void refreshMachine()
+    {
+        machine.setSelectedId (deck.transport.machine.load() + 1, juce::dontSendNotification);
+        drive.setValue (deck.transport.machineDrive.load(), juce::dontSendNotification);
+        showAbout();
+    }
+
     void resized() override
     {
         auto r = getLocalBounds();
+        auto bar = r.removeFromTop (28).reduced (6, 3);
+        machineLabel.setBounds (bar.removeFromLeft (58));
+        machine.setBounds (bar.removeFromLeft (170));
+        bar.removeFromLeft (12);
+        driveLabel.setBounds (bar.removeFromLeft (44));
+        drive.setBounds (bar.removeFromLeft (190));
+        bar.removeFromLeft (12);
+        about.setBounds (bar);
         hint.setBounds (r.removeFromBottom (22).reduced (8, 0));
         zoomBar.setBounds (r.removeFromBottom (ReelZoomBar::kHeight).withTrimmedLeft (ReelContent::kNames).withTrimmedRight (viewport.getScrollBarThickness()));
         viewport.setBounds (r);
@@ -1305,7 +1356,16 @@ private:
     ReelContent content;
     juce::Viewport viewport;
     ReelZoomBar zoomBar;
-    juce::Label hint;
+    juce::Label hint, machineLabel, driveLabel, about;
+    juce::ComboBox machine;
+    juce::Slider drive;
+
+    void showAbout()
+    {
+        const int m = deck.transport.machine.load();
+        about.setText (tape::models()[(size_t) std::clamp (m, 0, (int) tape::models().size() - 1)].about, juce::dontSendNotification);
+        drive.setEnabled (m > 0);
+    }
 
     void timerCallback() override
     {

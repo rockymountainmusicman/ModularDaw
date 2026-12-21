@@ -19,6 +19,7 @@
 #include "History.h"
 #include "Latency.h"
 #include "Loupe.h"
+#include "LunchboxView.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 // the freeze items on a track's menu (channels, instrument tracks and aux buses)
@@ -455,6 +456,13 @@ public:
         addAndMakeVisible (floatB);
         rackB.setTooltip ("The outboard rack. Docked beside the console; Detach on its frame for a window of its own");
         rackB.onClick = [this] { toggleModule (rackModule); };
+        fiveB.setClickingTogglesState (true);
+        fiveB.setToggleState (true, juce::dontSendNotification);
+        fiveB.setTooltip ("Show or hide the 500-series lunchbox");
+        fiveB.onClick = [this] { lunchbox->setVisible (fiveB.getToggleState()); resized(); saveLayout(); };
+        addAndMakeVisible (fiveB);
+        lunchbox = std::make_unique<LunchboxView> (console, inserts);
+        addAndMakeVisible (*lunchbox);
         for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB, &rackB }) addAndMakeVisible (*b);
         for (auto* l : { &tempo, &meter })
         {
@@ -581,6 +589,7 @@ public:
             structureChanged();
             masterFader.setValue (console.master->faderDb.load(), juce::dontSendNotification);
             busComp->refresh();
+            if (reelView != nullptr) reelView->refreshMachine();
             if (reelView != nullptr) reelView->repaint();
         };
         setSize (1500, 980);
@@ -633,6 +642,7 @@ public:
         g.fillAll (juce::Colour (0xff1b1d20));
         ModuleFrame::housing (g, ModuleFrame::Style::desk, deskArea, {});   // the console sits in its desk
         if (! mainArea.isEmpty()) ModuleFrame::housing (g, ModuleFrame::Style::chassis, mainArea, {});   // its grip names it
+        if (! lunchArea.isEmpty() && shownMod (Mod::lunchbox)) ModuleFrame::housing (g, ModuleFrame::Style::chassis, lunchArea, {});
         if (! transportArea.isEmpty())   // the transport's band: gunmetal with copper edges
         {
             auto b = transportArea.toFloat();
@@ -706,6 +716,8 @@ public:
         tbar.removeFromLeft (8);
         rackB.setBounds (tbar.removeFromLeft (70));
         tbar.removeFromLeft (8);
+        fiveB.setBounds (tbar.removeFromLeft (56));
+        tbar.removeFromLeft (8);
         keysB.setBounds (tbar.removeFromLeft (70));
     }
 
@@ -717,13 +729,15 @@ private:
     std::unique_ptr<BusCompView> busComp;
     std::unique_ptr<MainOutMeter> mainMeter;
     std::unique_ptr<MasterInsert> masterInsert;
+    std::unique_ptr<LunchboxView> lunchbox;
+    juce::Rectangle<int> lunchArea;
     juce::AudioDeviceManager deviceManager;
     std::unique_ptr<FrameView> frame;
     juce::Viewport frameViewport, bayViewport;
     juce::Rectangle<int> deskArea, mainArea;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, latencyB { "Latency" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" };
     juce::File sessionFile;
     bool sessionNamed = false;   // opened, or saved under a name (until then, auto save keeps it in a dated folder)
     std::unique_ptr<juce::FileChooser> sessionChooser;
@@ -915,21 +929,22 @@ private:
     // tab at its top left corner) and drop it on another: in the middle of it they swap places, near its left or
     // right edge it goes in beside it (into that row). The bars between modules drag to share the room, and snap to
     // a quarter, a third, a half... when let go. A module that is hidden or detached leaves its place empty.
-    enum class Mod { console, mainOut, reel, bay, rack };
+    enum class Mod { console, mainOut, reel, bay, rack, lunchbox };
+    static constexpr std::array<Mod, 6> allMods { Mod::console, Mod::mainOut, Mod::reel, Mod::bay, Mod::rack, Mod::lunchbox };
     static juce::String modName (Mod m)
     {
         switch (m) { case Mod::console: return "Console"; case Mod::mainOut: return "Main output"; case Mod::reel: return "Reel";
-                     case Mod::bay: return "Patchbay"; case Mod::rack: return "Rack"; }
+                     case Mod::bay: return "Patchbay"; case Mod::rack: return "Rack"; case Mod::lunchbox: return "500 lunchbox"; }
         return {};
     }
     static juce::String modKey (Mod m)
     {
         switch (m) { case Mod::console: return "console"; case Mod::mainOut: return "main"; case Mod::reel: return "reel";
-                     case Mod::bay: return "bay"; case Mod::rack: return "rack"; }
+                     case Mod::bay: return "bay"; case Mod::rack: return "rack"; case Mod::lunchbox: return "five"; }
         return {};
     }
-    std::array<std::vector<Mod>, 2> rows { std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }, std::vector<Mod> { Mod::bay, Mod::rack } };
-    std::map<Mod, float> weight { { Mod::console, 1.0f }, { Mod::reel, 1.0f }, { Mod::bay, 1.0f }, { Mod::rack, 1.0f } };
+    std::array<std::vector<Mod>, 2> rows { std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
+    std::map<Mod, float> weight { { Mod::console, 1.0f }, { Mod::reel, 1.0f }, { Mod::bay, 1.0f }, { Mod::rack, 1.0f }, { Mod::lunchbox, 1.0f } };
     std::map<Mod, juce::Rectangle<int>> placed;   // where each module sits now (the shown ones)
     float bottomShare = 0.24f;                    // of the modules' height, for the bottom row
     int transportSlot = 0;                        // the transport's band: 0 above the rows, 1 between, 2 below
@@ -945,6 +960,7 @@ private:
             case Mod::reel: return reelModule.frame != nullptr && reelModule.shown && reelModule.docked;
             case Mod::rack: return rackModule.frame != nullptr && rackModule.shown && rackModule.docked;
             case Mod::bay:  return bayB.getToggleState();
+            case Mod::lunchbox: return fiveB.getToggleState();
         }
         return false;
     }
@@ -1089,6 +1105,9 @@ private:
         if (shownMod (Mod::reel)) reelModule.frame->setBounds (at (Mod::reel));
         if (shownMod (Mod::rack)) rackModule.frame->setBounds (at (Mod::rack));
         if (shownMod (Mod::bay)) bayViewport.setBounds (at (Mod::bay));
+        lunchArea = at (Mod::lunchbox);
+        lunchbox->setVisible (shownMod (Mod::lunchbox));
+        lunchbox->setBounds (ModuleFrame::inner (ModuleFrame::Style::chassis, lunchArea));
         layoutBay();
         for (auto& [m, grip] : grips)
         {
@@ -1218,7 +1237,7 @@ private:
 
     void setupGrips()
     {
-        for (auto m : { Mod::console, Mod::mainOut, Mod::reel, Mod::bay, Mod::rack })
+        for (auto m : allMods)
         {
             auto g = std::make_unique<Grip> (modName (m));
             g->onDrag = [this, m] (juce::Point<int> p) { showDrop (m, p); };
@@ -1228,7 +1247,7 @@ private:
                 juce::PopupMenu menu;
                 menu.addItem ("Back to the standard layout", [this]
                 {
-                    rows = { std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }, std::vector<Mod> { Mod::bay, Mod::rack } };
+                    rows = { std::vector<Mod> { Mod::console, Mod::mainOut, Mod::reel }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
                     for (auto& [k, w] : weight) w = 1.0f;
                     bottomShare = 0.24f;
                     transportSlot = 0;
@@ -1273,6 +1292,7 @@ private:
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         reelView->reel().onBounceArea = [this] { bounce (true); };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
+        reelView->onMachineChanged = [this] { console.commit(); };
         reelView->reel().onAlignTakes = [this] (std::vector<std::pair<TapeTrack*, Take*>> g) { alignTakes (std::move (g)); };
         reelModule.name = "Reel";
         reelModule.frame = std::make_unique<ModuleFrame> (ModuleFrame::Style::cabinet, "Tape reel");
@@ -1386,6 +1406,7 @@ private:
         juce::XmlElement x ("Layout");
         x.setAttribute ("bottomShare", (double) bottomShare);
         x.setAttribute ("transportSlot", transportSlot);
+        x.setAttribute ("lunchbox", fiveB.getToggleState());
         for (int r = 0; r < 2; ++r)
         {
             juce::StringArray names;
@@ -1410,15 +1431,24 @@ private:
         if (x == nullptr) return;
         bottomShare = juce::jlimit (0.1f, 0.7f, (float) x->getDoubleAttribute ("bottomShare", bottomShare));
         transportSlot = juce::jlimit (0, 2, x->getIntAttribute ("transportSlot", 0));
+        fiveB.setToggleState (x->getBoolAttribute ("lunchbox", true), juce::dontSendNotification);
         if (x->hasAttribute ("topRow"))
         {
             std::array<std::vector<Mod>, 2> got;
             std::set<Mod> seen;
             for (int r = 0; r < 2; ++r)
                 for (auto& n : juce::StringArray::fromTokens (x->getStringAttribute (r == 0 ? "topRow" : "bottomRow"), ",", {}))
-                    for (auto m : { Mod::console, Mod::mainOut, Mod::reel, Mod::bay, Mod::rack })
+                    for (auto m : allMods)
                         if (modKey (m) == n && seen.insert (m).second) got[(size_t) r].push_back (m);
-            if (seen.size() == 5) rows = got;   // all five, each once: otherwise keep the standard layout
+            // a layout saved before the lunchbox existed: it goes in the bottom row, before the rack
+            if (seen.size() == 5 && seen.count (Mod::lunchbox) == 0)
+            {
+                auto& b = got[1];
+                auto it = std::find (b.begin(), b.end(), Mod::rack);
+                b.insert (it, Mod::lunchbox);
+                seen.insert (Mod::lunchbox);
+            }
+            if (seen.size() == allMods.size()) rows = got;   // all of them, each once: otherwise keep the standard layout
         }
         for (auto& [m, w] : weight) w = juce::jlimit (0.05f, 20.0f, (float) x->getDoubleAttribute ("weight_" + modKey (m), w));
         for (auto* m : { &reelModule, &rackModule })
@@ -1917,6 +1947,7 @@ private:
         for (auto& b : console.buses) f (*b.rack);
         for (auto& t : console.instruments) f (*t.rack);
         for (auto& u : console.outboard) f (*u.rack);
+        for (auto& u : console.lunchbox) f (*u.rack);
         f (*console.masterRack);
     }
     template <class F> void forEachVst3 (F&& f)
@@ -2074,6 +2105,7 @@ private:
         sizeFrame();
         layoutBay();
         patchbay->repaint();
+        if (reelView != nullptr) reelView->refreshMachine();
         updateStatus();
     }
 

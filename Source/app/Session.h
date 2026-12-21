@@ -138,6 +138,8 @@ namespace session
             root.setAttribute ("loopOn", c.deck.transport.loopOn.load());
         }
         root.setAttribute ("bpm", HostPlayHead::get().bpm.load());
+        root.setAttribute ("tapeMachine", c.deck.transport.machine.load());
+        root.setAttribute ("tapeDrive", (double) c.deck.transport.machineDrive.load());
         root.setAttribute ("timeSig", juce::String (HostPlayHead::get().numerator.load()) + "/" + juce::String (HostPlayHead::get().denominator.load()));
 
         for (auto& s : c.sections)
@@ -202,6 +204,8 @@ namespace session
         }
         auto* ox = root.createNewChildElement ("Outboard");
         for (auto& u : c.outboard) saveInserts (*u.rack, host, dir, *ox->createNewChildElement ("Unit"), live);
+        auto* lx = root.createNewChildElement ("Lunchbox");
+        for (auto& u : c.lunchbox) saveInserts (*u.rack, host, dir, *lx->createNewChildElement ("Slot"), live);
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
         {
             auto* mx = root.createNewChildElement ("Master");
@@ -284,6 +288,8 @@ namespace session
             if (live != nullptr) { c.commit(); c.deck.waitForAudio(); }   // the old racks are off the audio thread before their units move
         }
         HostPlayHead::get().bpm = root.getDoubleAttribute ("bpm", 120.0);
+        c.deck.transport.machine = juce::jlimit (0, (int) tape::models().size() - 1, root.getIntAttribute ("tapeMachine", 0));
+        c.deck.transport.machineDrive = (float) root.getDoubleAttribute ("tapeDrive", 0.0);
         {
             const auto sig = root.getStringAttribute ("timeSig", "4/4");
             HostPlayHead::get().numerator = std::max (1, sig.upToFirstOccurrenceOf ("/", false, false).getIntValue());
@@ -399,6 +405,14 @@ namespace session
                 ++u;
             }
         }
+        {
+            // the lunchbox's ten slots are always there; a session from before it had one leaves them empty
+            const juce::XmlElement empty ("Slot");
+            std::vector<const juce::XmlElement*> slots;
+            if (auto* lx = root.getChildByName ("Lunchbox")) for (auto* sx : lx->getChildWithTagNameIterator ("Slot")) slots.push_back (sx);
+            for (size_t k = 0; k < c.lunchbox.size(); ++k)
+                restoreInserts (*c.lunchbox[k].rack, host, dir, k < slots.size() ? *slots[k] : empty, warnings, live);
+        }
         if (auto* x = root.getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
         if (auto* x = root.getChildByName ("Master"))
         {
@@ -462,7 +476,7 @@ namespace session
         std::function<void (const juce::XmlElement&)> walk = [&] (const juce::XmlElement& e)
         {
             const auto tag = e.getTagName();
-            if (tag == "Section" || tag == "Channel" || tag == "Bus" || tag == "Instrument" || tag == "Unit" || tag == "Insert" || tag == "Plugin")
+            if (tag == "Section" || tag == "Channel" || tag == "Bus" || tag == "Instrument" || tag == "Unit" || tag == "Slot" || tag == "Insert" || tag == "Plugin")
             {
                 s << tag << "(";
                 if (e.hasAttribute ("slot")) s << e.getStringAttribute ("slot") << ":";

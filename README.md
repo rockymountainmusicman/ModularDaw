@@ -287,6 +287,32 @@ routing (cords from the track's *Track n* jack, for example into a bus). Each pa
 **Paste all to every track** (in the section, or in the whole console) sets up many tracks at once. The fader, mute,
 record arm and takes stay as they are.
 
+## 500 lunchbox
+
+The 500 button on the transport shows a ten-slot 500-series lunchbox. It is a module like the others, so you can drag it by its grip anywhere in the studio layout. Click a slot's name to load a module or remove it, and use IN to bypass it. Each slot has its own jacks on the patchbay ("500 1" to "500 10"), and the modules can also go in any insert slot from the "500 modules" submenu.
+
+- **Ironline Pre**: a discrete preamp with Gain, Iron (how hard the transformer is pushed), a high-pass filter and Phase.
+- **Quad EQ**: a four-band EQ (LF, LMF, HMF, HF, each with its frequency) whose bands get narrower the more you boost or cut.
+- **Cascade Comp**: a punchy compressor with Thr, Ratio, Atk, Rel and Gain. Old switches it to the feedback design, and Thrust keeps the low end from pumping it.
+
+The names and circuits are our own, not copies of any real product.
+
+## Tape machines
+
+The MACHINE bar at the top of the Reel picks the tape the takes play back through, for the whole reel. Drive pushes it harder.
+
+- **Direct (no tape)**: the takes as they were recorded.
+- **Broadway 24**: 2-inch, 15 ips, with a big low end and rounded peaks.
+- **Meridian Half**: 1/2-inch mastering at 30 ips, clear and tight.
+- **Coastline Quarter**: 1/4-inch at 7.5 ips, softer highs and more wow.
+- **Pocket Four**: a cassette four-track, dark and wobbly.
+
+Each machine adds saturation, its own low-end bump and top roll-off, wow and flutter, and hiss under the takes only. The 0.5 ms the machine adds is compensated, so tracks stay in time. The machine is saved with the session, and Ctrl+Z undoes a change.
+
+## Splash screen and icon
+
+The app opens with a splash of the Modular DAW and uFx Audio logos; click it or press a key to close it sooner. The app icon comes from icon.png at the top of the project.
+
 ## Backdrop and Show desktop
 
 While Modular DAW runs, a dark Modular DAW wall covers every screen behind its windows, so the desktop and other apps
