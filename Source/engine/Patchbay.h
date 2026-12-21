@@ -119,6 +119,22 @@ namespace mdaw
             apply();
         }
 
+        // an insert in one step: the point's top jack (its send) into the unit's bottom jack (its input), and the unit's
+        // top jack (its output) back into the point's bottom jack (its return). The unit's own cords and the point's
+        // return cords come out first, so the unit sits in one place. False (nothing new patched) if it would loop.
+        bool loopThrough (int point, int unit)
+        {
+            if (point == unit || point < 0 || unit < 0 || point >= numPairs() || unit >= numPairs()) return false;
+            clearJack ({ Jack::top, unit });
+            clearJack ({ Jack::bottom, unit });
+            clearJack ({ Jack::bottom, point });
+            const Cord send { { Jack::top, point }, { Jack::bottom, unit } };
+            const Cord ret { { Jack::top, unit }, { Jack::bottom, point } };
+            if (! patch (send)) return false;
+            if (! patch (ret)) { unpatch (send.from, send.to); return false; }
+            return true;
+        }
+
         void setNormal (int pairIndex, Normal n) { pairs[(size_t) pairIndex].normal = n; apply(); }
 
         // is the pair's normal passing signal right now?

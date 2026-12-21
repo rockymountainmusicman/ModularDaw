@@ -769,9 +769,21 @@ public:
         stepped (release, c.release, 5, [] (int i) {
             const float s = mdaw::GraphiteBusComp::kReleaseS[i];
             return s < 0 ? juce::String ("Auto") : juce::String (s, 1) + " s"; }, "Release");
+        popB.onClick = [this] { if (onPopOut) onPopOut(); };
+        addAndMakeVisible (popB);
         startTimerHz (30);
     }
     ~BusCompView() override { setLookAndFeel (nullptr); }
+
+    // the pop-out key at the top right: the main output opens the compressor enlarged in a window of its own (the
+    // two views work the same compressor, and each follows what the other one changes). Unset, the key is hidden.
+    std::function<void()> onPopOut;
+    void setPopOutTip (const juce::String& tip) { popB.setTooltip (tip); }
+    void setPopOutShown (bool b) { popB.setVisible (b); }
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent == this && e.y < 20 && onPopOut) onPopOut();   // double-click the title too
+    }
 
     // the height it looks best at for a width (the main output gives it this, or less on a short screen)
     static int idealHeight (int width) { return juce::jlimit (230, 330, juce::roundToInt ((float) width * 1.42f)); }
@@ -797,6 +809,8 @@ public:
     void resized() override
     {
         cells.clear();
+        const int ps = juce::jlimit (14, 24, getWidth() / 14);
+        popB.setBounds (getWidth() - ps - 14, 2, ps, ps);
         auto r = getLocalBounds().reduced (8, 6);
         r.removeFromTop (16);                                   // title
         r.removeFromBottom (12);                                // the name along the bottom
@@ -826,6 +840,36 @@ public:
 
 private:
     struct Cell { juce::Rectangle<int> label, knob; juce::String name; juce::StringArray scale; bool stepped; };
+    // two corner arrows pointing out: drawn as shapes, sharp at any size
+    struct PopKey final : juce::Button
+    {
+        PopKey() : juce::Button ("Pop out") { setTooltip ("Open the bus compressor enlarged, in a window of its own"); }
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            const auto b = getLocalBounds().toFloat().reduced (1.5f);
+            g.setColour (juce::Colour (down ? 0xff3a3d42 : over ? 0xff2e3135 : 0xff232528));
+            g.fillRoundedRectangle (b, 2.5f);
+            g.setColour (juce::Colour (0x66c8ccd2)); g.drawRoundedRectangle (b, 2.5f, 0.8f);
+            const auto in = b.reduced (b.getWidth() * 0.24f);
+            const float a = in.getWidth() * 0.42f, t = std::max (1.1f, b.getWidth() / 12.0f);
+            g.setColour (juce::Colour (over ? 0xfff4f3ee : 0xffb8bcc2));
+            juce::Path p;
+            p.startNewSubPath (in.getX(), in.getY() + a); p.lineTo (in.getX(), in.getY()); p.lineTo (in.getX() + a, in.getY());
+            p.startNewSubPath (in.getRight() - a, in.getBottom()); p.lineTo (in.getRight(), in.getBottom()); p.lineTo (in.getRight(), in.getBottom() - a);
+            p.startNewSubPath (in.getX(), in.getY()); p.lineTo (in.getX() + in.getWidth() * 0.4f, in.getY() + in.getHeight() * 0.4f);
+            p.startNewSubPath (in.getRight(), in.getBottom()); p.lineTo (in.getRight() - in.getWidth() * 0.4f, in.getBottom() - in.getHeight() * 0.4f);
+            g.strokePath (p, juce::PathStrokeType (t, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    } popB;
+    int ticks = 0;
+    // the controls follow the compressor when the other view (or an undo) changed it; never one under the mouse
+    void syncControls()
+    {
+        auto follow = [] (juce::Slider& s, double v) { if (! s.isMouseButtonDown() && std::abs (s.getValue() - v) > 1.0e-4) s.setValue (v, juce::dontSendNotification); };
+        follow (*thresh, comp.threshDb.load()); follow (*makeup, comp.makeupDb.load());
+        follow (ratio, comp.ratio.load()); follow (attack, comp.attack.load()); follow (release, comp.release.load());
+        if (inSw->getToggleState() != comp.in.load()) inSw->setToggleState (comp.in.load(), juce::dontSendNotification);
+    }
     mdaw::GraphiteBusComp& comp;
     std::unique_ptr<graphite::Switch> inSw;
     std::unique_ptr<graphite::Knob> thresh, makeup;
@@ -961,5 +1005,6 @@ private:
         const float before = gr;
         gr = now > gr ? gr + (now - gr) * 0.6f : gr + (now - gr) * 0.18f;   // a VU's ballistics: quick up, slower back
         if (std::abs (gr - before) > 0.005f) repaint (meterBox);
+        if (++ticks % 8 == 0) syncControls();
     }
 };

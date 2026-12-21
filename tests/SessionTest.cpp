@@ -116,6 +116,30 @@ static void soloEverywhere()
     std::printf ("solo: %d tracks, Aux 1 solo %.4f, Aux 2 solo %.4f\n", (int) tracks.size(), aux1Solo, aux2Solo);
 }
 
+// one step through a rack unit and back: the two cords an insert needs, the unit sits in one place, the sound comes back
+static void rackLoop()
+{
+    Console c;
+    c.engine.prepare (48000.0, 256);
+    auto& ch = c.sections[0].channels[0];
+    const float dry = outLevel (c);
+    CHECK (dry > 1e-3f, "channel 1 is heard (%g)", dry);
+    CHECK (c.addOutboard(), "a rack unit");
+    const int unit = c.outboard[0].pair;
+    CHECK (c.bay.loopThrough (ch.insPair, unit), "Ins 1 through Rack 1 and back");
+    CHECK (c.bay.cords().size() == 2, "two cords (%d)", (int) c.bay.cords().size());
+    CHECK (! c.bay.normalActive (ch.insPair), "the insert's normal is broken");
+    const float wet = outLevel (c);
+    CHECK (std::abs (wet - dry) < 1e-4f, "the sound comes back through the (empty) unit (%g vs %g)", wet, dry);
+    auto& ch2 = c.sections[0].channels[1];
+    CHECK (c.bay.loopThrough (ch2.insPair, unit), "the unit moves to Ins 2");
+    CHECK (c.bay.cords().size() == 2 && c.bay.normalActive (ch.insPair), "Ins 1 is back to normal, two cords left");
+    CHECK (std::abs (outLevel (c) - dry) < 1e-4f, "channel 1 still heard");
+    CHECK (c.bay.loopThrough (c.insertPair, unit), "on the mix insert");
+    CHECK (! c.bay.loopThrough (unit, unit), "a unit into itself is refused");
+    CHECK (std::abs (outLevel (c) - dry) < 1e-4f, "the mix comes back through the unit");
+}
+
 // a channel's aux send reaches its bus, pre-fader sends ignore the fader, and the bus fader and mute work
 static void routing()
 {
@@ -1513,6 +1537,7 @@ int main()
     latencyCorrection (dir);
     dir.deleteRecursively();
     routing();
+    rackLoop();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
     return fails ? 1 : 0;

@@ -257,14 +257,14 @@ public:
         g.setColour (juce::Colour (0xffe8ebef)); g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
         g.drawText ("Outboard rack", 12, 0, 300, kHead, juce::Justification::centredLeft);
         g.setColour (juce::Colour (0xff8e959c)); g.setFont (juce::FontOptions (12.0f));
-        g.drawText (console.outboard.empty() ? juce::String ("Add a unit, load it, then patch its Rack jacks on the patchbay.")
-                                              : "Patch each unit on the patchbay: Rack n top is its output, bottom its input.",
-                    160, 0, 520, kHead, juce::Justification::centredLeft);
+        g.drawText (console.outboard.empty() ? juce::String ("Add a unit, load it, then right-click its Rack jacks on the patchbay to put it in a channel.")
+                                              : "On the patchbay: Rack n top is its OUT, bottom its IN. Right-click a jack to put it in a channel insert and back.",
+                    256, 0, 620, kHead, juce::Justification::centredLeft);
     }
 
     void resized() override
     {
-        addUnit.setBounds (getWidth() - 96, 8, 84, kHead - 16);
+        addUnit.setBounds (160, 8, 84, kHead - 16);   // by the title, where a narrow rack still shows it
         int y = kHead;
         for (auto& v : units)
         {

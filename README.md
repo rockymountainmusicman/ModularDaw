@@ -54,9 +54,20 @@ check which applies before you share a build. Without the folder the app offers 
   and cords with them.
 * Channel *n*, counted left to right across all sections, hears device input *n* (normalled). Every channel is normalled to
   the mix, so the desk plays with nothing patched.
-* **Patchbay:** drag from a top jack (or a mult) to a bottom jack (or a mult). Patching a normalled pair breaks its normal;
-  the *Mix ins* pair is half-normal, so patching its top jack takes a copy of the mix without breaking it. Right-click a jack
-  to pull its cords. A cord that would feed a signal back into itself is refused.
+* **Patchbay:** the jacks stand in labelled groups in the order the signal flows, left to right: *Interface in > Tape*,
+  *Tape > Channel*, *Channel inserts (send / return)*, *Channel out > Mix*, the aux, the instruments, the *Outboard rack*,
+  the *Mix insert*, then the mults. The top row is **OUT** (what comes out of something: a source, an insert send, a rack
+  unit's output) and the bottom row is **IN** (what goes into something: a destination, an insert return, a rack unit's
+  input). An arrow from top to bottom means the pair is normalled and the signal is flowing through it. Point at any
+  jack and the line at the bottom of the bay says exactly what is behind it.
+  Drag from an OUT jack (or a mult) to an IN jack (or a mult); while you drag, the jacks that can take the cord light up
+  green. Patching a normalled pair breaks its normal; the *Mix ins* pair is half-normal, so patching its top jack takes a
+  copy of the mix without breaking it. A cord that would feed a signal back into itself is refused.
+  **Right-click a jack** for its menu: **Send through a rack unit and back** patches both cords of an insert in one go
+  (the point's OUT into the unit's IN, the unit's OUT back into the point's IN). On a rack unit's jacks the menu puts the
+  unit in a channel insert, before the tape (to record through it), after a channel's fader, an aux or an instrument, or
+  on the mix insert. A unit sits in one place: moving it pulls its old cords. **Pull the cords** puts a point back to
+  normal.
 
 
 ### Studio layout
@@ -73,9 +84,10 @@ on top, Patchbay and Rack below.
   it above the modules, between the two rows or below them.
 - **Resize** by dragging the bars between modules and between the rows. Let go and the bar snaps to the nearest set
   place (a quarter, a third, a half, two thirds, three quarters), so everything sits square.
-- **Reel**, **Rack** and **Patchbay** in the transport row bring each one out or put it away. **Detach** on a module's
-  frame takes it out into its own window (for a second screen); **Dock** on the window puts it back, and **Hide** (or
-  closing its window) puts it away.
+- **Console**, **Reel**, **Rack** and **Patchbay** in the transport row bring each one out or put it away. **Detach** on a
+  module's frame takes it out into its own window (for a second screen); **Dock** on the window puts it back, and
+  **Hide** (or closing its window) puts it away. The console's Detach and Hide keys sit on its leather armrest, at the
+  right. With the console out of the row, the other modules take its room.
 
 **Loupe** (next to the zoom buttons) turns on a round magnifying glass that follows the mouse: click for 2x, again for
 3x, again for off. It redraws what is under it at the larger size, so small knobs and labels stay sharp, and clicks go
@@ -109,7 +121,10 @@ The **bus compressor** sits above the master fader: IN, threshold, ratio (2, 4, 
 (0.1 to 1.2 s or Auto), makeup, and a VU-style meter of gain reduction (0 to 20 dB), on a brushed black panel with
 turquoise knobs, each with its scale printed around it. Every fader, on the strips and the master, has a white ridged
 cap with a black line to read it by, in a deep slot with a dB scale beside it. The bus compressor is drawn fresh at
-every size (no pictures), so it stays sharp under the Loupe and at any zoom.
+every size (no pictures), so it stays sharp under the Loupe and at any zoom. The pop-out key at its top right (or a
+double-click on its name) opens it enlarged in a window of its own: drag the window's corner to make it as big as you
+like, and it keeps its proportions. The window and the main output's compressor are the same compressor, and each
+follows what you turn on the other.
 
 **Inserts:** click a slot to load a VST3 plugin (pick its .vst3), a NAM capture (.nam) or an IR (.wav, .aif, .flac). A NAM capture always runs at the rate it was captured at (usually 48 kHz):
 in a 44.1 or 96 kHz session it is resampled in and out, and the few dozen samples this adds are compensated. Click
@@ -355,8 +370,9 @@ it puts in a VST3 plugin (2U, with **Edit** for its window), a NAM capture, an I
 and up to 20 ms of delay, to line up two mics). **Byp** bypasses a unit, **^** and **v** move it, **x** takes it out.
 
 Every unit appears on the patchbay as **Rack n**: the top jack is its output, the bottom jack its input. They are open,
-so nothing reaches a unit until you patch it, as with real outboard. To use one as a channel insert, patch **Ins n**
-(top) into **Rack n** (bottom), and **Rack n** (top) back into **Ins n** (bottom). Units move with their cords when you
+so nothing reaches a unit until you patch it, as with real outboard. To use one as a channel insert, right-click its
+jack and pick the channel under **Put it in a channel insert** (or right-click **Ins n** and pick the unit): that patches
+**Ins n** (top) into **Rack n** (bottom), and **Rack n** (top) back into **Ins n** (bottom). Units move with their cords when you
 reorder the rack, and the rack is saved with the session. A unit's latency is compensated like any other.
 
 ## Copy track settings

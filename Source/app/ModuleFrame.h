@@ -71,8 +71,11 @@ public:
     void resized() override
     {
         if (content != nullptr) content->setBounds (contentArea());
-        auto bar = juce::Rectangle<int> (0, style == Style::cabinet ? kPlate - 3 : kTrim / 2, getWidth(), kBadge + 2)
-                       .withTrimmedRight (style == Style::cabinet ? kPlate + 14 : kSide + 4);
+        // the desk's keys sit on its armrest, at the right (its lip is too thin for them); the others' at the top right
+        auto bar = style == Style::desk
+                     ? juce::Rectangle<int> (0, getHeight() - kArmrest + 1, getWidth(), kArmrest - 2).withTrimmedRight (kCheek + 10)
+                     : juce::Rectangle<int> (0, style == Style::cabinet ? kPlate - 3 : kTrim / 2, getWidth(), kBadge + 2)
+                           .withTrimmedRight (style == Style::cabinet ? kPlate + 14 : kSide + 4);
         if (hideB.isVisible()) hideB.setBounds (bar.removeFromRight (48).reduced (2, 1));
         detachB.setBounds (bar.removeFromRight (64).reduced (2, 1));
     }
