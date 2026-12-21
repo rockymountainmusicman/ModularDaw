@@ -16,6 +16,7 @@
 // moved, and moving controls are smoothed per block so sweeps do not zip.
 #include "Graph.h"
 #include "ConsoleModules.h"
+#include "Adaa.h"
 
 #include <cmath>
 #include <algorithm>
@@ -24,6 +25,36 @@
 namespace mdaw
 {
     constexpr double kPi = 3.14159265358979323846;
+
+    // The console drive's distortion part, drive (x) - x, with c = clamp (x, -1.5, 1.5):
+    //     -0.9 (x - c) - k c^3 / 3
+    // with its antiderivatives, for alias suppression without oversampling (second-order ADAA, see Adaa.h). Only this
+    // small part goes through ADAA; the clean signal is added back untouched, so the console keeps its exact phase.
+    struct DriveResidual
+    {
+        double k = 0.06;
+        static constexpr double L = 1.5;
+        double f (double x) const { const double c = std::clamp (x, -L, L); return -0.9 * (x - c) - k * c * c * c / 3.0; }
+        double F1 (double x) const
+        {
+            const double a = std::abs (x);
+            if (a <= L) return -k * x * x * x * x / 12.0;
+            const double d = a - L;
+            return -k * L * L * L * L / 12.0 - 0.45 * d * d - k * L * L * L / 3.0 * d;
+        }
+        double F2 (double x) const
+        {
+            const double a = std::abs (x);
+            double v;
+            if (a <= L) v = -k * a * a * a * a * a / 60.0;
+            else
+            {
+                const double d = a - L;
+                v = -k * L * L * L * L * L / 60.0 - k * L * L * L * L / 12.0 * d - 0.15 * d * d * d - k * L * L * L / 6.0 * d * d;
+            }
+            return x < 0.0 ? -v : v;
+        }
+    };
 
     // transposed direct form II biquad, one per channel
     struct Biquad
@@ -155,6 +186,7 @@ namespace mdaw
             for (auto* b : allFilters()) b->reset();
             dirty = true;
             compEnv = gateEnv = 0; compGain = gateGain = 1; holdLeft = 0;
+            driveL.reset(); driveR.reset();
         }
 
         void process (const StereoBuf* in, StereoBuf* out, int n) override
@@ -181,9 +213,15 @@ namespace mdaw
             if (dyn && ! dynPreEq.load()) dynamics (l, r, n);
             if (! dyn) { compGrDb.store (0); gateGrDb.store (0); }
 
-            // console drive: a gentle, slightly asymmetric curve that only shows near full scale
+            // console drive: a gentle curve that only shows near full scale (drive (x, k)), alias-suppressed
             const float k = voicing.load() == hard ? 0.10f : 0.06f;
-            for (int i = 0; i < n; ++i) { l[i] = drive (l[i], k); r[i] = drive (r[i], k); }
+            for (auto* d : { &driveL, &driveR })
+                if (d->curve.k != (double) k) { d->curve.k = k; d->curveChanged(); }
+            for (int i = 0; i < n; ++i)
+            {
+                l[i] += (float) driveL.process (l[i]);
+                r[i] += (float) driveR.process (r[i]);
+            }
         }
 
     private:
@@ -196,6 +234,7 @@ namespace mdaw
 
         double compEnv = 0, gateEnv = 0, compGain = 1, gateGain = 1;
         int holdLeft = 0;
+        ufx::adaa::Shaper<DriveResidual> driveL, driveR;
 
         std::array<Biquad*, 7> allFilters() { return { &hp1, &hp2, &lp, &lf, &lmf, &hmf, &hf }; }
 
