@@ -787,10 +787,10 @@ public:
         release.setValue (comp.release.load(), juce::dontSendNotification);
     }
 
+    // drawn as shapes every time (no cached picture), so it stays sharp at any zoom and under the Loupe
     void paint (juce::Graphics& g) override
     {
-        if (! plate.isValid() || plate.getWidth() != getWidth() || plate.getHeight() != getHeight()) drawPlate();
-        g.drawImageAt (plate, 0, 0);
+        drawPlate (g);
         drawNeedle (g);
     }
 
@@ -822,7 +822,6 @@ public:
         cell (r2, release, "RELEASE", { ".1", ".3", ".6", "1.2", "AUTO" }, true);
         cell (r3.removeFromLeft (r3.getWidth() / 2), ratio, "RATIO", { "2", "4", "10" }, true);
         inSw->setBounds (r3.withSizeKeepingCentre (std::min (40, r3.getWidth() - 8), 20).translated (0, 4));
-        plate = {};
     }
 
 private:
@@ -833,7 +832,6 @@ private:
     juce::Slider ratio, attack, release;
     juce::Rectangle<int> meterBox;
     std::vector<Cell> cells;
-    juce::Image plate;   // everything that doesn't move, drawn once per size
     float gr = 0;
 
     juce::Rectangle<float> face() const { return meterBox.toFloat().reduced (5, 5).withTrimmedBottom ((float) meterBox.getHeight() * 0.18f); }
@@ -841,19 +839,17 @@ private:
     float needleLength() const { return face().getHeight() * 1.32f; }
     static float angleFor (float db) { return juce::jmap (juce::jlimit (0.0f, 20.0f, db), 0.0f, 20.0f, -0.72f, 0.72f); }
 
-    void drawPlate()
+    void drawPlate (juce::Graphics& g)
     {
-        plate = juce::Image (juce::Image::ARGB, std::max (1, getWidth()), std::max (1, getHeight()), true);
-        juce::Graphics g (plate);
         const auto b = getLocalBounds().toFloat();
         // brushed black panel
         g.setColour (juce::Colour (0xff1b1c1f)); g.fillRoundedRectangle (b.reduced (0.5f), 4.0f);
         juce::Random rnd (51);
-        for (float yy = 1; yy < b.getBottom() - 1; yy += 1.0f)
+        for (float yy = 1.5f; yy < b.getBottom() - 1; yy += 1.5f)   // the brushing: fine lines, as shapes
         {
             g.setColour (juce::Colours::white.withAlpha (0.012f + rnd.nextFloat() * 0.03f));
             const float x0 = rnd.nextFloat() * b.getWidth() * 0.3f, x1 = b.getWidth() - rnd.nextFloat() * b.getWidth() * 0.3f;
-            g.drawHorizontalLine ((int) yy, x0, x1);
+            g.fillRect (x0, yy, x1 - x0, 0.6f);
         }
         g.setGradientFill (juce::ColourGradient (juce::Colour (0x18ffffff), 0, 0, juce::Colours::transparentBlack, 0, b.getHeight() * 0.5f, false));
         g.fillRoundedRectangle (b.reduced (0.5f), 4.0f);

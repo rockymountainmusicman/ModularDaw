@@ -165,6 +165,7 @@ namespace session
                     tx->setAttribute ("length", juce::String (t->length));
                     tx->setAttribute ("fadeIn", juce::String (t->fadeIn)); tx->setAttribute ("fadeOut", juce::String (t->fadeOut));
                     tx->setAttribute ("muted", t->muted.load());
+                    if (t->gain != 1.0f) tx->setAttribute ("gain", (double) t->gain);
                 }
             }
         }
@@ -330,7 +331,7 @@ namespace session
                     auto t = c.deck.restoreTake (f, tx->getStringAttribute ("start").getLargeIntValue(), tx->getStringAttribute ("offset").getLargeIntValue(),
                                                  tx->getStringAttribute ("length").getLargeIntValue(), tx->getStringAttribute ("fadeIn").getLargeIntValue(),
                                                  tx->getStringAttribute ("fadeOut").getLargeIntValue(), tx->getBoolAttribute ("muted"));
-                    if (t != nullptr) list->takes.push_back (t);
+                    if (t != nullptr) { t->gain = (float) tx->getDoubleAttribute ("gain", 1.0); list->takes.push_back (t); }
                     else warnings.add (f.getFileName() + ": take not found");
                 }
                 ch.tape->publish (list);

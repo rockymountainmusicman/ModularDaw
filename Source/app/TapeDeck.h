@@ -31,6 +31,7 @@ struct Take
     juce::File file;
     int64_t start = 0, offset = 0, length = 0;         // samples
     int64_t fadeIn = 0, fadeOut = 0;                   // samples
+    float gain = 1.0f;                                 // clip gain (the waveform editor's Gain and Normalize)
     int64_t fileLength = 0;                            // the whole recording, for trims
     std::shared_ptr<juce::AudioFormatReader> reader;   // read-ahead reader (a split half gets its own)
     std::atomic<bool> muted { false };
@@ -155,12 +156,17 @@ public:
             else t->reader->read (dest, 1, t->offset + (a - t->start), count);
             float* o = out[0].l + (a - pos);
             const bool fading = (t->fadeIn > 0 && a - t->start < t->fadeIn) || (t->fadeOut > 0 && t->end() - b < t->fadeOut);
-            if (! fading) std::memcpy (o, scratch.data(), sizeof (float) * (size_t) count);
+            const float clipGain = t->gain;
+            if (! fading)
+            {
+                if (clipGain == 1.0f) std::memcpy (o, scratch.data(), sizeof (float) * (size_t) count);
+                else for (int i = 0; i < count; ++i) o[i] = scratch[(size_t) i] * clipGain;
+            }
             else
                 for (int i = 0; i < count; ++i)
                 {
                     const float g = t->gainAt (a + i);
-                    o[i] = o[i] * (1.0f - g) + scratch[(size_t) i] * g;
+                    o[i] = o[i] * (1.0f - g) + scratch[(size_t) i] * g * clipGain;
                 }
         }
         colour.process (out[0].l, onTape.data(), n, machine, transport.machineDrive.load(), transport.sampleRate.load());
@@ -298,7 +304,7 @@ public:
     {
         auto c = std::make_shared<Take>();
         c->file = t.file; c->start = t.start; c->offset = t.offset; c->length = t.length;
-        c->fadeIn = t.fadeIn; c->fadeOut = t.fadeOut; c->fileLength = t.fileLength;
+        c->fadeIn = t.fadeIn; c->fadeOut = t.fadeOut; c->fileLength = t.fileLength; c->gain = t.gain;
         c->muted = t.muted.load();
         c->reader = fresh ? openReader (t.file) : t.reader;
         return c;
@@ -373,6 +379,13 @@ public:
         newEnd = std::clamp<int64_t> (newEnd, newStart + 64, fileStartPos + t->fileLength);
         c->start = newStart; c->offset = newStart - fileStartPos; c->length = newEnd - newStart;
         c->fadeIn = std::min (c->fadeIn, c->length / 2); c->fadeOut = std::min (c->fadeOut, c->length / 2);
+        replaceTake (tr, t, { c });
+    }
+
+    void setGain (TapeTrack& tr, const Take* t, float gain)
+    {
+        auto c = copyOf (*t);
+        c->gain = std::clamp (gain, 0.0f, 16.0f);
         replaceTake (tr, t, { c });
     }
 

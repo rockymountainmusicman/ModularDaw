@@ -108,7 +108,8 @@ Hover over any knob for its name; drag to see its value; double-click to reset i
 The **bus compressor** sits above the master fader: IN, threshold, ratio (2, 4, 10), attack (0.1 to 30 ms), release
 (0.1 to 1.2 s or Auto), makeup, and a VU-style meter of gain reduction (0 to 20 dB), on a brushed black panel with
 turquoise knobs, each with its scale printed around it. Every fader, on the strips and the master, has a white ridged
-cap with a black line to read it by, in a deep slot with a dB scale beside it.
+cap with a black line to read it by, in a deep slot with a dB scale beside it. The bus compressor is drawn fresh at
+every size (no pictures), so it stays sharp under the Loupe and at any zoom.
 
 **Inserts:** click a slot to load a VST3 plugin (pick its .vst3), a NAM capture (.nam) or an IR (.wav, .aif, .flac). A NAM capture always runs at the rate it was captured at (usually 48 kHz):
 in a 44.1 or 96 kHz session it is resampled in and out, and the few dozen samples this adds are compensated. Click
@@ -137,10 +138,20 @@ with its sources (their own direct sound included). Solos are saved with the ses
 **Reel** in the transport row shows every tape track on a timeline, in its tape-machine cabinet under the console (see
 **Studio layout** below; **Detach** puts it in its own window, for a second screen).
 Click or drag the ruler to move the tape. Drag a take to move it, also up or down onto another track; drag its left or
-right edge to trim; drag the small square at a top corner to set that fade. Double-click a take to bring it to the top
-of its stack. Right-click for split at the playhead, mute, remove and show the file, and for tempo detection and
-quantize (below). Keys: S split, M mute, Delete
-remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop. Edits never change the WAV files.
+right edge to trim; drag the small square at a top corner to set that fade. Double-click a take (or select it and
+press E) to open it in the **waveform editor** (below). Right-click for split at the playhead, bring to top, mute,
+remove and show the file, and for tempo detection and quantize (below). Keys: S split, M mute, Delete
+remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop, I and O set the render range
+start and end at the playhead. Edits never change the WAV files.
+
+**Waveform editor.** A window of its own for one take, with the whole track around it (the other pieces dimmer; click
+one to edit it instead). Click to place the cursor, drag to select (Shift click extends, double-click selects the whole
+take); the wheel zooms, Shift + wheel scrolls, and close up you see the samples themselves. The buttons: **Split** (at
+the cursor, or at both ends of the selection), **Trim** to the selection, **Cut** (Delete) leaves a gap, **Silence**
+mutes just the selected part, **Fade in** / **Fade out** from the take's start to the cursor or selection (or from
+there to the end), **GAIN** for the take's own gain (-24 to +12 dB), **Normalize** to -0.3 dB, **Set render range**
+from the selection, **Play**, **Whole take** and **Zoom selection** (keys S, F, Z and Space too). Every edit is one
+Ctrl Z, and the editor follows the reel: select another take there and the editor shows it.
 
 **Undo.** Ctrl Z undoes, Ctrl Y (or Ctrl Shift Z) redoes, up to 100 steps: moves, trims, splits, fades, mutes,
 duplicates and deletes on the reel, dropped files, recordings, and every piano roll edit. One drag or one key is one
@@ -182,9 +193,11 @@ now (the pieces of each mic are cut at their own hits).
 
 ### Loop and bounce
 
-The thin bar at the very top of the reel is the **loop / render area**. Drag along it to set the area (it snaps to the
-beat; hold Alt for no snap), drag its middle to move it or an end to change it, double-click it to turn the loop on or
-off, and right-click it to bounce it or clear it. **Loop** in the transport (or L) plays the area over and over: the
+The **RENDER** bar at the very top of the reel is the **loop / render range**. Drag along it to set the range (it snaps
+to the beat; hold Alt for no snap). The range has a gold start flag and end flag with their times, and stays shaded
+across every track with dashed lines at its ends. Drag a flag to move that end, drag the middle to move the whole range,
+or press I and O to put the start and end at the playhead (also on its right-click menu, with "Range over everything
+recorded" and "Bounce the render range to a WAV..."). Double-click it to turn the loop on or off, and right-click it to bounce it or clear it. **Loop** in the transport (or L) plays the area over and over: the
 jump back is on the exact sample and the tape, frozen tracks and MIDI play straight on (the first seconds after the
 loop start are held in memory). The loop is ignored while recording. The area and the loop are saved with the session.
 
@@ -312,6 +325,9 @@ record arm and takes stay as they are.
 
 ## 500 lunchbox
 
+**Left out of this build.** The lunchbox, the 500 button and the "500 modules" insert submenu are hidden for now; the
+code stays, and setting `kWith500` to true in `Source/app/InsertHost.h` brings them back.
+
 The 500 button on the transport shows a ten-slot 500-series lunchbox. It is a module like the others, so you can drag it by its grip anywhere in the studio layout. Click a slot's name to load a module or remove it, and use IN to bypass it. Each slot has its own jacks on the patchbay ("500 1" to "500 10"), and the modules can also go in any insert slot from the "500 modules" submenu.
 
 - **Ironline Pre**: a discrete preamp with Gain, Iron (how hard the transformer is pushed), a high-pass filter and Phase.
@@ -350,17 +366,17 @@ It then checks the Windows settings that matter for audio: power plan, USB selec
 
 ## Swapping modules
 
-Click a module's tab (the small label at its top left with the arrow) to choose which module sits in that place: Console, Main output, Reel, Patchbay, Rack or 500 Lunchbox. The two swap places, and a module that was put away or in its own window comes back into the row.
+Click a module's tab (the small label at its top left with the arrow) to choose which module sits in that place: Console, Main output, Reel, Patchbay or Rack. The two swap places, and a module that was put away or in its own window comes back into the row.
 
 To move a module while it is docked, grab its tab or anywhere along its top rail (the rail lights up a little under the mouse) and drag it: drop it on the middle of another module and they swap places, near another module's left or right edge and it goes in beside it, into that row. The bars between modules drag to share the room and snap to a quarter, a third or a half when you let go. No module can be squeezed narrower than it can work at.
 
-The Main output stands at the right of the top row. Detach pops it out into its own window at the right edge of the screen, and Dock or closing the window puts it back.
+The Main output stands at the right of the top row. Detach pops it out into its own window at the right edge of the screen, kept inside the screen so its title bar can always be grabbed (every window the app opens is kept that way), and Dock or closing the window puts it back.
 
 ## Layouts
 
 **Layout** (in the top bar, also on a right-click of any module's tab) has:
 
-- **Default layout**: Console and Reel share the top row half and half with the Main output at the right; the Patchbay takes half of the bottom row, the 500 Lunchbox and the Rack a quarter each; the transport on top. Every module comes back into the window.
+- **Default layout**: Console and Reel share the top row half and half with the Main output at the right; the Patchbay takes two thirds of the bottom row and the Rack the rest; the transport on top. Every module comes back into the window.
 - **Save this layout as mine** keeps the way things are now, and **My layout** brings it back any time. **Forget my layout** drops it.
 
 The layout you leave the app in is the one it opens with. Layouts saved by earlier builds start once from the default layout, because they could leave a module a sliver wide or the Main output across a whole row.

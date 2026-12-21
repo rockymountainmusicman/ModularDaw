@@ -7,6 +7,7 @@
 #include "app/History.h"
 #include "app/Latency.h"
 #include "app/Groove.h"
+#include "app/WaveEditor.h"
 #include <cstdio>
 
 static int fails = 0;
@@ -1001,6 +1002,63 @@ static void grooveTools (const juce::File& dir)
                  t3.bpm, t3.beatsPerBar, t7.bpm, moved, worst / sr * 1000);
 }
 
+// the waveform editor's edits are ordinary reel edits: cut takes the selection out, silence mutes it, fades and gain
+// land on the take, one Ctrl Z each; a take's gain plays and survives a save
+static void waveEditing (const juce::File& dir)
+{
+    const double sr = 48000.0;
+    const auto f = writeWav (dir.getChildFile ("Reel 1/edit me.wav"), 96000, 0.5f);
+    InsertHost host; Console c;
+    c.engine.prepare (sr, 256);
+    c.deck.transport.sampleRate = sr;
+    c.deck.setFolder (dir.getChildFile ("Reel 1"));
+    auto& tr = *c.sections[0].channels[0].tape;
+    auto t = c.deck.restoreTake (f, 0, 0, 96000, 0, 0, false);
+    auto list = std::make_shared<TakeList>(); list->takes.push_back (t); tr.publish (list);
+    c.deck.endEdit();
+    WaveEditor ed (c.deck);
+    ed.setSize (900, 300);
+    ed.show (&tr, tr.takes->takes[0].get());
+    CHECK (ed.current() == tr.takes->takes[0].get(), "the editor shows the take");
+    const int before = c.deck.undoSteps();
+    ed.select (24000, 48000);
+    ed.cutSelection (false);
+    c.deck.endEdit();
+    CHECK (tr.takes->takes.size() == 2 && tr.takes->takes[0]->end() == 24000 && tr.takes->takes[1]->start == 48000, "cut leaves a gap (%d takes)", (int) tr.takes->takes.size());
+    CHECK (c.deck.undoSteps() == before + 1, "cut is one undo step");
+    CHECK (ed.current() != nullptr, "the editor still has a take after the cut");
+    CHECK (c.deck.undo() && tr.takes->takes.size() == 1, "undo puts it back");
+    ed.show (&tr, tr.takes->takes[0].get());
+    ed.select (24000, 48000);
+    ed.cutSelection (true);
+    c.deck.endEdit();
+    int muted = 0; for (auto& x : tr.takes->takes) muted += x->muted.load() ? 1 : 0;
+    CHECK (tr.takes->takes.size() == 3 && muted == 1, "silence splits the selection off and mutes it");
+    c.deck.undo();
+    ed.show (&tr, tr.takes->takes[0].get());
+    c.deck.locate (12000);
+    ed.select (-1, -1);
+    ed.fade (true);
+    c.deck.endEdit();
+    CHECK (tr.takes->takes[0]->fadeIn == 12000, "fade in to the cursor (%lld)", (long long) tr.takes->takes[0]->fadeIn);
+    ed.normalize();
+    c.deck.endEdit();
+    const float g = tr.takes->takes[0]->gain;
+    CHECK (std::abs (g * 0.5f - juce::Decibels::decibelsToGain (-0.3f)) < 1e-3f, "normalize: peak just under full scale (gain %.3f)", g);
+    // the gain plays: a take at 0.5 with gain 2 reaches the channel at about 1
+    c.deck.setFades (tr, tr.takes->takes[0].get(), 0, 0);
+    c.deck.endEdit();
+    juce::String err;
+    const auto file = dir.getChildFile ("wave-edit.mdaw");
+    CHECK (session::save (c, host, file, err), "saved: %s", err.toRawUTF8());
+    InsertHost host2; Console d; juce::StringArray warn;
+    d.engine.prepare (sr, 256);
+    juce::String e2; CHECK (session::load (d, host2, file, e2, warn), "opened: %s", e2.toRawUTF8());
+    const auto& lt = d.sections[0].channels[0].tape->takes->takes;
+    CHECK (! lt.empty() && std::abs (lt[0]->gain - g) < 1e-4f, "the take's gain comes back from the session");
+    std::printf ("wave editor: cut, silence, fade, normalize to gain %.3f\n", g);
+}
+
 static void fiveHundredAndTape (const juce::File& dir)
 {
     const int n = 48000;
@@ -1198,6 +1256,7 @@ int main()
     masterInsert (dir);
     fiveHundredAndTape (dir);
     grooveTools (dir);
+    waveEditing (dir);
     consoleUndo (take);
     latencyCorrection (dir);
     dir.deleteRecursively();

@@ -4,7 +4,7 @@
 //
 //   ruler          click or drag to move the tape
 //   take           drag to move it (up or down to another track), drag an edge to trim, drag the small square at a
-//                  top corner to set that fade, double-click to bring it to the top of its stack
+//                  top corner to set that fade, double-click (or E) to edit its waveform in the waveform editor
 //   right-click    split at the playhead, bring to top, mute, remove, show the file
 //   keys           S split the selected take at the playhead, Delete remove it, M mute it, Space play / stop
 //   selecting      drag over empty space for an area, Ctrl click to add or take out, Ctrl A every take on the track,
@@ -28,11 +28,12 @@
 class ReelContent final : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr int kLoopBar = 14, kRuler = 40, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
+    static constexpr int kLoopBar = 22, kRuler = 48, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
     std::function<void()> onTogglePlay;
     std::function<void (MidiTrack&, uint64_t clipId)> onEditClip;   // open the piano roll
     std::function<void()> onBounceArea, onLoopChanged;               // the loop bar's menu, and any change to the area
     std::function<void (std::vector<std::pair<TapeTrack*, Take*>>)> onAlignTakes;   // line up the selected takes (Latency.h)
+    std::function<void (TapeTrack*, Take*)> onEditTake, onSelectTake;            // the waveform editor: open it; follow the selection
     std::function<void (TapeTrack*, Take*)> onDetectTempo;                           // tempo and time signature (Groove.h)
     std::function<void (TapeTrack*, Take*, double division, double strength)> onQuantize;   // audio quantize (Groove.h)
     void clearSelection() { selected = nullptr; selectedTrack = nullptr; groupTakes.clear(); }   // after an edit replaced the takes
@@ -145,7 +146,14 @@ public:
         auto& tp = deck.transport;
         const bool area = tp.hasArea(), loopOn = tp.loopOn.load();
         const float ax0 = xOf (tp.loopStart.load()), ax1 = xOf (tp.loopEnd.load());
-        if (area && loopOn) { g.setColour (juce::Colour (0x14e8c547)); g.fillRect (ax0, (float) vis.getY(), ax1 - ax0, (float) vis.getHeight()); }
+        if (area)   // the render range, across every lane, with its start and end lines
+        {
+            g.setColour (loopOn ? juce::Colour (0x18e8c547) : juce::Colour (0x0ce8c547));
+            g.fillRect (ax0, (float) vis.getY(), ax1 - ax0, (float) vis.getHeight());
+            g.setColour (juce::Colour (loopOn ? 0xb0e8c547 : 0x80e8c547));
+            const float dash[] = { 4.0f, 3.0f };
+            for (float x : { ax0, ax1 }) g.drawDashedLine ({ x, (float) vis.getY(), x, (float) vis.getBottom() }, dash, 2, 1.0f);
+        }
 
         // ruler (it stays at the top while the tracks scroll), with the loop bar above the times
         const int top = vis.getY();
@@ -154,12 +162,37 @@ public:
         g.setColour (juce::Colour (0xff202326)); g.fillRect (vis.getX(), top, vis.getWidth(), kLoopBar);
         if (area)
         {
-            auto band = juce::Rectangle<float> (ax0, (float) top + 1, std::max (2.0f, ax1 - ax0), (float) kLoopBar - 2);
-            g.setColour (loopOn ? juce::Colour (0xffd8b23f) : juce::Colour (0xff6c6550));
-            g.fillRoundedRectangle (band, 2);
+            // the range itself, and a flag at each end to drag (with its time)
+            auto band = juce::Rectangle<float> (ax0, (float) top + 3, std::max (2.0f, ax1 - ax0), (float) kLoopBar - 6);
+            g.setColour (loopOn ? juce::Colour (0xffd8b23f) : juce::Colour (0xff8a7a45));
+            g.fillRect (band);
             g.setColour (juce::Colour (0xff17191c));
             g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-            g.drawText (loopOn ? "LOOP" : "AREA", band.reduced (4, 0).toNearestInt(), juce::Justification::centredLeft, false);
+            g.drawText (loopOn ? "LOOP / RENDER" : "RENDER RANGE", band.reduced (14, 0).toNearestInt(), juce::Justification::centred, false);
+            auto flag = [&] (float x, bool start)
+            {
+                juce::Path p;
+                const float y0 = (float) top + 1, y1 = (float) (top + kLoopBar) - 1;
+                if (start) { p.startNewSubPath (x, y0); p.lineTo (x + 11, y0); p.lineTo (x + 11, y1 - 6); p.lineTo (x, y1); }
+                else       { p.startNewSubPath (x, y0); p.lineTo (x - 11, y0); p.lineTo (x - 11, y1 - 6); p.lineTo (x, y1); }
+                p.closeSubPath();
+                g.setColour (juce::Colour (0xfff0d878)); g.fillPath (p);
+                g.setColour (juce::Colour (0xff17191c)); g.strokePath (p, juce::PathStrokeType (1.0f));
+                const double secs = (double) (start ? tp.loopStart.load() : tp.loopEnd.load()) / sr();
+                const int m = (int) (secs / 60.0);
+                const auto text = juce::String (m) + ":" + juce::String (secs - m * 60.0, 2).paddedLeft ('0', 5);
+                g.setColour (juce::Colour (0xfff0d878)); g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
+                const int ty = top + kLoopBar + 1;
+                if (start) g.drawText (text, (int) x + 2, ty, 54, 11, juce::Justification::left);
+                else       g.drawText (text, (int) x - 56, ty, 54, 11, juce::Justification::right);
+            };
+            flag (ax0, true); flag (ax1, false);
+        }
+        else
+        {
+            g.setColour (juce::Colour (0xff6f767e)); g.setFont (juce::FontOptions (10.5f));
+            g.drawText ("Drag here to set the render range (or press I and O at the playhead)",
+                        juce::Rectangle<int> (vis.getX() + kNames + 6, top, vis.getWidth() - kNames - 12, kLoopBar), juce::Justification::centredLeft, true);
         }
         g.setColour (juce::Colour (0xff8e959d)); g.setFont (juce::FontOptions (11.0f));
         const double step = pps >= 80 ? 1 : pps >= 30 ? 5 : pps >= 10 ? 10 : 30;
@@ -170,7 +203,7 @@ public:
             if (x < (float) kNames) continue;
             g.drawVerticalLine ((int) x, (float) (top + kRuler - 8), (float) (top + kRuler));
             const int m = (int) (s / 60), sec = (int) s % 60;
-            g.drawText (juce::String (m) + ":" + juce::String (sec).paddedLeft ('0', 2), (int) x + 3, top + kLoopBar + 2, 60, 14, juce::Justification::left);
+            g.drawText (juce::String (m) + ":" + juce::String (sec).paddedLeft ('0', 2), (int) x + 3, top + kLoopBar + 12, 60, 14, juce::Justification::left);
         }
 
         if (box.active)
@@ -203,7 +236,9 @@ public:
         }
         g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (vis.getX(), top, kNames, kRuler);
         g.setColour (juce::Colour (0xff8e959d)); g.setFont (juce::FontOptions (10.0f));
-        g.drawText ("loop / render", vis.getX() + 4, top, kNames - 6, kLoopBar, juce::Justification::centredLeft);
+        g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+        g.setColour (juce::Colour (0xffd8b23f));
+        g.drawText ("RENDER", vis.getX() + 4, top, kNames - 6, kLoopBar, juce::Justification::centredLeft);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -256,6 +291,7 @@ public:
         const auto hit = findTake (e.position);
         selected = hit.take;
         selectedTrack = hit.track;
+        if (hit.take != nullptr && onSelectTake) onSelectTake (hit.track, hit.take);
         repaint();
         if (hit.take == nullptr) { if (! e.mods.isPopupMenu()) deck.locate (sampleAt ((float) e.x)); return; }
         if (e.mods.isPopupMenu()) { showMenu (hit); return; }
@@ -382,7 +418,7 @@ public:
             return;
         }
         const auto hit = findTake (e.position);
-        if (hit.take != nullptr) { deck.bringToTop (*hit.track, hit.take); repaint(); }
+        if (hit.take != nullptr && onEditTake) onEditTake (hit.track, hit.take);   // the waveform editor
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -417,6 +453,13 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::spaceKey) { if (onTogglePlay) onTogglePlay(); return true; }
+        if (! k.getModifiers().isAnyModifierKeyDown())
+        {
+            const auto c = k.getTextCharacter();
+            if (c == 'i' || c == 'I') { setRangeEdge (true); return true; }
+            if (c == 'o' || c == 'O') { setRangeEdge (false); return true; }
+            if ((c == 'e' || c == 'E') && selected != nullptr) { if (onEditTake) onEditTake (selectedTrack, selected); return true; }
+        }
         const bool dup = k.getModifiers().isCommandDown() && (k.getKeyCode() == 'D' || k.getKeyCode() == 'd');
         if (k.getModifiers().isCommandDown() && (k.getKeyCode() == 'A' || k.getKeyCode() == 'a'))
         {
@@ -771,8 +814,8 @@ private:
         loopDrag.active = true;
         loopDrag.down = sampleAt ((float) e.x);
         loopDrag.start = t.loopStart.load(); loopDrag.end = t.loopEnd.load();
-        if (area && std::abs ((float) e.x - x0) < (float) kEdge) loopDrag.mode = LoopDrag::left;
-        else if (area && std::abs ((float) e.x - x1) < (float) kEdge) loopDrag.mode = LoopDrag::right;
+        if (area && (float) e.x >= x0 - 3 && (float) e.x <= x0 + 13) loopDrag.mode = LoopDrag::left;          // the start flag
+        else if (area && (float) e.x >= x1 - 13 && (float) e.x <= x1 + 3) loopDrag.mode = LoopDrag::right;    // the end flag
         else if (area && (float) e.x > x0 && (float) e.x < x1) loopDrag.mode = LoopDrag::move;
         else loopDrag.mode = LoopDrag::create;
     }
@@ -807,12 +850,35 @@ private:
         repaint();
     }
 
+    // I / O: the render range starts or ends at the playhead (the other end stays, or a bar's room is made)
+    void setRangeEdge (bool start)
+    {
+        auto& t = deck.transport;
+        const int64_t at = t.position.load(), bar = std::max<int64_t> (64, beatSamples() * 4);
+        int64_t a = t.loopStart.load(), b = t.loopEnd.load();
+        if (! t.hasArea()) { a = start ? at : std::max<int64_t> (0, at - bar); b = start ? at + bar : at; }
+        else if (start) { a = at; if (b <= a + 64) b = a + bar; }
+        else { b = at; if (b <= a + 64) a = std::max<int64_t> (0, b - bar); }
+        t.loopEnd = std::max (a, b); t.loopStart = std::max<int64_t> (0, std::min (a, b));
+        if (onLoopChanged) onLoopChanged();
+        repaint();
+    }
+
     void loopMenu()
     {
         auto& t = deck.transport;
         juce::PopupMenu m;
         m.addItem ("Loop on", t.hasArea(), t.loopOn.load(), [this] { deck.transport.loopOn = ! deck.transport.loopOn.load(); if (onLoopChanged) onLoopChanged(); repaint(); });
-        m.addItem ("Bounce this area to a WAV...", t.hasArea() && ! deck.isRolling(), false, [this] { if (onBounceArea) onBounceArea(); });
+        m.addItem ("Bounce the render range to a WAV...", t.hasArea() && ! deck.isRolling(), false, [this] { if (onBounceArea) onBounceArea(); });
+        m.addSeparator();
+        m.addItem ("Start here, at the playhead  (I)", [this] { setRangeEdge (true); });
+        m.addItem ("End here, at the playhead  (O)", [this] { setRangeEdge (false); });
+        m.addItem ("Range over everything recorded", deck.lastSample() > 0, false, [this]
+        {
+            deck.transport.loopEnd = deck.lastSample(); deck.transport.loopStart = 0;
+            if (onLoopChanged) onLoopChanged();
+            repaint();
+        });
         m.addSeparator();
         m.addItem ("Clear the area", t.hasArea(), false, [this]
         {
@@ -1127,7 +1193,8 @@ private:
         const bool rec = deck.isRecording();
         m.addSectionHeader (t->file.getFileNameWithoutExtension());
         m.addItem ("Split at playhead  (S)", ! rec, false, [this, t, tr] { deck.split (*tr, t, deck.transport.position.load()); selected = nullptr; repaint(); });
-        m.addItem ("Bring to top  (double-click)", ! rec, false, [this, t, tr] { deck.bringToTop (*tr, t); repaint(); });
+        m.addItem ("Edit the waveform...  (double-click, E)", true, false, [this, t, tr] { if (onEditTake) onEditTake (tr, t); });
+        m.addItem ("Bring to top", ! rec, false, [this, t, tr] { deck.bringToTop (*tr, t); repaint(); });
         m.addItem ("Duplicate after it  (Ctrl D)", ! rec, false, [this, t, tr] { selected = deck.duplicate (*tr, t); selectedTrack = tr; repaint(); });
         m.addItem (t->muted.load() ? "Unmute  (M)" : "Mute  (M)", true, false, [this, t] { deck.toggleMute (*t); repaint(); });
         m.addItem ("Remove from the reel  (Delete)", ! rec, false, [this, t, tr] { deck.removeTake (*tr, t); selected = nullptr; repaint(); });
@@ -1295,10 +1362,10 @@ public:
         addAndMakeVisible (viewport);
         zoomBar.setTooltip ("Drag the blue bar to scroll, drag its ends to zoom, double-click to see the whole tape, click elsewhere to jump");
         addAndMakeVisible (zoomBar);
-        hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click: bring to top.  "
+        hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click (or E): edit the waveform.  "
                       "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel or the blue bar's ends zoom.  Double-click a track name to rename it.  Drag over empty space to select an area, Ctrl A for the whole track.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
                       "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.  "
-                      "Top bar: drag to set the loop / render area, double-click it to loop, right-click to bounce.", juce::dontSendNotification);
+                      "Top bar (RENDER): drag to set the render range, drag its flags to move its ends, I / O set them at the playhead, double-click to loop, right-click to bounce.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
         hint.setFont (juce::FontOptions (12.0f));
         addAndMakeVisible (hint);

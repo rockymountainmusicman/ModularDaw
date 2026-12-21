@@ -1,4 +1,7 @@
 #pragma once
+
+// The 500 lunchbox and its modules are left out of this build (the code stays). Set this to true to bring them back.
+inline constexpr bool kWith500 = false;
 #include "DarkTitle.h"
 
 // Loads VST3 plugins, NAM captures and IRs into insert slots, and shows their editors and settings.
@@ -67,10 +70,13 @@ public:
         util.addItem ("Tone generator", [this, &rack, slot] { replace (rack, slot, makeUtility ("Tone")); });
         util.addItem ("Phase / align", [this, &rack, slot] { replace (rack, slot, makeUtility ("Align")); });
         m.addSubMenu ("Utilities", util);
-        juce::PopupMenu five;
-        for (auto* k : { "IronlinePre", "QuadEQ", "CascadeComp" })
-            five.addItem (makeUtility (k)->name(), [this, &rack, slot, k = juce::String (k)] { replace (rack, slot, makeUtility (k)); });
-        m.addSubMenu ("500 modules", five);
+        if (kWith500)
+        {
+            juce::PopupMenu five;
+            for (auto* k : { "IronlinePre", "QuadEQ", "CascadeComp" })
+                five.addItem (makeUtility (k)->name(), [this, &rack, slot, k = juce::String (k)] { replace (rack, slot, makeUtility (k)); });
+            m.addSubMenu ("500 modules", five);
+        }
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
     }
 

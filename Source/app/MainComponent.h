@@ -21,6 +21,7 @@
 #include "Groove.h"
 #include "Loupe.h"
 #include "DarkTitle.h"
+#include "WaveEditor.h"
 #include "LunchboxView.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
@@ -465,7 +466,7 @@ public:
         fiveB.setToggleState (true, juce::dontSendNotification);
         fiveB.setTooltip ("Show or hide the 500-series lunchbox");
         fiveB.onClick = [this] { lunchbox->setVisible (fiveB.getToggleState()); resized(); saveLayout(); };
-        addAndMakeVisible (fiveB);
+        if (kWith500) addAndMakeVisible (fiveB);
         lunchbox = std::make_unique<LunchboxView> (console, inserts);
         addAndMakeVisible (*lunchbox);
         for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB, &rackB }) addAndMakeVisible (*b);
@@ -727,8 +728,7 @@ public:
         tbar.removeFromLeft (8);
         rackB.setBounds (tbar.removeFromLeft (70));
         tbar.removeFromLeft (8);
-        fiveB.setBounds (tbar.removeFromLeft (56));
-        tbar.removeFromLeft (8);
+        if (kWith500) { fiveB.setBounds (tbar.removeFromLeft (56)); tbar.removeFromLeft (8); }
         keysB.setBounds (tbar.removeFromLeft (70));
     }
 
@@ -990,6 +990,35 @@ private:
         bool keyPressed (const juce::KeyPress& k) override { return onKey != nullptr && onKey (k); }
         void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
     };
+
+    // a window with the system's title bar: its bounds are the inside, and the title bar and borders sit outside them.
+    // Keep the whole thing, title bar included, inside the screen's work area so it can always be grabbed and moved.
+    static void keepOnScreen (juce::DocumentWindow& w)
+    {
+        auto b = w.getBounds();
+        auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (b);
+        if (d == nullptr) d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        if (d == nullptr) return;
+        juce::BorderSize<int> frame;
+        if (w.isUsingNativeTitleBar())
+        {
+            frame = juce::BorderSize<int> (32, 8, 8, 8);   // a fair guess until the system tells us
+            if (auto* peer = w.getPeer())
+                if (auto f = peer->getFrameSizeIfPresent()) frame = *f;
+        }
+        const auto room = frame.subtractedFrom (d->userArea);
+        if (room.isEmpty()) return;
+        b.setSize (std::min (b.getWidth(), room.getWidth()), std::min (b.getHeight(), room.getHeight()));
+        b = b.constrainedWithin (room);
+        if (b != w.getBounds()) w.setBounds (b);
+    }
+    static void keepOnScreenSoon (juce::DocumentWindow& w)
+    {
+        keepOnScreen (w);
+        juce::Component::SafePointer<juce::DocumentWindow> sp (&w);
+        juce::MessageManager::callAsync ([sp] { if (sp != nullptr && sp->isVisible()) keepOnScreen (*sp); });   // once the frame is known
+    }
+
     struct Module
     {
         std::unique_ptr<ModuleFrame> frame;
@@ -1055,6 +1084,7 @@ private:
     // tab at its top left corner) and drop it on another: in the middle of it they swap places, near its left or
     // right edge it goes in beside it (into that row). The bars between modules drag to share the room, and snap to
     // a quarter, a third, a half... when let go. A module that is hidden or detached leaves its place empty.
+    // kWith500 (InsertHost.h): when false the 500 lunchbox isn't shown or offered; its code and engine slots stay
     enum class Mod { console, mainOut, reel, bay, rack, lunchbox };
     static constexpr std::array<Mod, 6> allMods { Mod::console, Mod::mainOut, Mod::reel, Mod::bay, Mod::rack, Mod::lunchbox };
     static juce::String modName (Mod m)
@@ -1087,7 +1117,7 @@ private:
             case Mod::reel: return reelModule.frame != nullptr && reelModule.shown && reelModule.docked;
             case Mod::rack: return rackModule.frame != nullptr && rackModule.shown && rackModule.docked;
             case Mod::bay:  return bayB.getToggleState();
-            case Mod::lunchbox: return fiveB.getToggleState();
+            case Mod::lunchbox: return kWith500 && fiveB.getToggleState();
         }
         return false;
     }
@@ -1449,6 +1479,7 @@ private:
         menu.addSectionHeader ("Put in this place");
         for (auto m : allMods)
         {
+            if (m == Mod::lunchbox && ! kWith500) continue;
             juce::String name = modName (m);
             if (m == Mod::console) name = "Console: " + graphite::theme (console.model).name;
             if (m == Mod::lunchbox) name = "500 Lunchbox";
@@ -1546,6 +1577,11 @@ private:
         reelView->onMachineChanged = [this] { console.commit(); };
         reelView->reel().onAlignTakes = [this] (std::vector<std::pair<TapeTrack*, Take*>> g) { alignTakes (std::move (g)); };
         reelView->reel().onDetectTempo = [this] (TapeTrack* tr, Take* t) { detectTempo (tr, t); };
+        reelView->reel().onEditTake = [this] (TapeTrack* tr, Take* t) { openWaveEditor (tr, t); };
+        reelView->reel().onSelectTake = [this] (TapeTrack* tr, Take* t)
+        {
+            if (waveWindow != nullptr && waveWindow->isVisible()) waveWindow->editor.show (tr, t);   // it follows the selection
+        };
         reelView->reel().onQuantize = [this] (TapeTrack* tr, Take* t, double d, double k) { quantizeTake (tr, t, d, k); };
         reelModule.name = "Reel";
         reelModule.frame = std::make_unique<ModuleFrame> (ModuleFrame::Style::cabinet, "Tape reel");
@@ -1627,10 +1663,10 @@ private:
                                                     : juce::Point<int> (1200, 560);
                 b = juce::Rectangle<int> (want.x, want.y + 30).withCentre (getScreenBounds().getCentre());
             }
-            if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (b)) b = b.constrainedWithin (d->userArea);
             m.window->setBounds (b);
             m.window->setAlwaysOnTop (floating);
             m.window->setVisible (true);
+            keepOnScreenSoon (*m.window);
             m.window->toFront (true);
         }
         else
@@ -1662,10 +1698,9 @@ private:
             if (m.beforeEdit.isEmpty()) m.beforeEdit = m.window->getBounds();
             const auto o = ModuleFrame::outerSize (ModuleFrame::Style::chassis, rack->wanted().x, rack->wanted().y);
             m.window->setContentComponentSize (o.x, o.y);
-            if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (m.window->getScreenBounds()))
-                m.window->setBounds (m.window->getBounds().constrainedWithin (d->userArea));
+            keepOnScreen (*m.window);
         }
-        else if (! m.beforeEdit.isEmpty()) { m.window->setBounds (m.beforeEdit); m.beforeEdit = {}; }
+        else if (! m.beforeEdit.isEmpty()) { m.window->setBounds (m.beforeEdit); m.beforeEdit = {}; keepOnScreen (*m.window); }
     }
 
     static juce::File layoutFile()
@@ -1729,7 +1764,7 @@ private:
         fiveB.setToggleState (x->getBoolAttribute ("lunchbox", true), juce::dontSendNotification);
         bayB.setToggleState (x->getBoolAttribute ("bay", true), juce::dontSendNotification);
         bayViewport.setVisible (bayB.getToggleState());
-        if (lunchbox != nullptr) lunchbox->setVisible (fiveB.getToggleState());
+        if (lunchbox != nullptr) lunchbox->setVisible (kWith500 && fiveB.getToggleState());
         if (x->hasAttribute ("topRow"))
         {
             std::array<std::vector<Mod>, 2> got;
@@ -1773,7 +1808,7 @@ private:
         transportSlot = 0;
         for (auto* m : { &reelModule, &rackModule, &mainModule }) { m->shown = true; m->docked = true; }
         bayB.setToggleState (true, juce::dontSendNotification); bayViewport.setVisible (true);
-        fiveB.setToggleState (true, juce::dontSendNotification); if (lunchbox != nullptr) lunchbox->setVisible (true);
+        fiveB.setToggleState (true, juce::dontSendNotification); if (lunchbox != nullptr) lunchbox->setVisible (kWith500);
         if (transportFloating()) dockTransport();
         placeAll();
         flash ("The default layout");
@@ -1816,7 +1851,7 @@ private:
         const bool front = juce::Process::isForegroundProcess();
         if (front == floating && ! force) return;
         floating = front;
-        for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackModule.window.get(), (juce::DocumentWindow*) reelModule.window.get(), (juce::DocumentWindow*) mainModule.window.get(), (juce::DocumentWindow*) keysWindow.get() })
+        for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackModule.window.get(), (juce::DocumentWindow*) reelModule.window.get(), (juce::DocumentWindow*) mainModule.window.get(), (juce::DocumentWindow*) keysWindow.get(), (juce::DocumentWindow*) waveWindow.get() })
             if (w != nullptr) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
         for (auto& [id, w] : editors) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
         if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (true);   // asked for: it always floats
@@ -1869,6 +1904,39 @@ private:
     };
     std::unique_ptr<TransportWindow> transportWindow;
 
+    // ---- the waveform editor, in its own window ----
+    struct WaveWindow final : juce::DocumentWindow
+    {
+        explicit WaveWindow (TapeDeck& d) : juce::DocumentWindow ("Waveform editor", juce::Colour (0xff15171a), juce::DocumentWindow::allButtons), editor (d)
+        {
+            setUsingNativeTitleBar (true);
+            setContentNonOwned (&editor, false);
+            setResizable (true, false);
+            setResizeLimits (640, 240, 8000, 3000);
+            editor.onTitle = [this] (const juce::String& n) { setName ("Waveform editor - " + n); };
+        }
+        void closeButtonPressed() override { setVisible (false); }
+        void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
+        WaveEditor editor;
+    };
+    std::unique_ptr<WaveWindow> waveWindow;
+    void openWaveEditor (TapeTrack* tr, Take* t)
+    {
+        if (waveWindow == nullptr)
+        {
+            waveWindow = std::make_unique<WaveWindow> (console.deck);
+            waveWindow->editor.onKey = [this] (const juce::KeyPress& k) { return undoKey (k) || keyPressed (k); };
+            auto area = getScreenBounds();
+            waveWindow->setBounds (juce::Rectangle<int> (std::min (1400, area.getWidth() - 80), 420).withCentre (area.getCentre()));
+        }
+        waveWindow->setAlwaysOnTop (floating);
+        waveWindow->setVisible (true);
+        keepOnScreenSoon (*waveWindow);
+        waveWindow->toFront (true);
+        waveWindow->editor.show (tr, t);
+        waveWindow->editor.grabKeyboardFocus();
+    }
+
     void showFloatingTransport()
     {
         if (transportWindow == nullptr)
@@ -1890,6 +1958,7 @@ private:
         }
         transportWindow->setAlwaysOnTop (true);
         transportWindow->setVisible (true);
+        keepOnScreenSoon (*transportWindow);
         transportWindow->toFront (false);
         floatB.setButtonText ("Dock transport");
         floatB.setTooltip ("Put the transport back here from its floating window");

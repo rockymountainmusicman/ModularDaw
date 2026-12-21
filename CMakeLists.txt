@@ -193,7 +193,7 @@ target_sources(SessionTest PRIVATE tests/SessionTest.cpp)
 target_include_directories(SessionTest PRIVATE Source)
 target_compile_definitions(SessionTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
 juce_generate_juce_header(SessionTest)
-target_link_libraries(SessionTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices
+target_link_libraries(SessionTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME SessionTest COMMAND SessionTest)
 
