@@ -208,6 +208,10 @@ them; clips snap to the beat, Alt for free), and M, S, Ctrl D and Delete work on
 **Track names.** Double-click a track's name at the left of the reel and type a new one (Enter keeps it, Esc leaves
 it); right-click the name to rename it or give it back its console name. Names are saved with the session.
 
+**Scribble tape.** Every track and instrument strip has a strip of masking tape under its fader, the way engineers
+labelled a desk. Double-click it and write the track's name (Enter keeps it, Esc leaves it); right-click to peel it
+off. It is the same name as on the reel, so naming a track in either place names it in both, and it is one Ctrl Z.
+
 **Zoom bar.** The blue bar under the reel shows the whole tape, with the part on screen as the thumb, the playhead as a
 white line and the loop / render area in green. Drag the thumb to scroll, drag either end of it to zoom (the other end
 stays put), click elsewhere on the bar to jump there, double-click it to see everything recorded. Ctrl + wheel on the

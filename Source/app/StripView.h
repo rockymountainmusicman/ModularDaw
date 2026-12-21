@@ -312,13 +312,118 @@ namespace graphite
     inline juce::String db (double v) { return (v > 0 ? "+" : "") + juce::String (v, 1) + " dB"; }
 }
 
+// The strip of masking tape across the bottom of a channel, written on in marker: the track's name, as engineers used
+// to label a desk. Double-click to write on it (Enter keeps it, Esc leaves it), right-click to peel it off. It is the
+// same name the reel shows, so naming a track in either place names it in both, and it is one Ctrl Z.
+class ScribbleTape final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    std::function<juce::String()> text;                    // the name now (empty = blank tape)
+    std::function<void (const juce::String&)> onWrite;     // empty string = peel it off
+
+    ScribbleTape() { setTooltip ("Double-click to write the track's name on the tape; right-click to peel it off"); }
+
+    void refresh()
+    {
+        const auto t = text ? text() : juce::String();
+        if (t != shown) { shown = t; repaint(); }
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (1.0f, 2.0f);
+        const auto seed = (juce::int64) reinterpret_cast<std::uintptr_t> (this);
+        juce::Random rnd (seed);
+        // a torn strip: ragged short ends, slightly askew, a soft shadow, the cream paper a bit uneven
+        juce::Path p;
+        const int teeth = 5;
+        p.startNewSubPath (r.getX() + rnd.nextFloat() * 2, r.getY());
+        p.lineTo (r.getRight() - rnd.nextFloat() * 2, r.getY() + 0.5f);
+        for (int i = 1; i <= teeth; ++i)
+            p.lineTo (r.getRight() - (i % 2 ? 1.5f + rnd.nextFloat() * 1.5f : rnd.nextFloat()), r.getY() + r.getHeight() * (float) i / (float) teeth);
+        p.lineTo (r.getX() + rnd.nextFloat() * 2, r.getBottom() - 0.5f);
+        for (int i = teeth - 1; i >= 1; --i)
+            p.lineTo (r.getX() + (i % 2 ? 1.5f + rnd.nextFloat() * 1.5f : rnd.nextFloat()), r.getY() + r.getHeight() * (float) i / (float) teeth);
+        p.closeSubPath();
+        const float tilt = (rnd.nextFloat() - 0.5f) * 0.03f;
+        p.applyTransform (juce::AffineTransform::rotation (tilt, r.getCentreX(), r.getCentreY()));
+
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillPath (p, juce::AffineTransform::translation (0.8f, 1.2f));
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xffeee4c6), r.getX(), r.getY(), juce::Colour (0xffdccfa8), r.getX(), r.getBottom(), false));
+        g.fillPath (p);
+        g.setColour (juce::Colour (0x18000000));          // crinkles
+        for (int i = 0; i < 3; ++i)
+        {
+            const float x = r.getX() + 6 + rnd.nextFloat() * (r.getWidth() - 12);
+            g.drawLine (x, r.getY() + 1, x + (rnd.nextFloat() - 0.5f) * 4, r.getBottom() - 1, 0.6f);
+        }
+
+        if (shown.isNotEmpty())
+        {
+            g.saveState();
+            g.addTransform (juce::AffineTransform::rotation (tilt, r.getCentreX(), r.getCentreY()));
+            g.setColour (juce::Colour (0xff1b2147));          // marker ink
+            auto f = juce::Font (juce::FontOptions (juce::Font::getDefaultSansSerifFontName(), 14.0f, juce::Font::bold | juce::Font::italic));
+            f.setHorizontalScale (0.92f);
+            g.setFont (f);
+            g.drawFittedText (shown, r.reduced (4, 0).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+            g.restoreState();
+        }
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override { edit(); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! e.mods.isPopupMenu()) return;
+        juce::PopupMenu m;
+        m.addItem ("Write on the tape (double-click)", [this] { edit(); });
+        m.addItem ("Peel it off", shown.isNotEmpty(), false, [this] { if (onWrite) onWrite ({}); refresh(); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+    }
+
+    void edit()
+    {
+        box = std::make_unique<juce::TextEditor>();
+        auto& b = *box;
+        b.setText (shown, false);
+        b.selectAll();
+        b.setJustification (juce::Justification::centred);
+        b.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        b.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xffeee4c6));
+        b.setColour (juce::TextEditor::textColourId, juce::Colour (0xff1b2147));
+        b.setColour (juce::TextEditor::highlightedTextColourId, juce::Colour (0xff1b2147));
+        b.setIndents (2, 1);
+        b.setBounds (getLocalBounds());
+        auto finish = [this] (bool keep)
+        {
+            if (box == nullptr || ! box->isVisible()) return;
+            const auto t = box->getText().trim();
+            box->setVisible (false);
+            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<ScribbleTape> (this)] { if (sp != nullptr) sp->box.reset(); });
+            if (keep && t != shown && onWrite) onWrite (t);
+            refresh();
+        };
+        b.onReturnKey = [finish] { finish (true); };
+        b.onFocusLost = [finish] { finish (true); };
+        b.onEscapeKey = [finish] { finish (false); };
+        addAndMakeVisible (b);
+        b.grabKeyboardFocus();
+    }
+
+private:
+    juce::String shown;
+    std::unique_ptr<juce::TextEditor> box;
+};
+
 // One Graphite E channel strip: input, filters, dynamics, EQ, inserts, tape arm, mute, pan, fader.
 class StripView final : public juce::Component
 {
 public:
     static constexpr int kWidth = 80, kIdealHeight = 860, kMinRow = 24, kMinFader = 120;
     // the shortest a channel strip (with sends) can be before its fader gets squeezed; the console scrolls below this
-    static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + 22 + kMinFader + 15 * kMinRow;
+    static constexpr int kTape = 22;   // the masking-tape name strip at the bottom
+    static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + 22 + kMinFader + 15 * kMinRow + kTape;
     std::function<void (InsertRack&, int slot, juce::Component& anchor)> onInsert;
     // an instrument track records MIDI onto the reel: its R arms that
     void setArm (std::atomic<bool>& flag, const juce::String& tip)
@@ -331,6 +436,16 @@ public:
     }
 
     std::function<void (juce::Component& anchor)> onTrackMenu;   // right-click (or click) on the track name: copy / paste settings
+
+    // the masking tape at the bottom: what it says, and what writing on it does (tracks and instruments only)
+    void setScribble (std::function<juce::String()> text, std::function<void (const juce::String&)> write)
+    {
+        scribble.text = std::move (text); scribble.onWrite = std::move (write);
+        hasTape = true;
+        addAndMakeVisible (scribble);
+        scribble.refresh();
+        resized();
+    }
 
     void setTitleTooltip (const juce::String& t) { title.setTooltip (t); }
     void setTitleColour (juce::Colour c) { title.setColour (juce::Label::textColourId, c); }
@@ -513,6 +628,7 @@ public:
     void tick()
     {
         level = std::max (channel.meter.load(), level * 0.85f);
+        if (hasTape) scribble.refresh();   // renamed on the reel, or by an undo
         if (solo.getToggleState() != channel.solo.load()) solo.setToggleState (channel.solo.load(), juce::dontSendNotification);
         if (mute.getToggleState() != channel.mute.load()) mute.setToggleState (channel.mute.load(), juce::dontSendNotification);
         compGr = std::max (strip.compGrDb.load(), compGr * 0.8f);
@@ -671,6 +787,7 @@ public:
             panKnob->setBounds (line.withTrimmedBottom (lab).withSizeKeepingCentre (row - lab, row - lab));
         }
         r.removeFromTop (2);
+        if (hasTape) { scribble.setBounds (r.removeFromBottom (kTape)); r.removeFromBottom (2); }
         meterArea = r.removeFromRight (6).withTrimmedBottom (20);
         fader.setBounds (r);
     }
@@ -755,6 +872,8 @@ private:
     mdaw::SendNode* sends;
     std::atomic<bool> dummy { false };
     juce::Label title;
+    ScribbleTape scribble;
+    bool hasTape = false;
     std::vector<std::unique_ptr<graphite::Knob>> knobs;
     std::vector<std::unique_ptr<graphite::Switch>> switches;
     graphite::Knob* panKnob = nullptr;

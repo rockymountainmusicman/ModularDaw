@@ -83,6 +83,12 @@ public:
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
             strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { trackMenu ((int) k, anchor); };
             strips.back()->setTitleTooltip ("Click to copy this track's settings, paste them here, or freeze the track");
+            strips.back()->setScribble ([this, k]
+            {
+                if ((size_t) section >= console.sections.size() || k >= console.sections[(size_t) section].channels.size()) return juce::String();
+                return juce::String (console.sections[(size_t) section].channels[k].label);
+            },
+            [this, k] (const juce::String& t) { console.deck.rename (false, firstChannel() + (int) k, t.toStdString()); });
             freezeui::markStrip (*strips.back(), console, { Console::FreezeRef::channel, firstChannel() + (int) k });
             addAndMakeVisible (*strips.back());
         }
@@ -228,6 +234,8 @@ public:
             strips.back()->setTitleColour (unit == nullptr ? juce::Colour (0xff8e959c) : t.src->listening.load() ? juce::Colour (0xff8fd6a0) : juce::Colour (0xffe8ebef));
             strips.back()->setTitleTooltip (unit == nullptr ? juce::String ("Click to load a VST3 instrument")
                                                             : unit->name() + (t.src->listening.load() ? " (playing from the keyboard)" : " (not taking notes)") + ". Click for its menu.");
+            strips.back()->setScribble ([this, k] { return k < console.instruments.size() ? juce::String (console.instruments[k].name) : juce::String(); },
+                                        [this, k] (const juce::String& t) { console.deck.rename (true, (int) k, t.toStdString()); });
             freezeui::markStrip (*strips.back(), console, { Console::FreezeRef::instrument, (int) k });
             addAndMakeVisible (*strips.back());
         }
