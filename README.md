@@ -58,6 +58,16 @@ check which applies before you share a build. Without the folder the app offers 
   the *Mix ins* pair is half-normal, so patching its top jack takes a copy of the mix without breaking it. Right-click a jack
   to pull its cords. A cord that would feed a signal back into itself is refused.
 
+
+### Studio layout
+
+The modules sit in housings of their own, so each stays solid and in its place: the console in a desk with hardwood
+end cheeks and an armrest, the reel in a brushed-metal tape-machine cabinet along the bottom, and the outboard rack in
+a steel cabinet on the right. **Reel** and **Rack** in the transport row bring each one out or put it away. Drag the
+bar between the console and the reel to share the height. **Detach** on a module's frame takes it out into its own
+window (for a second screen); **Dock** on the window puts it back, and **Hide** (or closing its window) puts it away.
+Which modules are out, docked or detached, the reel's height and the windows' places are remembered.
+
 ## Recording
 
 Every channel has a tape track between its input and the strip: *In n > Tape n > Channel n*, all normalled on the patchbay.
@@ -89,13 +99,30 @@ are listed under *Recent VST3 plugins*. The **Ins n** jacks on the patchbay are 
 **Patchbay** (transport row) hides the patchbay to give the strips more room. **A-** and **A+** in the header (or Ctrl -
 and Ctrl +, Ctrl 0 to reset) zoom the whole window from 70% to 200%; the console scrolls when it is taller than the window.
 
+
+**Master insert.** Under the bus comp, the master section has one plugin slot, after the bus comp and before the
+master fader: meant for The Workshop, and it takes any VST3, NAM capture or IR. **Load** (or a click on the plate)
+picks it. **Expand** shows its editor full size over the console, **Minimise** puts it back as the small plate, and
+**Byp** bypasses it. It is saved with the session. On the patchbay, **Mix ins** comes after it.
+
+**Solo and phase.** Every track, instrument and aux bus strip has **R S M** above its pan knob: record arm, solo and
+mute. While any track or instrument is soloed, the others fall silent, sends included; the aux buses keep playing, so
+a soloed track still has its reverb. Soloing a bus silences the other buses. Solos are saved with the session. Phase
+(polarity) invert is the **Ø** button beside the input gain at the top of each strip.
+
 ## Reel (timeline)
 
-**Reel** in the transport row opens every tape track on a timeline, in its own window (put it on a second screen).
+**Reel** in the transport row shows every tape track on a timeline, in its tape-machine cabinet under the console (see
+**Studio layout** below; **Detach** puts it in its own window, for a second screen).
 Click or drag the ruler to move the tape. Drag a take to move it, also up or down onto another track; drag its left or
 right edge to trim; drag the small square at a top corner to set that fade. Double-click a take to bring it to the top
 of its stack. Right-click for split at the playhead, mute, remove and show the file. Keys: S split, M mute, Delete
 remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop. Edits never change the WAV files.
+
+**Undo.** Ctrl Z undoes, Ctrl Y (or Ctrl Shift Z) redoes, up to 100 steps: moves, trims, splits, fades, mutes,
+duplicates and deletes on the reel, dropped files, recordings, and every piano roll edit. One drag or one key is one
+step. It works from the console, the reel (docked or detached) and the piano roll. Mixer moves (faders, knobs) and
+adding or removing tracks are not in the history. Opening a session starts a fresh history.
 
 **Track names.** Double-click a track's name at the left of the reel and type a new one (Enter keeps it, Esc leaves
 it); right-click the name to rename it or give it back its console name. Names are saved with the session.
@@ -217,7 +244,7 @@ on it (or closing it) puts them back.
 The Rack, Reel, Keys and plugin windows stay on top of the console while Modular DAW is the app in front, and stop
 floating when another app comes to the front.
 
-**Rack** in the transport row opens the 19-inch rack in its own window. **+ Unit** adds an empty 1U space; **Load** on
+**Rack** in the transport row shows the 19-inch rack in its cabinet beside the console (**Detach** for its own window). **+ Unit** adds an empty 1U space; **Load** on
 it puts in a VST3 plugin (2U, with **Edit** for its window), a NAM capture, an IR, or a utility: the **Tone generator**
 (sine, pink or white noise at a set level, for checking levels and routing) or **Phase / align** (polarity per side
 and up to 20 ms of delay, to line up two mics). **Byp** bypasses a unit, **^** and **v** move it, **x** takes it out.
@@ -241,6 +268,10 @@ While Modular DAW runs, a dark Modular DAW wall covers every screen behind its w
 stay out of sight. Clicking it brings the console back to the front. **Show desktop** (top right) hides the app, its
 windows and the backdrop at once; click Modular DAW on the taskbar to bring everything back. **Backdrop** next to it
 turns the wall off or on (remembered).
+
+If you minimise Modular DAW while the wall is up (its title bar button, or Windows key + M), the wall shows
+**Modular DAW is minimised** with **Bring Modular DAW back** and **Show the desktop**. A click anywhere on the wall or
+Enter brings it back, and Esc goes to the desktop, so the wall never leaves you stuck behind it.
 
 ## Sessions
 

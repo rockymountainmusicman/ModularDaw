@@ -340,7 +340,7 @@ public:
             if (dup) { selectedClip = duplicateClip (*selectedMidi, *selectedClip); repaint(); return true; }
             const auto ch = k.getTextCharacter();
             if (ch == 's' || ch == 'S') { selectedMidi->split (selectedClip, (double) deck.transport.position.load() * deck.beatsPerSample()); selectedClip = nullptr; repaint(); return true; }
-            if (ch == 'm' || ch == 'M') { selectedClip->muted = ! selectedClip->muted.load(); repaint(); return true; }
+            if (ch == 'm' || ch == 'M') { deck.toggleMute (*selectedClip); repaint(); return true; }
             if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { selectedMidi->remove (selectedClip); selectedClip = nullptr; repaint(); return true; }
             if (k == juce::KeyPress::returnKey) { if (onEditClip) onEditClip (*selectedMidi, selectedClip->id); return true; }
             return false;
@@ -641,7 +641,7 @@ private:
             m.addItem ("Edit notes  (double-click)", [this, tr, id = c->id] { if (onEditClip) onEditClip (*tr, id); });
             m.addItem ("Split at playhead  (S)", ! rec, false, [this, c, tr] { tr->split (c, (double) deck.transport.position.load() * deck.beatsPerSample()); selectedClip = nullptr; repaint(); });
             m.addItem ("Duplicate after it  (Ctrl D)", ! rec, false, [this, c, tr] { selectedClip = duplicateClip (*tr, *c); selectedMidi = tr; repaint(); });
-            m.addItem (c->muted.load() ? "Unmute  (M)" : "Mute  (M)", [this, c] { c->muted = ! c->muted.load(); repaint(); });
+            m.addItem (c->muted.load() ? "Unmute  (M)" : "Mute  (M)", [this, c] { deck.toggleMute (*c); repaint(); });
             m.addItem ("Remove  (Delete)", ! rec, false, [this, c, tr] { tr->remove (c); selectedClip = nullptr; repaint(); });
             m.addSeparator();
             m.addItem ("Save as MIDI file...", [this, keep = tr->find (c->id)]
@@ -996,6 +996,7 @@ class ReelView final : public juce::Component, private juce::Timer
 public:
     explicit ReelView (TapeDeck& d) : deck (d), content (d), zoomBar (content, viewport, d)
     {
+        setOpaque (true);
         viewport.setViewedComponent (&content, false);
         viewport.setScrollBarsShown (true, false, false, true);   // the zoom bar below does the horizontal scrolling
         addAndMakeVisible (viewport);

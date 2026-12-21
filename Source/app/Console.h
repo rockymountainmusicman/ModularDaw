@@ -85,7 +85,8 @@ struct Console
 
     std::shared_ptr<mdaw::MasterFader> master = std::make_shared<mdaw::MasterFader>();
     std::shared_ptr<mdaw::GraphiteBusComp> busComp = std::make_shared<mdaw::GraphiteBusComp>();
-    int mixSum = -1, busCompNode = -1, masterNode = -1, insertPair = -1, mults = 2;
+    std::shared_ptr<InsertRack> masterRack = std::make_shared<InsertRack>();   // the master's plugin (slot 0), after the bus comp
+    int mixSum = -1, busCompNode = -1, masterRackNode = -1, masterNode = -1, insertPair = -1, mults = 2;
 
     ~Console()
     {
@@ -105,10 +106,12 @@ struct Console
         auto& g = engine.graph();
         mixSum = engine.add (std::make_shared<mdaw::SumNode>(), "Mix");
         busCompNode = engine.add (busComp, "Bus comp");
+        masterRackNode = engine.add (masterRack, "Master insert");
         masterNode = engine.add (master, "Master");
         g.connect ({ { mixSum, 0 }, { busCompNode, 0 } });
+        g.connect ({ { busCompNode, 0 }, { masterRackNode, 0 } });
         g.connect ({ { masterNode, 0 }, { engine.outputNode(), 0 } });
-        insertPair = bay.addPair ({ "Mix ins", { busCompNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
+        insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
         for (int m = 0; m < mults; ++m) bay.addMult (std::make_shared<mdaw::MultNode>());
         addSection ("Tracks", 8);
         deck.onRename = [this] (bool midi, int index, const std::string& name) { renameTrack (midi, index, name); };
@@ -133,7 +136,25 @@ struct Console
         renumber();
     }
 
-    void refreshNames() { renumber(); }   // after labels are set directly (session load)
+    void refreshNames() { renumber(); }
+
+    // how many tracks and instruments are soloed, and how many aux buses (PlainChannel::setSolo keeps them)
+    std::atomic<int> soloTracks { 0 }, soloBuses { 0 };
+    void clearSolos()
+    {
+        for (auto& s : sections) for (auto& ch : s.channels) ch.dsp->setSolo (false);
+        for (auto& t : instruments) t.dsp->setSolo (false);
+        for (auto& b : buses) b.dsp->setSolo (false);
+        recountSolos();
+    }
+    void recountSolos()   // after tracks come and go
+    {
+        int t = 0, b = 0;
+        for (auto& s : sections) for (auto& ch : s.channels) t += ch.dsp->solo.load() ? 1 : 0;
+        for (auto& i : instruments) t += i.dsp->solo.load() ? 1 : 0;
+        for (auto& x : buses) b += x.dsp->solo.load() ? 1 : 0;
+        soloTracks = t; soloBuses = b;
+    }   // after labels are set directly (session load)
 
     Channel* channelAt (int index)
     {
@@ -178,6 +199,8 @@ struct Console
             ch.tapeNode = engine.add (ch.tape, "Tape");
             ch.sends = std::make_shared<mdaw::SendNode>();
             ch.sends->mute = &ch.dsp->mute;
+            ch.sends->channel = ch.dsp.get();
+            ch.dsp->soloCount = &soloTracks;
             ch.sendNode = engine.add (ch.sends, "Sends");
             ch.freeze = std::make_shared<FreezePlayer> (deck.transport);
             ch.freezeNode = engine.add (ch.freeze, "Freeze");
@@ -249,6 +272,7 @@ struct Console
         b.strip = std::make_shared<mdaw::GraphiteStrip>();
         b.rack = std::make_shared<InsertRack>();
         b.dsp = std::make_shared<mdaw::PlainChannel>();
+        b.dsp->soloCount = &soloBuses;
         b.freeze = std::make_shared<FreezePlayer> (deck.transport);
         auto& g = engine.graph();
         b.sumNode = engine.add (b.sum, "Bus in");
@@ -290,6 +314,8 @@ struct Console
         t.dsp = std::make_shared<mdaw::PlainChannel>();
         t.sends = std::make_shared<mdaw::SendNode>();
         t.sends->mute = &t.dsp->mute;
+        t.sends->channel = t.dsp.get();
+        t.dsp->soloCount = &soloTracks;
         auto& g = engine.graph();
         t.srcNode = engine.add (t.src, "Instrument");
         t.stripNode = engine.add (t.strip, "Inst strip");
@@ -525,6 +551,7 @@ private:
     // channel n hears device input n; labels follow the sections
     void renumber()
     {
+        recountSolos();
         std::vector<TapeDeck::TrackRef> refs;
         int n = 0;
         for (auto& s : sections)

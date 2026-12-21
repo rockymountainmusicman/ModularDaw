@@ -71,8 +71,10 @@ public:
 
     // ---- message thread ----
     const ClipList& list() const { return *slot.published(); }
+    std::shared_ptr<ClipList> listPtr() const { return slot.published(); }
+    std::function<void()> beforeChange;   // the deck's undo history takes a snapshot first
     bool hasClips() const { return ! list().clips.empty(); }
-    void publish (std::shared_ptr<ClipList> l) { slot.publish (std::move (l)); }
+    void publish (std::shared_ptr<ClipList> l) { if (beforeChange) beforeChange(); slot.publish (std::move (l)); }
 
     // frees lists the audio thread is done with, posts a waiting one, and gathers notes being recorded
     void collect()

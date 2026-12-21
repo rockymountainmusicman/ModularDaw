@@ -251,6 +251,13 @@ public:
         mute.setTooltip ("Mute");
         mute.onClick = [this] { channel.mute = mute.getToggleState(); };
         addAndMakeVisible (mute);
+        solo.setClickingTogglesState (true);
+        solo.setToggleState (ch.solo.load(), juce::dontSendNotification);
+        solo.setColour (juce::TextButton::buttonOnColourId, yellow);
+        solo.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        solo.setTooltip (juce::String (juce::CharPointer_UTF8 ("Solo: hear only the soloed tracks (aux buses keep playing, so their reverb stays). Phase invert is the \xc3\x98 button at the top.")));
+        solo.onClick = [this] { channel.setSolo (solo.getToggleState()); };
+        addAndMakeVisible (solo);
 
         knob (ch.pan, blue, -1, 1, 0, "Pan", [] (double v) {
             return std::abs (v) < 0.005 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String ((int) std::round (std::abs (v) * 100)); });
@@ -408,11 +415,13 @@ public:
             switchRow (4);
         }
         {
-            // R  pan  M on one line
+            // R  S  M on one line, the pan knob under them
+            auto buttons = r.removeFromTop (20).reduced (1, 1);
+            const int bw = buttons.getWidth() / 3;
+            arm.setBounds (buttons.removeFromLeft (bw).reduced (1, 0));
+            mute.setBounds (buttons.removeFromRight (bw).reduced (1, 0));
+            solo.setBounds (buttons.reduced (1, 0));
             auto line = r.removeFromTop (row).reduced (1, 0);
-            const int bw = 20;
-            arm.setBounds (line.removeFromLeft (bw).withTrimmedBottom (lab).withSizeKeepingCentre (bw, 18));
-            mute.setBounds (line.removeFromRight (bw).withTrimmedBottom (lab).withSizeKeepingCentre (bw, 18));
             panKnob->setBounds (line.withTrimmedBottom (lab).withSizeKeepingCentre (row - lab, row - lab));
         }
         r.removeFromTop (2);
@@ -433,7 +442,7 @@ private:
     std::vector<std::unique_ptr<graphite::Switch>> switches;
     graphite::Knob* panKnob = nullptr;
     std::array<juce::TextButton, InsertRack::kSlots> slotButtons;
-    juce::TextButton arm { "R" }, mute { "M" };
+    juce::TextButton arm { "R" }, mute { "M" }, solo { "S" };
     juce::Slider fader;
     juce::Rectangle<int> meterArea, grArea;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, rowLabels;

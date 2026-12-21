@@ -20,9 +20,22 @@ namespace mdaw
         std::atomic<bool> mute { false };
         std::atomic<float> meter { 0.0f };                                     // peak of the last block, after the fader
 
+        // Solo: while any channel sharing soloCount is soloed, the others fall silent (their sends too). The console
+        // gives tracks and instruments one count and the aux buses another, so a soloed track still reaches the reverb.
+        std::atomic<bool> solo { false };
+        std::atomic<int>* soloCount = nullptr;
+        void setSolo (bool on)
+        {
+            if (solo.exchange (on) != on && soloCount != nullptr) soloCount->fetch_add (on ? 1 : -1);
+        }
+        bool silenced() const
+        {
+            return mute.load() || (soloCount != nullptr && soloCount->load() > 0 && ! solo.load());
+        }
+
         void process (const StereoBuf* in, StereoBuf* out, int n) override
         {
-            const float g = mute.load() ? 0.0f : dbToGain (trimDb.load() + faderDb.load());
+            const float g = silenced() ? 0.0f : dbToGain (trimDb.load() + faderDb.load());
             const float p = std::clamp (pan.load(), -1.0f, 1.0f), a = (p + 1.0f) * 0.25f * 3.14159265f;
             const float tl = g * std::cos (a) * 1.41421356f, tr = g * std::sin (a) * 1.41421356f;   // centre = unity on both sides
             float pk = 0.0f;
@@ -83,6 +96,7 @@ namespace mdaw
         std::array<std::atomic<float>, kSends> levelDb;     // -90 (off) .. +6
         std::array<std::atomic<bool>, kSends> pre;          // true = before the fader
         std::atomic<bool>* mute = nullptr;                  // the channel's mute cuts every send
+        const PlainChannel* channel = nullptr;              // when set, its mute and solo (silenced) cut every send
 
         SendNode()
         {
@@ -95,7 +109,7 @@ namespace mdaw
 
         void process (const StereoBuf* in, StereoBuf* out, int n) override
         {
-            const bool muted = mute != nullptr && mute->load();
+            const bool muted = channel != nullptr ? channel->silenced() : (mute != nullptr && mute->load());
             for (int k = 0; k < kSends; ++k)
             {
                 const float t = muted ? 0.0f : dbToGain (levelDb[(size_t) k].load());

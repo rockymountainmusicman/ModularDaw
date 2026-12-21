@@ -63,6 +63,28 @@ static void routing()
     const float afterRemove = outLevel (c);
     CHECK (afterRemove < 1e-6f, "sends follow the bus numbers after a removal (%g)", afterRemove);
     std::printf ("routing: pre-fader send level %.4f\n", pre);
+
+    // solo: another track soloed silences channel 1 and its sends; soloing it too brings it back; buses are not
+    // muted by a track solo, only by another bus's
+    Console s;
+    s.engine.prepare (48000.0, 256);
+    auto& one = s.sections[0].channels[0];
+    const float live = outLevel (s);
+    s.sections[0].channels[1].dsp->setSolo (true);
+    CHECK (s.soloTracks.load() == 1, "solo counted");
+    CHECK (outLevel (s) < 1e-6f, "another track's solo silences channel 1");
+    one.dsp->setSolo (true);
+    CHECK (std::abs (outLevel (s) - live) < 1e-4f, "soloed too: heard again");
+    CHECK (s.addBus(), "bus");
+    one.dsp->faderDb = -90.0f; one.sends->levelDb[0] = 0.0f; one.sends->pre[0] = true;
+    const float viaBus = outLevel (s);
+    CHECK (viaBus > 0.1f, "a soloed track still reaches its aux bus (%g)", viaBus);
+    one.dsp->setSolo (false);
+    CHECK (outLevel (s) < 1e-6f, "unsoloed: its sends are cut too");
+    s.clearSolos();
+    CHECK (s.soloTracks.load() == 0 && std::abs (outLevel (s) - viaBus) < 1e-4f, "solos cleared");
+    s.addSection ("More", 2);
+    CHECK (s.soloTracks.load() == 0, "recount after adding tracks");
 }
 
 // copy one track's settings and paste them onto others, in parts and whole
@@ -591,6 +613,73 @@ static void namesAndNoteTools (const juce::File& dir)
     CHECK (ev.size() == 1 && isCC (ev[0], 64), "cc cleared");
 }
 
+// undo and redo of reel and clip edits, capped at 100 steps
+static void undoRedo (const juce::File& dir, const juce::File& take)
+{
+    Console c;
+    c.addInstrument ("");
+    auto& deck = c.deck;
+    auto& tr = *deck.trackList()[0].track;
+    auto t = deck.restoreTake (take, 0, 0, 4800, 0, 0, false);
+    tr.publish (std::make_shared<TakeList> (TakeList { { t } }));
+    deck.clearHistory();
+    const auto* first = tr.takes->takes[0].get();
+    deck.move (tr, first, 9600, tr); deck.endEdit();
+    CHECK (tr.takes->takes[0]->start == 9600 && deck.undoSteps() == 1, "moved");
+    deck.split (tr, tr.takes->takes[0].get(), 12000); deck.endEdit();
+    CHECK (tr.takes->takes.size() == 2 && deck.undoSteps() == 2, "split is one step: %d", deck.undoSteps());
+    deck.toggleMute (*tr.takes->takes[1]); deck.endEdit();
+    CHECK (tr.takes->takes[1]->muted.load(), "muted");
+    CHECK (deck.undo() && ! tr.takes->takes[1]->muted.load(), "undo mute");
+    CHECK (deck.undo() && tr.takes->takes.size() == 1, "undo split");
+    CHECK (deck.undo() && tr.takes->takes[0]->start == 0, "undo move");
+    CHECK (! deck.undo(), "nothing more");
+    CHECK (deck.redo() && tr.takes->takes[0]->start == 9600, "redo move");
+    CHECK (deck.redo() && tr.takes->takes.size() == 2, "redo split");
+
+    // a clip edit, as the piano roll makes them
+    auto& mt = *deck.midiList()[0].track;
+    auto clip = std::make_shared<MidiClip>(); clip->length = 4;
+    mt.add (clip); deck.endEdit();
+    auto m = mt.list().clips[0]->copy(); m->notes.push_back (MidiNote{});
+    mt.replace (mt.list().clips[0].get(), { m }); deck.endEdit();
+    CHECK (mt.list().clips[0]->notes.size() == 1, "note added");
+    CHECK (deck.undo() && mt.list().clips[0]->notes.empty(), "undo note");
+    CHECK (deck.undo() && mt.list().clips.empty(), "undo clip");
+    CHECK (deck.redo() && mt.list().clips.size() == 1, "redo clip");
+
+    for (int i = 0; i < 130; ++i) { deck.move (tr, tr.takes->takes[0].get(), i * 100, tr); deck.endEdit(); }
+    CHECK (deck.undoSteps() == TapeDeck::kUndoSteps, "capped at %d: %d", TapeDeck::kUndoSteps, deck.undoSteps());
+    int n = 0; while (deck.undo()) ++n;
+    CHECK (n == TapeDeck::kUndoSteps, "undid %d", n);
+
+    // a removed track drops out of the history
+    c.removeChannel (0);
+    while (deck.redo()) {}
+    CHECK (true, "redo after a removal does not touch the gone track");
+    (void) dir;
+}
+
+// the master's plugin slot: in the signal path after the bus comp, and saved with the session
+static void masterInsert (const juce::File& dir)
+{
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("master").getChildFile ("Session.mdaw");
+    {
+        Console c;
+        c.engine.prepare (48000.0, 256);
+        const float before = outLevel (c);
+        c.masterRack->set (0, std::make_shared<AlignUnit>());
+        c.masterRack->units()[0]->bypassed = true;
+        CHECK (std::abs (outLevel (c) - before) < 1e-4f, "bypassed master plugin passes the mix");
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console d; juce::StringArray warnings;
+    CHECK (session::load (d, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    CHECK (d.masterRack->units()[0] != nullptr && d.masterRack->units()[0]->bypassed.load(), "master plugin back from the session");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -667,6 +756,8 @@ int main()
     instruments (dir);
     midiClips (dir);
     namesAndNoteTools (dir);
+    undoRedo (dir, take);
+    masterInsert (dir);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

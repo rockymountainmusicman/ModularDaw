@@ -38,7 +38,9 @@ private:
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
             setFullScreen (true);   // with the native title bar this maximises the window: a console wants the whole screen
-            backdrops.onTouched = [this] { if (! isMinimised()) { backdrops.sendBehind (*this); toFront (true); } };
+            backdrops.onTouched = [this] { if (isMinimised()) restore(); else { backdrops.sendBehind (*this); toFront (true); } };
+            backdrops.onRestore = [this] { restore(); };
+            backdrops.onShowDesktop = [this] { showDesktop(); };
             if (Backdrop::enabled()) juce::MessageManager::callAsync ([this] { showBackdrop(); });
         }
         ~Window() override { backdrops.hide(); }
@@ -46,6 +48,15 @@ private:
 
         Backdrops backdrops;
         std::vector<juce::Component::SafePointer<juce::Component>> hidden;   // the app's other windows, while the desktop shows
+
+        void restore()
+        {
+            backdrops.setPrompt (false);
+            setMinimised (false);
+            setVisible (true);
+            backdrops.sendBehind (*this);
+            toFront (true);
+        }
 
         void showBackdrop()
         {
@@ -57,6 +68,7 @@ private:
         // the emergency exit: everything of the app out of the way until its window is brought back
         void showDesktop()
         {
+            backdrops.setPrompt (false);
             backdrops.hide();
             hidden.clear();
             auto& d = juce::Desktop::getInstance();
@@ -68,7 +80,9 @@ private:
 
         void minimisationStateChanged (bool minimised) override
         {
-            if (minimised) return;
+            // minimised with the wall up (the title bar's button, Windows key + M): the wall offers the way back
+            if (minimised) { if (backdrops.showing()) backdrops.setPrompt (true); return; }
+            backdrops.setPrompt (false);
             for (auto& c : hidden) if (c != nullptr) c->setVisible (true);
             hidden.clear();
             if (Backdrop::enabled()) showBackdrop();

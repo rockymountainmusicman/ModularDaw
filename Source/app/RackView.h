@@ -283,3 +283,105 @@ private:
 
     void changed() { if (onChange) juce::MessageManager::callAsync ([cb = onChange] { cb(); }); }
 };
+
+// The rack as a module (docked in the main window or in its own): the rack itself, or one unit's editor at its full
+// size in the rack's place, with "Back to the rack" (the editor closes; the plugin stays in its slot). An editor bigger
+// than the room it gets scrolls.
+class RackModule final : public juce::Component
+{
+public:
+    std::function<void()> onSizeWanted;   // an editor opened, closed or resized itself
+
+    RackModule (Console& c, InsertHost& h) : host (h)
+    {
+        view = std::make_unique<RackView> (c, h);
+        viewport.setViewedComponent (view.get(), false);
+        viewport.setScrollBarsShown (true, false);
+        view->onEdit = [this] (std::shared_ptr<InsertUnit> u) { showEditor (std::move (u)); };
+        addAndMakeVisible (viewport);
+        editorView.setScrollBarsShown (true, true);
+        addChildComponent (editorView);
+    }
+    ~RackModule() override { closeEditor(); }
+
+    RackView& rack() { return *view; }
+    bool editing() const { return panel != nullptr; }
+
+    // the size it would like: the rack (its height up to a screen's worth), or the editor's full size
+    juce::Point<int> wanted() const
+    {
+        if (panel != nullptr) return { panel->getWidth() + editorView.getScrollBarThickness(), panel->getHeight() + editorView.getScrollBarThickness() };
+        return { view->getWidth() + viewport.getScrollBarThickness(), std::min (view->getHeight(), 760) };
+    }
+
+    void resized() override
+    {
+        viewport.setBounds (getLocalBounds());
+        editorView.setBounds (getLocalBounds());
+    }
+
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff131416)); }
+
+    void showEditor (std::shared_ptr<InsertUnit> u)
+    {
+        if (u == nullptr) return;
+        closeEditor();
+        unit = u.get();
+        host.embed (unit, [this] { closeEditor (false); });   // the host closes it first if the unit goes
+        panel = std::make_unique<Panel> (u->kind() + ": " + u->name(), host.makeEditor (*u), [this] { if (onSizeWanted) onSizeWanted(); });
+        panel->back.onClick = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<RackModule> (this)] { if (sp != nullptr) sp->closeEditor(); }); };
+        editorView.setViewedComponent (panel.get(), false);
+        viewport.setVisible (false);
+        editorView.setVisible (true);
+        if (onSizeWanted) onSizeWanted();
+    }
+
+    void closeEditor (bool tellHost = true)
+    {
+        if (panel == nullptr) return;
+        if (tellHost && unit != nullptr) host.release (unit);
+        unit = nullptr;
+        editorView.setViewedComponent (nullptr, false);
+        editorView.setVisible (false);
+        viewport.setVisible (true);
+        panel.reset();   // the plugin's editor goes; the plugin stays in its slot
+        if (onSizeWanted) onSizeWanted();
+    }
+
+private:
+    // the editor with a bar above it: the unit's name and the way back to the rack
+    struct Panel final : juce::Component
+    {
+        static constexpr int kBar = 30;
+        juce::Label name;
+        juce::TextButton back { "Back to the rack" };
+        std::unique_ptr<juce::Component> editor;
+        std::function<void()> resizedSelf;
+        Panel (const juce::String& title, std::unique_ptr<juce::Component> ed, std::function<void()> onResize)
+            : editor (std::move (ed)), resizedSelf (std::move (onResize))
+        {
+            name.setText (title, juce::dontSendNotification);
+            name.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
+            name.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            addAndMakeVisible (name); addAndMakeVisible (back); addAndMakeVisible (*editor);
+            fit();
+        }
+        void fit() { setSize (std::max (420, editor->getWidth()), editor->getHeight() + kBar); }
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            auto bar = r.removeFromTop (kBar).reduced (6, 3);
+            back.setBounds (bar.removeFromRight (140));
+            name.setBounds (bar);
+            editor->setTopLeftPosition (r.getX() + (r.getWidth() - editor->getWidth()) / 2, r.getY());
+        }
+        void childBoundsChanged (juce::Component* c) override { if (c == editor.get()) { fit(); if (resizedSelf) resizedSelf(); } }   // a plugin that resizes itself
+        void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1b1d20)); }
+    };
+
+    InsertHost& host;
+    std::unique_ptr<RackView> view;
+    juce::Viewport viewport, editorView;
+    std::unique_ptr<Panel> panel;
+    InsertUnit* unit = nullptr;
+};

@@ -79,7 +79,7 @@ namespace session
                 if (ch.freeze->frozen()) cx->setAttribute ("frozen", ch.freeze->file.getRelativePathFrom (dir));
                 ch.strip->visit (Writer { *cx->createNewChildElement ("Strip") });
                 auto* fx = cx->createNewChildElement ("Fader");
-                fx->setAttribute ("db", ch.dsp->faderDb.load()); fx->setAttribute ("pan", ch.dsp->pan.load()); fx->setAttribute ("mute", ch.dsp->mute.load());
+                fx->setAttribute ("db", ch.dsp->faderDb.load()); fx->setAttribute ("pan", ch.dsp->pan.load()); fx->setAttribute ("mute", ch.dsp->mute.load()); if (ch.dsp->solo.load()) fx->setAttribute ("solo", true);
                 saveInserts (*ch.rack, host, dir, *cx);
                 auto* snx = cx->createNewChildElement ("Sends");
                 for (int k = 0; k < mdaw::SendNode::kSends; ++k)
@@ -104,7 +104,7 @@ namespace session
             bx->setAttribute ("name", juce::String (b.name));
             b.strip->visit (Writer { *bx->createNewChildElement ("Strip") });
             auto* fx = bx->createNewChildElement ("Fader");
-            fx->setAttribute ("db", b.dsp->faderDb.load()); fx->setAttribute ("pan", b.dsp->pan.load()); fx->setAttribute ("mute", b.dsp->mute.load());
+            fx->setAttribute ("db", b.dsp->faderDb.load()); fx->setAttribute ("pan", b.dsp->pan.load()); fx->setAttribute ("mute", b.dsp->mute.load()); if (b.dsp->solo.load()) fx->setAttribute ("solo", true);
             saveInserts (*b.rack, host, dir, *bx);
             if (b.freeze->frozen()) bx->setAttribute ("frozen", b.freeze->file.getRelativePathFrom (dir));
         }
@@ -123,7 +123,7 @@ namespace session
             }
             t.strip->visit (Writer { *ix->createNewChildElement ("Strip") });
             auto* fx = ix->createNewChildElement ("Fader");
-            fx->setAttribute ("db", t.dsp->faderDb.load()); fx->setAttribute ("pan", t.dsp->pan.load()); fx->setAttribute ("mute", t.dsp->mute.load());
+            fx->setAttribute ("db", t.dsp->faderDb.load()); fx->setAttribute ("pan", t.dsp->pan.load()); fx->setAttribute ("mute", t.dsp->mute.load()); if (t.dsp->solo.load()) fx->setAttribute ("solo", true);
             saveInserts (*t.rack, host, dir, *ix);
             auto* snx = ix->createNewChildElement ("Sends");
             for (int k = 0; k < mdaw::SendNode::kSends; ++k)
@@ -135,7 +135,11 @@ namespace session
         auto* ox = root.createNewChildElement ("Outboard");
         for (auto& u : c.outboard) saveInserts (*u.rack, host, dir, *ox->createNewChildElement ("Unit"));
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
-        root.createNewChildElement ("Master")->setAttribute ("db", c.master->faderDb.load());
+        {
+            auto* mx = root.createNewChildElement ("Master");
+            mx->setAttribute ("db", c.master->faderDb.load());
+            saveInserts (*c.masterRack, host, dir, *mx);   // the master's plugin
+        }
         for (auto& cord : c.bay.cords())
         {
             auto* x = root.createNewChildElement ("Cord");
@@ -226,7 +230,7 @@ namespace session
                 if (auto* x = cx->getChildByName ("Fader"))
                 {
                     ch.dsp->faderDb = (float) x->getDoubleAttribute ("db"); ch.dsp->pan = (float) x->getDoubleAttribute ("pan");
-                    ch.dsp->mute = x->getBoolAttribute ("mute");
+                    ch.dsp->mute = x->getBoolAttribute ("mute"); ch.dsp->setSolo (x->getBoolAttribute ("solo"));
                 }
                 restoreInserts (*ch.rack, host, dir, *cx, warnings);
                 if (auto* x = cx->getChildByName ("Sends"))
@@ -258,7 +262,7 @@ namespace session
             if (auto* x = bx->getChildByName ("Fader"))
             {
                 b.dsp->faderDb = (float) x->getDoubleAttribute ("db"); b.dsp->pan = (float) x->getDoubleAttribute ("pan");
-                b.dsp->mute = x->getBoolAttribute ("mute");
+                b.dsp->mute = x->getBoolAttribute ("mute"); b.dsp->setSolo (x->getBoolAttribute ("solo"));
             }
             restoreInserts (*b.rack, host, dir, *bx, warnings);
             if (bx->hasAttribute ("frozen"))
@@ -290,7 +294,7 @@ namespace session
             if (auto* x = ix->getChildByName ("Fader"))
             {
                 t.dsp->faderDb = (float) x->getDoubleAttribute ("db"); t.dsp->pan = (float) x->getDoubleAttribute ("pan");
-                t.dsp->mute = x->getBoolAttribute ("mute");
+                t.dsp->mute = x->getBoolAttribute ("mute"); t.dsp->setSolo (x->getBoolAttribute ("solo"));
             }
             restoreInserts (*t.rack, host, dir, *ix, warnings);
             if (auto* x = ix->getChildByName ("Sends"))
@@ -307,7 +311,11 @@ namespace session
                 restoreInserts (*c.outboard.back().rack, host, dir, *ux, warnings);
             }
         if (auto* x = root->getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
-        if (auto* x = root->getChildByName ("Master")) c.master->faderDb = (float) x->getDoubleAttribute ("db");
+        if (auto* x = root->getChildByName ("Master"))
+        {
+            c.master->faderDb = (float) x->getDoubleAttribute ("db");
+            restoreInserts (*c.masterRack, host, dir, *x, warnings);
+        }
         for (auto* x : root->getChildWithTagNameIterator ("Cord"))
         {
             mdaw::Jack from, to;
@@ -324,6 +332,7 @@ namespace session
         c.deck.transport.loopOn = root->getBoolAttribute ("loopOn") && c.deck.transport.hasArea();
         c.deck.setFolder (dir.getChildFile (root->getStringAttribute ("reel", "Reel 1")));
         c.deck.locate (root->getStringAttribute ("position").getLargeIntValue());
+        c.deck.clearHistory();   // opening a session is not a step to undo
         const double savedRate = root->getDoubleAttribute ("sampleRate");
         if (savedRate > 0 && std::abs (savedRate - c.deck.transport.sampleRate.load()) > 1.0)
             warnings.add ("The session was recorded at " + juce::String (savedRate / 1000.0, 1) + " kHz and the interface runs at "

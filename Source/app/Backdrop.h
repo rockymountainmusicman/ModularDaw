@@ -3,28 +3,79 @@
 // The backdrop: a Modular DAW wall over each screen, behind the app's windows, so the desktop and other apps' clutter
 // stay out of sight while you work. It never comes in front: a click on it brings the console forward again. It goes
 // away when the app closes, or at once with "Show the desktop" (which also minimises the app until you bring it back).
+// When the app's windows are all minimised the wall shows a panel to bring them back or step out to the desktop, and
+// a click anywhere on it brings them back too, so the wall can never leave you stuck (it covers the taskbar).
 #include <juce_gui_basics/juce_gui_basics.h>
 
 class Backdrop final : public juce::Component
 {
 public:
     std::function<void()> onTouched;   // clicked or brought forward: put the app's windows back on top of it
+    std::function<void()> onRestore, onShowDesktop;   // the panel's buttons, while the app is minimised
 
     explicit Backdrop (juce::Rectangle<int> screen)
     {
         setOpaque (true);
         setBounds (screen);
+        setWantsKeyboardFocus (true);
+        restoreB.setButtonText ("Bring Modular DAW back");
+        restoreB.onClick = [this] { if (onRestore) onRestore(); };
+        desktopB.setButtonText ("Show the desktop");
+        desktopB.onClick = [this] { if (onShowDesktop) onShowDesktop(); };
+        for (auto* b : { &restoreB, &desktopB })
+        {
+            b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2e33));
+            b->setColour (juce::TextButton::textColourOffId, juce::Colour (0xffe8ebef));
+            addChildComponent (*b);
+        }
         addToDesktop (0);   // no title bar, not on the taskbar
+    }
+
+    // the app's windows are minimised: show the way back
+    void setPrompt (bool on)
+    {
+        prompt = on;
+        restoreB.setVisible (on); desktopB.setVisible (on);
+        resized();
+        repaint();
+    }
+
+    void resized() override
+    {
+        auto r = panel();
+        r = r.withTrimmedTop (r.getHeight() - 56).reduced (20, 10);
+        restoreB.setBounds (r.removeFromLeft (r.getWidth() / 2).reduced (6, 0));
+        desktopB.setBounds (r.reduced (6, 0));
+    }
+
+    bool keyPressed (const juce::KeyPress& k) override
+    {
+        if (! prompt) return false;
+        if (k == juce::KeyPress::escapeKey) { if (onShowDesktop) onShowDesktop(); return true; }
+        if (k == juce::KeyPress::returnKey || k == juce::KeyPress::spaceKey) { if (onRestore) onRestore(); return true; }
+        return false;
     }
 
     void paint (juce::Graphics& g) override
     {
         if (image.getWidth() != getWidth() || image.getHeight() != getHeight()) render();
         g.drawImageAt (image, 0, 0);
+        if (prompt)
+        {
+            auto r = panel().toFloat();
+            g.setColour (juce::Colour (0xee17191c)); g.fillRoundedRectangle (r, 10.0f);
+            g.setColour (juce::Colour (0xff3a7bd5)); g.drawRoundedRectangle (r, 10.0f, 1.5f);
+            g.setColour (juce::Colour (0xffe8ebef));
+            g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
+            g.drawText ("Modular DAW is minimised", r.withHeight (44).translated (0, 14), juce::Justification::centred);
+            g.setColour (juce::Colour (0xff8e959d));
+            g.setFont (juce::FontOptions (12.5f));
+            g.drawText ("Click anywhere or press Enter to bring it back, Esc for the desktop", r.withHeight (20).translated (0, 52), juce::Justification::centred);
+        }
     }
 
-    void mouseDown (const juce::MouseEvent&) override { if (onTouched) onTouched(); }
-    void broughtToFront() override { if (onTouched) juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<Backdrop> (this)] { if (sp != nullptr && sp->onTouched) sp->onTouched(); }); }
+    void mouseDown (const juce::MouseEvent&) override { if (prompt) { if (onRestore) onRestore(); return; } if (onTouched) onTouched(); }
+    void broughtToFront() override { if (prompt) return; if (onTouched) juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<Backdrop> (this)] { if (sp != nullptr && sp->onTouched) sp->onTouched(); }); }
 
     static juce::File settingFile()
     {
@@ -35,6 +86,10 @@ public:
 
 private:
     juce::Image image;
+    juce::TextButton restoreB, desktopB;
+    bool prompt = false;
+
+    juce::Rectangle<int> panel() const { return juce::Rectangle<int> (std::min (520, getWidth() - 40), 140).withCentre ({ getWidth() / 2, (int) (getHeight() * 0.3f) }); }
 
     // drawn once per size: a dark studio wall with faint module rails and the name
     void render()
@@ -78,7 +133,7 @@ private:
 class Backdrops
 {
 public:
-    std::function<void()> onTouched;
+    std::function<void()> onTouched, onRestore, onShowDesktop;
 
     void show()
     {
@@ -87,8 +142,17 @@ public:
         {
             walls.push_back (std::make_unique<Backdrop> (d.totalArea));
             walls.back()->onTouched = [this] { if (onTouched) onTouched(); };
+            walls.back()->onRestore = [this] { if (onRestore) onRestore(); };
+            walls.back()->onShowDesktop = [this] { if (onShowDesktop) onShowDesktop(); };
             walls.back()->setVisible (true);
+            walls.back()->setPrompt (prompt);
         }
+    }
+    void setPrompt (bool on)
+    {
+        prompt = on;
+        for (auto& b : walls) b->setPrompt (on);
+        if (on && ! walls.empty()) { walls.front()->toFront (true); walls.front()->grabKeyboardFocus(); }
     }
     void hide() { walls.clear(); }
     bool showing() const { return ! walls.empty(); }
@@ -108,4 +172,5 @@ public:
 
 private:
     std::vector<std::unique_ptr<Backdrop>> walls;
+    bool prompt = false;
 };

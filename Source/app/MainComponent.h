@@ -14,6 +14,8 @@
 #include "Render.h"
 #include "TrackClipboard.h"
 #include "LevelMeter.h"
+#include "ModuleFrame.h"
+#include "MasterInsert.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 // the freeze items on a track's menu (channels, instrument tracks and aux buses)
@@ -440,16 +442,16 @@ public:
         openB.setTooltip ("Open a saved session (Ctrl O)");
         openB.onClick = [this] { openSession(); };
         for (auto* b : { &saveB, &openB }) addAndMakeVisible (*b);
-        reelB.setTooltip ("Open the reel: every take on a timeline, to move, trim, split and fade");
-        reelB.onClick = [this] { showReel(); };
+        reelB.setTooltip ("The reel: every take on a timeline, to move, trim, split and fade. Docked under the console; Detach on its frame for a window of its own");
+        reelB.onClick = [this] { toggleModule (reelModule); };
         keysB.setTooltip ("On-screen keys: play the instrument tracks without a MIDI keyboard (the computer keys A to K work too)");
         keysB.onClick = [this] { showKeys(); };
         addAndMakeVisible (keysB);
         floatB.setTooltip ("Float the transport: it moves to a small window that stays on top, for working in the reel, the rack or a plugin");
         floatB.onClick = [this] { if (transportFloating()) dockTransport(); else showFloatingTransport(); };
         addAndMakeVisible (floatB);
-        rackB.setTooltip ("Open the outboard rack (its own window)");
-        rackB.onClick = [this] { showRack(); };
+        rackB.setTooltip ("The outboard rack. Docked beside the console; Detach on its frame for a window of its own");
+        rackB.onClick = [this] { toggleModule (rackModule); };
         for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB, &rackB }) addAndMakeVisible (*b);
         for (auto* l : { &tempo, &meter })
         {
@@ -552,12 +554,19 @@ public:
         deviceManager.addMidiInputDeviceCallback ({}, this);   // every enabled MIDI input plays the instrument tracks
         keyState.addListener (this);
         startTimerHz (30);
+        masterInsert = std::make_unique<MasterInsert> (*console.masterRack, inserts);
+        masterInsert->onLayout = [this] { resized(); };
+        addAndMakeVisible (masterInsert->plateView());
+        addChildComponent (masterInsert->panelView());
+        setupModules();
         setSize (1500, 980);
     }
 
     ~MainComponent() override
     {
         saveDeviceState();
+        saveLayout();
+        masterInsert.reset();   // its editor goes before the plugins do
         editors.clear();
         inserts.closeAll();   // plugin windows close before their plugins
         keyState.removeListener (this);
@@ -571,6 +580,7 @@ public:
     {
         if (k.getModifiers().isCommandDown())
         {
+            if (undoKey (k)) return true;
             if (k.getKeyCode() == 'S' && k.getModifiers().isShiftDown()) { saveSessionAs(); return true; }
             if (k.getKeyCode() == 'S') { saveSession(); return true; }
             if (k.getKeyCode() == 'O') { openSession(); return true; }
@@ -595,6 +605,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (juce::Colour (0xff1b1d20));
+        ModuleFrame::housing (g, ModuleFrame::Style::desk, deskArea, {});   // the console sits in its desk
         g.setColour (juce::Colour (0xff8a9099));
         g.setFont (12.0f);
         g.drawText ("Master", masterLabel, juce::Justification::centred);
@@ -656,10 +667,40 @@ public:
         if (bayB.getToggleState()) bayViewport.setBounds (r.removeFromBottom (170));
         layoutBay();
 
-        auto stripsArea = r.reduced (0, 4);
+        // the docked modules: the reel along the bottom (drag the bar above it for its height), the rack on the right
+        r.removeFromTop (2);
+        const bool reelDocked = reelModule.frame != nullptr && reelModule.shown && reelModule.docked;
+        reelDivider.setVisible (reelDocked);
+        if (reelDocked)
+        {
+            const int h = std::clamp (reelHeight, 150, std::max (150, r.getHeight() - 260));
+            reelModule.frame->setBounds (r.removeFromBottom (h));
+            reelDivider.setBounds (r.removeFromBottom (8));
+        }
+        if (rackModule.frame != nullptr && rackModule.shown && rackModule.docked)
+        {
+            const auto want = rack->wanted();
+            const auto outer = ModuleFrame::outerSize (ModuleFrame::Style::chassis, want.x, want.y);
+            rackModule.frame->setBounds (r.removeFromRight (std::min (outer.x, r.getWidth() * 7 / 10)));
+            r.removeFromRight (4);
+        }
+        deskArea = r;
+        auto stripsArea = ModuleFrame::inner (ModuleFrame::Style::desk, r).reduced (0, 4);
         auto masterArea = stripsArea.removeFromRight (190).reduced (4, 4);
         busComp->setBounds (masterArea.removeFromTop (190).withSizeKeepingCentre (112, 190));
         masterArea.removeFromTop (6);
+        if (masterInsert != nullptr)
+        {
+            masterInsert->plateView().setBounds (masterArea.removeFromTop (70).reduced (2, 0));
+            masterArea.removeFromTop (6);
+            if (masterInsert->expanded())   // the plugin full size over the desk
+            {
+                const auto want = masterInsert->wanted();
+                auto room = ModuleFrame::inner (ModuleFrame::Style::desk, deskArea).reduced (8);
+                masterInsert->panelView().setBounds (juce::Rectangle<int> (std::min (want.x, room.getWidth()), std::min (want.y, room.getHeight())).withCentre (room.getCentre()));
+                masterInsert->panelView().toFront (false);
+            }
+        }
         mainMeter->setBounds (masterArea.removeFromRight (76));
         masterArea.removeFromRight (4);
         masterLabel = masterArea.removeFromTop (22);
@@ -673,9 +714,11 @@ private:
     Console console;
     std::unique_ptr<BusCompView> busComp;
     std::unique_ptr<MainOutMeter> mainMeter;
+    std::unique_ptr<MasterInsert> masterInsert;
     juce::AudioDeviceManager deviceManager;
     std::unique_ptr<FrameView> frame;
     juce::Viewport frameViewport, bayViewport;
+    juce::Rectangle<int> deskArea;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
     juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" };
@@ -801,126 +844,195 @@ private:
     juce::Label clock;
     int blink = 0;
 
-    struct ReelWindow final : juce::DocumentWindow
+    // ---- the modules: the reel and the outboard rack, each in its housing, docked in this window or detached into
+    // its own (Detach / Dock on the frame). Which are out, where, and how big are remembered between runs. ----
+    struct ModuleWindow final : juce::DocumentWindow
     {
-        explicit ReelWindow (TapeDeck& d) : juce::DocumentWindow ("Reel", juce::Colour (0xff17191c), juce::DocumentWindow::allButtons)
+        explicit ModuleWindow (const juce::String& name) : juce::DocumentWindow (name, juce::Colour (0xff0d0e10), juce::DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
-            view = new ReelView (d);
-            setContentOwned (view, true);
             setResizable (true, false);
-            setResizeLimits (500, 200, 6000, 4000);
-            centreWithSize (1200, 520);
+            setResizeLimits (360, 200, 8000, 6000);
         }
-        void closeButtonPressed() override { setVisible (false); }
-        ReelView* view = nullptr;
+        std::function<void()> onClose;
+        std::function<bool (const juce::KeyPress&)> onKey;
+        void closeButtonPressed() override { if (onClose) onClose(); }
+        bool keyPressed (const juce::KeyPress& k) override { return onKey != nullptr && onKey (k); }
     };
-    std::unique_ptr<ReelWindow> reelWindow;
-
-    // the rack in its own window; Edit on a unit opens the unit's editor full size inside the window, which goes back
-    // to the rack (at its own size) when the editor closes
-    struct RackWindow final : juce::DocumentWindow
+    struct Module
     {
-        RackWindow (Console& c, InsertHost& h) : juce::DocumentWindow ("Outboard rack", juce::Colour (0xff131416), juce::DocumentWindow::allButtons), host (h)
-        {
-            setUsingNativeTitleBar (true);
-            view = new RackView (c, h);
-            viewport.setViewedComponent (view, true);
-            viewport.setScrollBarsShown (true, false);
-            view->onEdit = [this] (std::shared_ptr<InsertUnit> u) { showEditor (std::move (u)); };
-            showRack();
-            centreWithSize (view->getWidth() + 20, std::min (view->getHeight(), 760));
-        }
-        ~RackWindow() override { closeEditor(); }
-        void closeButtonPressed() override { if (panel != nullptr) closeEditor(); else setVisible (false); }
-
-        // the editor with a bar above it: the unit's name and the way back to the rack
-        struct Panel final : juce::Component
-        {
-            static constexpr int kBar = 30;
-            juce::Label name;
-            juce::TextButton back { "Back to the rack" };
-            std::unique_ptr<juce::Component> editor;
-            Panel (const juce::String& title, std::unique_ptr<juce::Component> ed) : editor (std::move (ed))
-            {
-                name.setText (title, juce::dontSendNotification);
-                name.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
-                name.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-                addAndMakeVisible (name); addAndMakeVisible (back); addAndMakeVisible (*editor);
-                fit();
-            }
-            void fit() { setSize (std::max (420, editor->getWidth()), editor->getHeight() + kBar); }
-            void resized() override
-            {
-                auto r = getLocalBounds();
-                auto bar = r.removeFromTop (kBar).reduced (6, 3);
-                back.setBounds (bar.removeFromRight (140));
-                name.setBounds (bar);
-                editor->setTopLeftPosition (r.getX() + (r.getWidth() - editor->getWidth()) / 2, r.getY());
-            }
-            void childBoundsChanged (juce::Component* c) override { if (c == editor.get()) fit(); }   // a plugin that resizes itself
-            void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1b1d20)); }
-        };
-
-        void showEditor (std::shared_ptr<InsertUnit> u)
-        {
-            if (u == nullptr) return;
-            closeEditor();
-            rackBounds = getBounds();
-            unit = u.get();
-            host.embed (unit, [this] { closeEditor (false); });   // the host closes it first if the unit goes
-            panel = std::make_unique<Panel> (u->kind() + ": " + u->name(), host.makeEditor (*u));
-            panel->back.onClick = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<RackWindow> (this)] { if (sp != nullptr) sp->closeEditor(); }); };
-            setResizeLimits (200, 100, 8000, 6000);
-            setResizable (false, false);
-            setContentNonOwned (panel.get(), true);   // the window takes the editor's full size
-            setName ("Outboard rack: " + u->name());
-            if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))   // keep it on screen
-                setBounds (getBounds().constrainedWithin (d->userArea));
-        }
-
-        void closeEditor (bool tellHost = true)
-        {
-            if (panel == nullptr) return;
-            if (tellHost && unit != nullptr) host.release (unit);
-            unit = nullptr;
-            showRack();
-            panel.reset();   // the plugin's editor goes; the plugin stays in its slot
-            setName ("Outboard rack");
-            if (! rackBounds.isEmpty()) setBounds (rackBounds);
-        }
-
-        juce::Viewport viewport;
-        RackView* view = nullptr;
-
-    private:
-        InsertHost& host;
-        std::unique_ptr<Panel> panel;
-        InsertUnit* unit = nullptr;
-        juce::Rectangle<int> rackBounds;
-
-        void showRack()
-        {
-            setContentNonOwned (&viewport, false);
-            setResizable (true, false);
-            setResizeLimits (view->getWidth() + 20, 200, view->getWidth() + 20, 4000);
-        }
+        std::unique_ptr<ModuleFrame> frame;
+        std::unique_ptr<ModuleWindow> window;
+        bool shown = false, docked = true;
+        juce::Rectangle<int> windowBounds, beforeEdit;
+        juce::String name;
     };
-    std::unique_ptr<RackWindow> rackWindow;
-
-    void showRack()
+    // the bar between the console and the docked reel: drag it to share the height between them
+    struct Divider final : juce::Component, juce::SettableTooltipClient
     {
-        if (rackWindow == nullptr)
+        std::function<void (int dy)> onDrag;
+        int last = 0;
+        Divider() { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); setTooltip ("Drag to give the reel more or less room"); }
+        void paint (juce::Graphics& g) override
         {
-            rackWindow = std::make_unique<RackWindow> (console, inserts);
-            rackWindow->view->onChange = [this] { structureChanged(); };
+            g.setColour (juce::Colour (0xff2a2d31)); g.fillRect (getLocalBounds().reduced (0, 2));
+            g.setColour (juce::Colour (0xff5a6168));
+            for (int i = -1; i <= 1; ++i) g.fillEllipse ((float) getWidth() / 2 + (float) i * 10 - 1.5f, (float) getHeight() / 2 - 1.5f, 3, 3);
         }
-        rackWindow->setAlwaysOnTop (floating);
-        rackWindow->setVisible (true);
-        rackWindow->toFront (true);
+        void mouseDown (const juce::MouseEvent& e) override { last = e.getScreenY(); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (onDrag) onDrag (e.getScreenY() - last); last = e.getScreenY(); }
+    };
+    Module reelModule, rackModule;
+    std::unique_ptr<ReelView> reelView;
+    std::unique_ptr<RackModule> rack;
+    Divider reelDivider;
+    int reelHeight = 320;
+
+    void setupModules()
+    {
+        reelView = std::make_unique<ReelView> (console.deck);
+        reelView->reel().onTogglePlay = [this] { if (console.deck.isRolling()) stopTape(); else console.deck.play(); };
+        reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
+        reelView->reel().onBounceArea = [this] { bounce (true); };
+        reelView->reel().onLoopChanged = [this] { updateTransport(); };
+        reelModule.name = "Reel";
+        reelModule.frame = std::make_unique<ModuleFrame> (ModuleFrame::Style::cabinet, "Tape reel");
+        reelModule.frame->setContent (reelView.get());
+
+        rack = std::make_unique<RackModule> (console, inserts);
+        rack->rack().onChange = [this] { structureChanged(); };
+        rack->onSizeWanted = [this] { rackSizeChanged(); };
+        rackModule.name = "Outboard rack";
+        rackModule.frame = std::make_unique<ModuleFrame> (ModuleFrame::Style::chassis, "");
+        rackModule.frame->setContent (rack.get());
+
+        for (auto* m : { &reelModule, &rackModule })
+        {
+            m->frame->onDetach = [this, m] { m->docked = ! m->docked; place (*m); saveLayout(); };
+            m->frame->onHide = [this, m] { m->shown = false; place (*m); saveLayout(); };
+        }
+        reelDivider.onDrag = [this] (int dy) { reelHeight = std::clamp (reelModule.frame->getHeight() - dy, 150, std::max (150, getHeight() - 360)); resized(); };
+        addChildComponent (reelDivider);
+        loadLayout();
+        place (reelModule);
+        place (rackModule);
     }
 
-    void refreshRack() { if (rackWindow != nullptr) rackWindow->view->rebuild(); }
+    // Reel / Rack in the transport row: put it away, or bring it out (to the front, if it is in its own window)
+    void toggleModule (Module& m)
+    {
+        if (m.shown && ! m.docked && m.window != nullptr && ! m.window->isActiveWindow()) { m.window->toFront (true); return; }
+        m.shown = ! m.shown;
+        place (m);
+        saveLayout();
+    }
+
+    void showModule (Module& m)
+    {
+        if (! m.shown) { m.shown = true; place (m); saveLayout(); }
+        else if (! m.docked && m.window != nullptr) m.window->toFront (true);
+    }
+
+    // the frame goes where it belongs: in this window, in its own, or out of sight
+    void place (Module& m)
+    {
+        auto& f = *m.frame;
+        f.setDocked (m.docked);
+        if (m.shown && ! m.docked)
+        {
+            if (m.window == nullptr)
+            {
+                m.window = std::make_unique<ModuleWindow> (m.name);
+                m.window->onClose = [this, mp = &m] { mp->shown = false; place (*mp); saveLayout(); };
+                m.window->onKey = [this] (const juce::KeyPress& k) { return undoKey (k) || keyPressed (k); };
+            }
+            if (f.getParentComponent() == this) removeChildComponent (&f);
+            m.window->setContentNonOwned (&f, false);
+            f.setVisible (true);
+            auto b = m.windowBounds;
+            if (b.isEmpty())
+            {
+                const auto want = &m == &rackModule ? ModuleFrame::outerSize (ModuleFrame::Style::chassis, rack->wanted().x, rack->wanted().y)
+                                                    : juce::Point<int> (1200, 560);
+                b = juce::Rectangle<int> (want.x, want.y + 30).withCentre (getScreenBounds().getCentre());
+            }
+            if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (b)) b = b.constrainedWithin (d->userArea);
+            m.window->setBounds (b);
+            m.window->setAlwaysOnTop (floating);
+            m.window->setVisible (true);
+            m.window->toFront (true);
+        }
+        else
+        {
+            if (m.window != nullptr && m.window->isVisible())
+            {
+                m.windowBounds = m.beforeEdit.isEmpty() ? m.window->getBounds() : m.beforeEdit;
+                m.beforeEdit = {};
+                m.window->setVisible (false);
+            }
+            if (m.window != nullptr && m.window->getContentComponent() == &f) m.window->clearContentComponent();
+            if (m.shown) addAndMakeVisible (f);
+            else if (f.getParentComponent() == this) removeChildComponent (&f);
+        }
+        reelB.setToggleState (reelModule.shown, juce::dontSendNotification);
+        rackB.setToggleState (rackModule.shown, juce::dontSendNotification);
+        resized();
+    }
+
+    // a unit's editor opened or closed in the rack: docked, the bay follows its width; in a window, the window takes the
+    // editor's full size and goes back to the rack's size after
+    void rackSizeChanged()
+    {
+        auto& m = rackModule;
+        if (! m.shown) return;
+        if (m.docked || m.window == nullptr) { resized(); return; }
+        if (rack->editing())
+        {
+            if (m.beforeEdit.isEmpty()) m.beforeEdit = m.window->getBounds();
+            const auto o = ModuleFrame::outerSize (ModuleFrame::Style::chassis, rack->wanted().x, rack->wanted().y);
+            m.window->setContentComponentSize (o.x, o.y);
+            if (auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect (m.window->getScreenBounds()))
+                m.window->setBounds (m.window->getBounds().constrainedWithin (d->userArea));
+        }
+        else if (! m.beforeEdit.isEmpty()) { m.window->setBounds (m.beforeEdit); m.beforeEdit = {}; }
+    }
+
+    static juce::File layoutFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio/Modular DAW/layout.xml");
+    }
+    void saveLayout()
+    {
+        if (reelModule.frame == nullptr) return;
+        juce::XmlElement x ("Layout");
+        x.setAttribute ("reelHeight", reelHeight);
+        for (auto* m : { &reelModule, &rackModule })
+        {
+            auto* e = x.createNewChildElement (m == &reelModule ? "Reel" : "Rack");
+            e->setAttribute ("shown", m->shown);
+            e->setAttribute ("docked", m->docked);
+            auto b = m->window != nullptr && m->window->isVisible() ? (m->beforeEdit.isEmpty() ? m->window->getBounds() : m->beforeEdit) : m->windowBounds;
+            if (! b.isEmpty()) e->setAttribute ("window", b.toString());
+        }
+        layoutFile().getParentDirectory().createDirectory();
+        x.writeTo (layoutFile());
+    }
+    void loadLayout()
+    {
+        auto x = juce::XmlDocument::parse (layoutFile());
+        if (x == nullptr) return;
+        reelHeight = x->getIntAttribute ("reelHeight", reelHeight);
+        for (auto* m : { &reelModule, &rackModule })
+            if (auto* e = x->getChildByName (m == &reelModule ? "Reel" : "Rack"))
+            {
+                m->shown = e->getBoolAttribute ("shown");
+                m->docked = e->getBoolAttribute ("docked", true);
+                m->windowBounds = juce::Rectangle<int>::fromString (e->getStringAttribute ("window"));
+            }
+    }
+
+    void showRack() { showModule (rackModule); }
+    void refreshRack() { if (rack != nullptr) rack->rack().rebuild(); }
 
     // the rack, reel, keys and plugin windows stay above the console while Modular DAW is the app in front; when
     // another app comes to the front they stop floating, so they don't cover it
@@ -930,7 +1042,7 @@ private:
         const bool front = juce::Process::isForegroundProcess();
         if (front == floating && ! force) return;
         floating = front;
-        for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackWindow.get(), (juce::DocumentWindow*) reelWindow.get(), (juce::DocumentWindow*) keysWindow.get() })
+        for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackModule.window.get(), (juce::DocumentWindow*) reelModule.window.get(), (juce::DocumentWindow*) keysWindow.get() })
             if (w != nullptr) w->setAlwaysOnTop (front);
         for (auto& [id, w] : editors) w->setAlwaysOnTop (front);
         if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (true);   // asked for: it always floats
@@ -1030,9 +1142,32 @@ private:
             setResizeLimits (500, 240, 6000, 4000);
         }
         void closeButtonPressed() override { juce::MessageManager::callAsync (onClose); }
+        bool keyPressed (const juce::KeyPress& k) override { return onKey != nullptr && onKey (k); }
         std::function<void()> onClose;
+        std::function<bool (const juce::KeyPress&)> onKey;   // Ctrl Z / Ctrl Y reach the app's undo from here too
     };
     std::map<uint64_t, std::unique_ptr<EditorWindow>> editors;
+
+    // Ctrl Z undo, Ctrl Y or Ctrl Shift Z redo: the reel's and the piano roll's edits, 100 steps (TapeDeck.h)
+    bool undoKey (const juce::KeyPress& k)
+    {
+        if (! k.getModifiers().isCommandDown()) return false;
+        const int key = k.getKeyCode();
+        const bool z = key == 'Z' || key == 'z', y = key == 'Y' || key == 'y';
+        if (z && ! k.getModifiers().isShiftDown()) { undoEdit (false); return true; }
+        if (y || (z && k.getModifiers().isShiftDown())) { undoEdit (true); return true; }
+        return false;
+    }
+
+    void undoEdit (bool redo)
+    {
+        auto& d = console.deck;
+        if (d.isRecording()) { flash ("Stop recording first"); return; }
+        if (! (redo ? d.redo() : d.undo())) { flash (redo ? "Nothing to redo" : "Nothing to undo"); return; }
+        flash (juce::String (redo ? "Redo" : "Undo") + "  (" + juce::String (d.undoSteps()) + " more to undo)");
+        if (reelView != nullptr) reelView->repaint();
+        for (auto& [id, w] : editors) w->repaint();
+    }
 
     void editClip (MidiTrack& track, uint64_t id)
     {
@@ -1049,6 +1184,7 @@ private:
         auto close = [this, id] { editors.erase (id); };
         ed->onGone = [close] { juce::MessageManager::callAsync (close); };
         auto w = std::make_unique<EditorWindow> (trackName + ": " + clip->name, close);
+        w->onKey = [this] (const juce::KeyPress& k) { return undoKey (k); };
         w->setContentOwned (ed, true);
         w->centreWithSize (1000, 560);
         w->setAlwaysOnTop (floating);
@@ -1104,20 +1240,7 @@ private:
             if (! deviceManager.isMidiInputDeviceEnabled (d.identifier)) deviceManager.setMidiInputDeviceEnabled (d.identifier, true);
     }
 
-    void showReel()
-    {
-        if (reelWindow == nullptr)
-        {
-            reelWindow = std::make_unique<ReelWindow> (console.deck);
-            reelWindow->view->reel().onTogglePlay = [this] { if (console.deck.isRolling()) stopTape(); else console.deck.play(); };
-            reelWindow->view->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
-            reelWindow->view->reel().onBounceArea = [this] { bounce (true); };
-            reelWindow->view->reel().onLoopChanged = [this] { updateTransport(); };
-        }
-        reelWindow->setAlwaysOnTop (floating);
-        reelWindow->setVisible (true);
-        reelWindow->toFront (true);
-    }
+    void showReel() { showModule (reelModule); }
 
     // ---- the backdrop and the desktop (the app's window owns the backdrop) ----
 public:

@@ -66,8 +66,11 @@ public:
     bool hasTakes() const { return ! takes->takes.empty(); }
 
     // message thread: hand a new list of takes to the audio thread (retried by collect() if one is still on its way)
+    std::function<void()> beforeChange;   // the deck's undo history takes a snapshot first
+
     void publish (std::shared_ptr<TakeList> list)
     {
+        if (beforeChange) beforeChange();
         takes = std::move (list);
         waiting = true;
         collect();
@@ -185,12 +188,48 @@ public:
 
     // the console tells the deck which tracks it has, in order, and what to call them
     struct TrackRef { TapeTrack* track; std::string name; };
-    void setTracks (std::vector<TrackRef> t) { tracks = std::move (t); }
+    void setTracks (std::vector<TrackRef> t)
+    {
+        tracks = std::move (t);
+        for (auto& r : tracks) r.track->beforeChange = [this] { remember(); };
+        pruneHistory();
+    }
     const std::vector<TrackRef>& trackList() const { return tracks; }
 
     // and its instrument tracks, whose MIDI clips sit on the reel below the tape tracks
     struct MidiRef { MidiTrack* track; std::string name; };
-    void setMidiTracks (std::vector<MidiRef> t) { midiTracks = std::move (t); }
+    void setMidiTracks (std::vector<MidiRef> t)
+    {
+        for (auto& r : midiTracks) r.track->beforeChange = nullptr;
+        midiTracks = std::move (t);
+        for (auto& r : midiTracks) r.track->beforeChange = [this] { remember(); };
+        pruneHistory();
+    }
+
+    // ---- undo (Ctrl Z) and redo (Ctrl Y / Ctrl Shift Z), 100 steps: every change to the takes and MIDI clips (moves,
+    // trims, splits, fades, mutes, duplicates, deletes, dropped files, recordings, piano roll edits) ----
+    // Each change publishes a new list, and the deck keeps the lists from before it; everything changed while one
+    // click or key is handled is one step. Lists are shared, so a step costs a few pointers, not copies.
+    static constexpr int kUndoSteps = 100;
+
+    // before a change: keep how things are now (once per edit: a drag that touches two tracks is one step)
+    void remember()
+    {
+        if (restoring || inEdit) return;
+        inEdit = true;
+        undoStack.push_back (capture());
+        if ((int) undoStack.size() > kUndoSteps) undoStack.erase (undoStack.begin());
+        redoStack.clear();
+        juce::MessageManager::callAsync ([this, alive = std::weak_ptr<int> (lifetime)] { if (! alive.expired()) inEdit = false; });
+    }
+    void endEdit() { inEdit = false; }   // the edit is over (the message loop does this itself; tests call it)
+
+    bool canUndo() const { return ! undoStack.empty() && ! isRecording(); }
+    bool canRedo() const { return ! redoStack.empty() && ! isRecording(); }
+    int undoSteps() const { return (int) undoStack.size(); }
+    bool undo() { return step (undoStack, redoStack); }
+    bool redo() { return step (redoStack, undoStack); }
+    void clearHistory() { undoStack.clear(); redoStack.clear(); inEdit = false; }
     const std::vector<MidiRef>& midiList() const { return midiTracks; }
 
     // a track renamed on the reel (midi = an instrument track; index = its place in trackList or midiList). The
@@ -244,7 +283,7 @@ public:
         tr.publish (list);
     }
 
-    void toggleMute (Take& t) { t.muted = ! t.muted.load(); }
+    void toggleMute (Take& t) { remember(); t.muted = ! t.muted.load(); }
 
     void removeTake (TapeTrack& tr, const Take* t) { replaceTake (tr, t, {}); }
 
@@ -391,6 +430,9 @@ public:
         }
     }
 
+    // the clips' mute switch changes in place: remember first
+    void toggleMute (MidiClip& c) { remember(); c.muted = ! c.muted.load(); }
+
     void returnToZero() { if (! isRecording()) transport.position = 0; }
     void nudge (double seconds)
     {
@@ -489,6 +531,86 @@ private:
     {
         const auto b0 = transport.blocks.load();
         for (int i = 0; i < 200 && transport.blocks.load() - b0 < 2; ++i) juce::Thread::sleep (1);
+    }
+
+    struct Snapshot
+    {
+        std::vector<std::pair<TapeTrack*, std::shared_ptr<TakeList>>> tapes;
+        std::vector<std::vector<bool>> takeMutes;
+        std::vector<std::pair<MidiTrack*, std::shared_ptr<ClipList>>> midis;
+        std::vector<std::vector<bool>> clipMutes;
+    };
+    std::vector<Snapshot> undoStack, redoStack;
+    bool inEdit = false, restoring = false;
+    std::shared_ptr<int> lifetime = std::make_shared<int> (0);
+
+    Snapshot capture() const
+    {
+        Snapshot s;
+        for (auto& r : tracks)
+        {
+            s.tapes.push_back ({ r.track, r.track->takes });
+            std::vector<bool> m;
+            for (auto& t : r.track->takes->takes) m.push_back (t->muted.load());
+            s.takeMutes.push_back (std::move (m));
+        }
+        for (auto& r : midiTracks)
+        {
+            auto l = r.track->listPtr();
+            s.midis.push_back ({ r.track, l });
+            std::vector<bool> m;
+            for (auto& c : l->clips) m.push_back (c->muted.load());
+            s.clipMutes.push_back (std::move (m));
+        }
+        return s;
+    }
+
+    void restore (const Snapshot& s)
+    {
+        restoring = true;
+        for (size_t i = 0; i < s.tapes.size(); ++i)
+        {
+            auto* tr = s.tapes[i].first;
+            if (std::none_of (tracks.begin(), tracks.end(), [tr] (auto& r) { return r.track == tr; })) continue;
+            tr->publish (s.tapes[i].second);
+            for (size_t k = 0; k < s.tapes[i].second->takes.size() && k < s.takeMutes[i].size(); ++k) s.tapes[i].second->takes[k]->muted = (bool) s.takeMutes[i][k];
+        }
+        for (size_t i = 0; i < s.midis.size(); ++i)
+        {
+            auto* mt = s.midis[i].first;
+            if (std::none_of (midiTracks.begin(), midiTracks.end(), [mt] (auto& r) { return r.track == mt; })) continue;
+            mt->publish (s.midis[i].second);
+            for (size_t k = 0; k < s.midis[i].second->clips.size() && k < s.clipMutes[i].size(); ++k) s.midis[i].second->clips[k]->muted = (bool) s.clipMutes[i][k];
+        }
+        restoring = false;
+    }
+
+    bool step (std::vector<Snapshot>& from, std::vector<Snapshot>& to)
+    {
+        if (from.empty() || isRecording()) return false;
+        to.push_back (capture());
+        if ((int) to.size() > kUndoSteps) to.erase (to.begin());
+        auto s = std::move (from.back());
+        from.pop_back();
+        restore (s);
+        inEdit = false;
+        return true;
+    }
+
+    // tracks that have gone (removed from the console) drop out of the history, so nothing is ever put back on them
+    void pruneHistory()
+    {
+        auto prune = [this] (Snapshot& s)
+        {
+            for (size_t i = s.tapes.size(); i-- > 0;)
+                if (std::none_of (tracks.begin(), tracks.end(), [&] (auto& r) { return r.track == s.tapes[i].first; }))
+                { s.tapes.erase (s.tapes.begin() + (long) i); s.takeMutes.erase (s.takeMutes.begin() + (long) i); }
+            for (size_t i = s.midis.size(); i-- > 0;)
+                if (std::none_of (midiTracks.begin(), midiTracks.end(), [&] (auto& r) { return r.track == s.midis[i].first; }))
+                { s.midis.erase (s.midis.begin() + (long) i); s.clipMutes.erase (s.clipMutes.begin() + (long) i); }
+        };
+        for (auto& s : undoStack) prune (s);
+        for (auto& s : redoStack) prune (s);
     }
 
     void addTake (TapeTrack& track, const juce::File& file, int64_t start)
