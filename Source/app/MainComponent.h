@@ -22,6 +22,7 @@
 #include "Loupe.h"
 #include "DarkTitle.h"
 #include "WaveEditor.h"
+#include "RenderTracksDialog.h"
 #include "LunchboxView.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
@@ -185,6 +186,7 @@ public:
     std::function<void()> onChange;
 
     std::function<void (Console::FreezeRef)> onFreeze;
+    std::function<void (int)> onRenderTracks;   // "Render to new tracks..." for instrument k
 
     InstrumentSectionView (Console& c, InsertHost& h) : console (c), host (h)
     {
@@ -216,6 +218,8 @@ public:
                 host.showInstrumentMenu (*console.instruments[k].src, anchor, [this, k] (juce::PopupMenu& m)
                 {
                     freezeui::addItems (m, console, { Console::FreezeRef::instrument, (int) k }, onFreeze, [this] { changed(); });
+                    m.addItem ("Render to new tracks (stereo or mono, one per output)...", console.instruments[k].src->unit() != nullptr, false,
+                               [this, k] { if (onRenderTracks) onRenderTracks ((int) k); });
                 });
             };
             strips.back()->setArm (t.src->midi.armed, "Record-arm: Rec records what you play onto this track's lane in the reel");
@@ -362,6 +366,7 @@ class FrameView final : public juce::Component
 public:
     std::function<void()> onChange;
     std::function<void (Console::FreezeRef)> onFreeze;
+    std::function<void (int)> onRenderTracks;
     FrameView (Console& c, InsertHost& h) : console (c), host (h) { rebuild(); }
 
     void rebuild()
@@ -377,6 +382,7 @@ public:
         instrumentsView = std::make_unique<InstrumentSectionView> (console, host);
         instrumentsView->onChange = [this] { if (onChange) onChange(); };
         instrumentsView->onFreeze = [this] (Console::FreezeRef r) { if (onFreeze) onFreeze (r); };
+        instrumentsView->onRenderTracks = [this] (int k) { if (onRenderTracks) onRenderTracks (k); };
         addAndMakeVisible (*instrumentsView);
         auxes = std::make_unique<BusSectionView> (console, host);
         auxes->onChange = [this] { if (onChange) onChange(); };
@@ -514,6 +520,7 @@ public:
         frame = std::make_unique<FrameView> (console, inserts);
         frame->onChange = [this] { structureChanged(); };
         frame->onFreeze = [this] (Console::FreezeRef r) { freezeTrack (r); };
+        frame->onRenderTracks = [this] (int k) { askRenderTracks (k); };
         frameViewport.setViewedComponent (frame.get(), false);
         frameViewport.setScrollBarsShown (true, true);
         addAndMakeVisible (frameViewport);
@@ -1534,6 +1541,11 @@ private:
             menu.addSectionHeader ("Console");
             for (int m = 0; m < mdaw::GraphiteStrip::kModels; ++m)
                 menu.addItem (graphite::theme (m).name, true, console.model == m, [this, m] { setConsoleModel (m); });
+            juce::PopupMenu laws;
+            for (int l = 0; l < mdaw::PlainChannel::kPanLaws; ++l)
+                laws.addItem (mdaw::PlainChannel::panLawName (l), true, console.panLaw.load() == l,
+                              [this, l] { console.panLaw = l; flash (juce::String ("Pan law: ") + mdaw::PlainChannel::panLawName (l)); });
+            menu.addSubMenu (juce::String ("Pan law: ") + mdaw::PlainChannel::panLawName (console.panLaw.load()), laws);
             menu.addSeparator();
         }
         menu.addSectionHeader ("Put in this place");
@@ -2268,6 +2280,99 @@ private:
             juce::MessageManager::callAsync ([this] { renderWindow.reset(); render.reset(); structureChanged(); });
         });
         renderWindow->launchThread();
+    }
+
+    // ---- an instrument rendered to new audio tracks (RenderTracksDialog) ----
+    std::unique_ptr<juce::DialogWindow> renderTracksWindow;
+    void askRenderTracks (int k)
+    {
+        if (render != nullptr || k < 0 || k >= (int) console.instruments.size()) return;
+        auto unit = console.instruments[(size_t) k].src->unit();
+        if (unit == nullptr) return;
+        auto* d = new RenderTracksDialog (*unit, console.deck.transport.hasArea(), console.deck.lastSample() > 0);
+        d->onClose = [this] { juce::MessageManager::callAsync ([this] { renderTracksWindow.reset(); }); };
+        d->onRender = [this, k] (std::vector<InstrumentRender::Out> outs, bool all, bool area)
+        {
+            juce::MessageManager::callAsync ([this, k, outs, all, area] { renderTracksWindow.reset(); renderTracks (k, outs, all, area); });
+        };
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (d);
+        o.dialogTitle = "Render to new tracks";
+        o.dialogBackgroundColour = juce::Colour (0xff1b1d20);
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        o.componentToCentreAround = this;
+        renderTracksWindow.reset (o.create());
+        renderTracksWindow->setVisible (true);
+        darkTitleBar (*renderTracksWindow);
+    }
+
+    void renderTracks (int k, std::vector<InstrumentRender::Out> outs, bool all, bool area)
+    {
+        if (render != nullptr) return;
+        if ((int) outs.size() > console.room())
+        {
+            info ("Render to new tracks", "There is room for " + juce::String (console.room()) + " more tracks on the console; pick fewer outputs.");
+            return;
+        }
+        auto& t = console.deck.transport;
+        const int64_t from = area ? t.loopStart.load() : 0, to = area ? t.loopEnd.load() : console.deck.lastSample();
+        deviceManager.removeAudioCallback (this);
+        auto pass = std::make_unique<InstrumentRender> (console, k, from, to, bounceTail ? 3.0 : 0.0, outs, all);
+        auto* ir = pass.get();
+        juce::String err;
+        if (! ir->start (err))
+        {
+            deviceManager.addAudioCallback (this);
+            info ("Render to new tracks", err);
+            return;
+        }
+        render = std::move (pass);
+        const auto instName = console.instruments[(size_t) k].src->unit()->name();
+        renderWindow = std::make_unique<RenderWindow> ("Rendering " + instName + "...", *render, [this, ir, instName]
+        {
+            juce::String e;
+            const bool ok = ir->finish (e);
+            deviceManager.addAudioCallback (this);
+            const auto files = ir->outputFiles();
+            const auto o = ir->outputs();
+            const int64_t at = ir->startSample();
+            juce::MessageManager::callAsync ([this, ok, e, files, o, at, instName]
+            {
+                renderWindow.reset(); render.reset();
+                if (! ok) { if (e.isNotEmpty()) info ("Render to new tracks", e); structureChanged(); return; }
+                const int made = putOnNewTracks (instName.substring (0, 14) + " render", files, o, at);
+                structureChanged();
+                flash ("Rendered " + juce::String (made) + (made == 1 ? " track" : " tracks") + " from " + instName + " (a new section on the console)");
+            });
+        });
+        renderWindow->launchThread();
+    }
+
+    // the rendered files on the tape tracks of a new section, one each, named after the outputs
+    int putOnNewTracks (const juce::String& sectionName, const std::vector<juce::File>& files, const std::vector<InstrumentRender::Out>& outs, int64_t at)
+    {
+        if (files.empty() || ! console.addSection (sectionName.toStdString(), (int) files.size())) return 0;
+        auto& sec = console.sections.back();
+        int made = 0;
+        for (size_t i = 0; i < files.size() && i < sec.channels.size(); ++i)
+        {
+            auto& ch = sec.channels[i];
+            ch.label = outs[i].name.toStdString();
+            auto r = console.deck.openReader (files[i]);
+            if (r == nullptr) continue;
+            const int64_t len = r->lengthInSamples;
+            r.reset();
+            auto take = console.deck.restoreTake (files[i], at, 0, len, 0, 0, false);
+            if (take == nullptr) continue;
+            auto list = std::make_shared<TakeList>();
+            list->takes.push_back (take);
+            ch.tape->publish (list);
+            ++made;
+        }
+        console.refreshNames();   // the reel shows the outputs' names
+        console.commit();
+        return made;
     }
 
     // ---- bouncing the mix ----

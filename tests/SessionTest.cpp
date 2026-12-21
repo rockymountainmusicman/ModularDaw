@@ -9,6 +9,7 @@
 #include "app/Groove.h"
 #include "app/WaveEditor.h"
 #include <cstdio>
+#include <cstdlib>
 
 static int fails = 0;
 #define CHECK(c, ...) do { if (! (c)) { std::printf ("FAIL: "); std::printf (__VA_ARGS__); std::printf ("\n"); ++fails; } } while (0)
@@ -1214,6 +1215,99 @@ static void cleanupAndExport (const juce::File& dir)
     std::printf ("clean up and export: 1 unused, %d files exported\n", copied);
 }
 
+// an instrument rendered to new tracks: the main output as a stereo track, a second output as a mono one; and the
+// tape playing a stereo take on both sides
+static void renderInstrument (const juce::File& dir)
+{
+    juce::VST3PluginFormat vst3; juce::OwnedArray<juce::PluginDescription> found;
+    vst3.findAllTypesForFile (found, MDAW_TEST_SYNTH);
+    if (found.isEmpty()) return;
+    InsertHost host; Console c;
+    c.engine.prepare (48000.0, 256);
+    c.deck.transport.sampleRate = 48000.0;
+    HostPlayHead::get().bpm = 120.0;   // a beat is 24000 samples
+    c.deck.setFolder (dir.getChildFile ("Reel render"));
+    c.addInstrument();
+    auto& t = c.instruments[0];
+    juce::String err;
+    auto unit = std::make_shared<Vst3Unit> (vst3.createInstanceFromDescription (*found[0], 48000.0, 256, err), found[0]);
+    t.src->setUnit (unit);
+    c.commit();
+    auto clip = std::make_shared<MidiClip>();
+    clip->start = 1; clip->length = 2;
+    clip->notes.push_back ({ 0.0, 1.0, 60, 1, 0.9f });   // samples 24000 to 48000
+    t.src->midi.add (clip);
+    {   // a few blocks so the instrument and the clip reach the audio side (the app's timer collects as it goes)
+        std::vector<float> z (256, 0.0f), L (256), R (256);
+        std::vector<const float*> ins (Console::kDeviceInputs, z.data()); float* o[] = { L.data(), R.data() };
+        for (int k = 0; k < 4; ++k) { c.engine.process (ins.data(), (int) ins.size(), o, 2, 256); c.engine.collectGarbage(); c.collect(); c.deck.collect(); }
+    }
+    if (auto* keep = std::getenv ("MDAW_SAVE_RENDER_SESSION")) session::save (c, host, juce::File (keep), err);   // for trying it in the app
+    const auto poss = unit->possibleOutputs();
+    CHECK (poss.size() == 2 && poss[1].name == "Kick" && poss[1].channels == 2, "the second output is offered before it is on (%d)", (int) poss.size());
+    std::vector<InstrumentRender::Out> outs (2);
+    outs[0].name = "Main"; outs[0].bus = 0;
+    outs[1].name = "Kick"; outs[1].bus = 1; outs[1].mono = true; outs[1].channel = 0;
+    InstrumentRender ir (c, 0, 0, 72000, 0.0, outs, true);
+    CHECK (ir.start (err) && ir.run() && ir.finish (err), "render: %s", err.toRawUTF8());
+    CHECK (unit->plugin->getTotalNumOutputChannels() == 2, "the instrument is back to its main output after the render");
+    const auto& files = ir.outputFiles();
+    CHECK (files.size() == 2, "two files");
+    if (files.size() != 2) return;
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> a (fm.createReaderFor (files[0])), b (fm.createReaderFor (files[1]));
+    CHECK (a != nullptr && a->numChannels == 2 && a->lengthInSamples == 72000, "main: a stereo file of the range");
+    CHECK (b != nullptr && b->numChannels == 1 && b->lengthInSamples == 72000, "kick: a mono file");
+    if (a == nullptr || b == nullptr) return;
+    juce::AudioBuffer<float> x (2, 1), y (1, 1);
+    a->read (&x, 0, 1, 30000, true, true); b->read (&y, 0, 1, 30000, true, false);
+    CHECK (std::abs (x.getSample (0, 0) - 0.1f) < 1e-4f && std::abs (x.getSample (1, 0) - 0.12f) < 1e-4f, "main L is the note, R the tempo (%g, %g)", x.getSample (0, 0), x.getSample (1, 0));
+    CHECK (std::abs (y.getSample (0, 0) - 0.2f) < 1e-4f, "the kick output has its own sound (%g)", y.getSample (0, 0));
+    a->read (&x, 0, 1, 12000, true, true);
+    CHECK (std::abs (x.getSample (0, 0)) < 1e-6f, "silent before the note");
+    // the stereo file on a tape track plays its two sides
+    auto& tape = *c.sections[0].channels[0].tape;
+    auto list = std::make_shared<TakeList>(); list->takes.push_back (c.deck.restoreTake (files[0], 0, 0, 72000, 0, 0, false)); tape.publish (list);
+    c.deck.endEdit();
+    c.deck.transport.position = 30000;
+    c.deck.transport.state = Transport::playing;
+    std::vector<float> zl (256, 0.0f), zr (256, 0.0f), ol (256), orr (256);
+    mdaw::StereoBuf inb { zl.data(), zr.data() }, outb { ol.data(), orr.data() };
+    c.deck.setReadTimeouts (2000);
+    tape.process (&inb, &outb, 256);
+    c.deck.transport.state = Transport::stopped;
+    CHECK (std::abs (ol[100] - 0.1f) < 1e-4f && std::abs (orr[100] - 0.12f) < 1e-4f, "a stereo take plays both sides (%g, %g)", ol[100], orr[100]);
+
+    // pan laws and true stereo panning
+    mdaw::PlainChannel ch; std::atomic<int> law { 1 }; ch.panLaw = &law;
+    std::vector<float> one (256, 1.0f), half (256, 0.5f);
+    auto runPan = [&] (float pan, const std::vector<float>& L, const std::vector<float>& R)
+    {
+        ch.pan = pan;
+        mdaw::StereoBuf i2 { const_cast<float*> (L.data()), const_cast<float*> (R.data()) };
+        for (int k = 0; k < 3; ++k) ch.process (&i2, &outb, 256);
+        return std::pair<float, float> { ol[255], orr[255] };
+    };
+    auto [m1, m2] = runPan (0.0f, one, one);
+    CHECK (std::abs (m1 - 0.7071f) < 1e-3f && std::abs (m2 - 0.7071f) < 1e-3f, "-3 dB law: a centred mono source (%g)", m1);
+    law = 3; auto [m3, m4] = runPan (0.0f, one, one);
+    CHECK (std::abs (m3 - 0.5f) < 1e-3f, "-6 dB law (%g)", m3); juce::ignoreUnused (m4);
+    law = 0; auto [m5, m6] = runPan (0.0f, one, one);
+    CHECK (std::abs (m5 - 1.0f) < 1e-3f && std::abs (m6 - 1.0f) < 1e-3f, "0 dB law: centred at unity (%g)", m5);
+    for (int l : { 0, 1, 2, 3 })
+    {
+        law = l;
+        auto [s1, s2] = runPan (0.0f, one, half);
+        CHECK (std::abs (s1 - 1.0f) < 1e-3f && std::abs (s2 - 0.5f) < 1e-3f, "law %d: a stereo source in the middle is untouched (%g, %g)", l, s1, s2);
+        auto [h1, h2] = runPan (-1.0f, one, half);
+        CHECK (std::abs (h1 - 1.5f) < 1e-3f && std::abs (h2) < 1e-4f, "law %d: panned hard left, both sides go left (%g, %g)", l, h1, h2);
+        auto [q1, q2] = runPan (0.5f, one, half);
+        CHECK (q1 > 0.0f && q1 < 1.0f && q2 > 0.5f && std::abs (q1 * q1 + (q2 - 0.5f) * (q2 - 0.5f) - 1.0f) < 0.02f + (l == 3 ? 0.6f : l == 2 ? 0.3f : 0.0f),
+               "law %d: panned right, the left side moves right (%g, %g)", l, q1, q2);
+    }
+    std::printf ("instrument render: stereo main and mono kick, stereo take, pan laws\n");
+}
+
 static void fiveHundredAndTape (const juce::File& dir)
 {
     const int n = 48000;
@@ -1414,6 +1508,7 @@ int main()
     waveEditing (dir);
     waveTools (dir);
     cleanupAndExport (dir);
+    renderInstrument (dir);
     consoleUndo (take);
     latencyCorrection (dir);
     dir.deleteRecursively();

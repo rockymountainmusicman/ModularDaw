@@ -1,4 +1,5 @@
 #pragma once
+#include <cstring>
 #include <functional>
 
 // Modular DAW by uFx Audio: phase 1 stand-in modules (JUCE-free). A plain channel (trim, fader, pan, mute) and the mix
@@ -38,25 +39,69 @@ namespace mdaw
             return mute.load() || (soloCount != nullptr && soloCount->load() > 0 && ! solo.load() && ! implied.load());
         }
 
+        // The pan law, shared by the console: how loud a mono source is in the middle against the sides.
+        //   0  0 dB centre (constant power, made up so a centred source is at unity; the sides +3 dB)
+        //   1  -3 dB centre (constant power)     2  -4.5 dB centre     3  -6 dB centre (linear)
+        // A stereo source (its two sides differ) is truly panned: the whole image moves, with each side placed by the
+        // same law, so panning it does not change its loudness and in the middle it is exactly as it came in.
+        std::atomic<int>* panLaw = nullptr;
+        static constexpr int kPanLaws = 4;
+        static const char* panLawName (int law)
+        {
+            switch (law) { case 1: return "-3 dB (constant power)"; case 2: return "-4.5 dB"; case 3: return "-6 dB (linear)"; default: return "0 dB centre (compensated)"; }
+        }
+        // the gains of a mono source at x (0 = hard left, 1 = hard right)
+        static void lawGains (int law, float x, float& gl, float& gr)
+        {
+            const float a = x * 1.5707963f, cl = std::cos (a), cr = std::sin (a);
+            switch (law)
+            {
+                case 1: gl = cl; gr = cr; break;
+                case 2: gl = std::sqrt (cl * (1.0f - x)); gr = std::sqrt (cr * x); break;
+                case 3: gl = 1.0f - x; gr = x; break;
+                default: gl = cl * 1.41421356f; gr = cr * 1.41421356f; break;
+            }
+        }
+
         void process (const StereoBuf* in, StereoBuf* out, int n) override
         {
             const float g = silenced() ? 0.0f : dbToGain (trimDb.load() + faderDb.load());
-            const float p = std::clamp (pan.load(), -1.0f, 1.0f), a = (p + 1.0f) * 0.25f * 3.14159265f;
-            const float tl = g * std::cos (a) * 1.41421356f, tr = g * std::sin (a) * 1.41421356f;   // centre = unity on both sides
+            const float p = std::clamp (pan.load(), -1.0f, 1.0f);
+            const int law = panLaw != nullptr ? std::clamp (panLaw->load(), 0, kPanLaws - 1) : 0;
+            const bool stereo = std::memcmp (in[0].l, in[0].r, sizeof (float) * (size_t) n) != 0;
+            // the target mix: out L = ll * in L + rl * in R, out R = lr * in L + rr * in R
+            float ll, lr, rl, rr;
+            if (! stereo)
+            {
+                float gl, gr; lawGains (law, (p + 1.0f) * 0.5f, gl, gr);
+                ll = gl; rr = gr; lr = rl = 0.0f;
+            }
+            else
+            {
+                float el, er; lawGains (law, 0.0f, el, er);   // a side's own gain at its own edge: unity after this
+                const float xL = p > 0.0f ? p : 0.0f, xR = p < 0.0f ? 1.0f + p : 1.0f;
+                float a, b, c, d;
+                lawGains (law, xL, a, b);   // where the left side goes
+                lawGains (law, xR, c, d);   // where the right side goes
+                ll = a / el; lr = b / el; rl = c / el; rr = d / el;
+            }
+            ll *= g; lr *= g; rl *= g; rr *= g;
             float pk = 0.0f;
             for (int i = 0; i < n; ++i)
             {
                 const float k = (float) (i + 1) / (float) n;
-                const float gl = gainL + (tl - gainL) * k, gr = gainR + (tr - gainR) * k;
-                out[0].l[i] = gl * in[0].l[i]; out[0].r[i] = gr * in[0].r[i];
+                const float cll = mLL + (ll - mLL) * k, clr = mLR + (lr - mLR) * k, crl = mRL + (rl - mRL) * k, crr = mRR + (rr - mRR) * k;
+                const float xl = in[0].l[i], xr = in[0].r[i];
+                out[0].l[i] = cll * xl + crl * xr;
+                out[0].r[i] = clr * xl + crr * xr;
                 pk = std::max (pk, std::max (std::abs (out[0].l[i]), std::abs (out[0].r[i])));
             }
-            gainL = tl; gainR = tr;
+            mLL = ll; mLR = lr; mRL = rl; mRR = rr;
             meter.store (pk);
         }
 
     private:
-        float gainL = 1.0f, gainR = 1.0f;
+        float mLL = 1.0f, mLR = 0.0f, mRL = 0.0f, mRR = 1.0f;
     };
 
     class MasterFader final : public Processor

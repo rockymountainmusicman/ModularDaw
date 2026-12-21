@@ -271,6 +271,26 @@ its fader (normalled into the mix). To record an instrument, patch **Inst n** (o
 arm that track and press Rec. An instrument picked from an instrument track's insert slot loads as that track's instrument (the slot menu also has
 **Load VST3 instrument...** at the top). Instruments are refused in channel and bus insert slots and in the rack, with a
 message saying where they go.
+
+### Render an instrument to new tracks
+
+**Render to new tracks...** on an instrument track's menu renders the instrument's own output (before its strip),
+faster than real time, over the render range or the whole song, into a new section of tape tracks named after the
+outputs. Each output can be a **stereo track** or a **mono track** (both sides summed, or the left or right side
+only). A multi-out instrument such as a drum sampler lists all of its outputs (kick, snare, hats, toms, overheads...):
+route its pieces to its separate outputs in the instrument first, tick the ones you want, and each comes out on a track
+of its own, ready to mix and solo like any recording. The instrument goes back to its main output afterwards.
+
+Tape tracks play stereo takes on both sides (a 2-channel WAV, such as a render or a stereo file dropped on the reel).
+
+### Pan law and true stereo panning
+
+**Pan law** (on the console's tab menu, saved with the session) sets how loud a mono source is in the middle against
+the sides: **0 dB centre** (the default: centred is unity, the sides +3 dB), **-3 dB** (constant power), **-4.5 dB** or
+**-6 dB** (linear). A stereo source (a stereo take, an instrument, a stereo reverb on the inserts) is truly panned: the
+whole image moves across, each side placed by the same law, so it keeps its loudness, and in the middle it comes
+through exactly as it went in.
+
 ### MIDI on the reel
 
 Each instrument track has a MIDI lane in the **Reel**, below the tape tracks. Clips are in beats, so they follow the

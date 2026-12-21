@@ -279,3 +279,152 @@ private:
     float peak = 0.0f;
     std::unique_ptr<juce::AudioFormatWriter> writer;
 };
+
+// An instrument rendered to audio tracks: its raw output (before its strip), one WAV per chosen output, faster than
+// real time. A multi-out instrument (a drum sampler) can give each of its outputs, kick, snare, hats, toms,
+// overheads..., a track of its own, stereo or mono. The files go in the reel folder; the caller puts them on new tracks.
+class InstrumentRender final : public RenderPass
+{
+public:
+    // one track to make: a bus of the instrument (0 = its main output), as stereo, or mono: both sides summed
+    // (channel -1) or one side only (0 or 1)
+    struct Out { juce::String name; int bus = 0; bool mono = false; int channel = -1; int left = 0, right = 1; };
+    InstrumentRender (Console& c, int instrument, int64_t from, int64_t to, double tailSeconds, std::vector<Out> outs, bool allOutputs)
+        : console (c), index (instrument), start0 (from), end0 (to), tail (tailSeconds), wanted (std::move (outs)), multi (allOutputs) {}
+
+    bool start (juce::String& err)
+    {
+        if (console.deck.isRolling()) { err = "Stop the tape first."; return false; }
+        if (index < 0 || index >= (int) console.instruments.size()) { err = "No such instrument track."; return false; }
+        if (FreezeRender::frozen (console, { Console::FreezeRef::instrument, index })) { err = "Unfreeze the track first."; return false; }
+        unit = console.instruments[(size_t) index].src->unit();
+        if (unit == nullptr) { err = "The track has no instrument loaded."; return false; }
+        if (end0 <= start0) { err = "There is nothing to render."; return false; }
+        if (wanted.empty()) { err = "Choose at least one output."; return false; }
+        sr = console.engine.sampleRate();
+        block = std::min (console.engine.blockSize(), mdaw::kMaxBlock);
+        if (multi) unit->setAllOutputs (true);
+        console.engine.prepare (sr, block);   // the instrument starts from silence, with its outputs as asked
+        const int chans = unit->plugin->getTotalNumOutputChannels();
+        const auto have = unit->outputs();
+        for (auto& o : wanted)
+        {
+            const auto it = std::find_if (have.begin(), have.end(), [&o] (const Vst3Unit::Output& h) { return h.bus == o.bus; });
+            if (it == have.end()) { err = "The instrument did not turn on its output " + o.name + "."; restore(); return false; }
+            if (it->channels == 1) { o.left = it->first; o.right = -1; }
+            else if (o.mono && o.channel >= 0) { o.left = it->first + std::min (o.channel, it->channels - 1); o.right = -1; }
+            else { o.left = it->first; o.right = it->first + 1; }
+        }
+        juce::ignoreUnused (chans);
+        cap.setSize (std::max (2, chans), block);
+        cap.clear();
+        console.deck.ensureFolder();
+        const auto folder = console.deck.reelFolder();
+        folder.createDirectory();
+        const auto stem = juce::File::createLegalFileName (unit->name());
+        for (auto& o : wanted)
+        {
+            auto f = folder.getNonexistentChildFile (stem + " - " + juce::File::createLegalFileName (o.name), ".wav", false);
+            auto stream = f.createOutputStream();
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> w;
+            const bool stereo = ! o.mono && o.right >= 0;
+            if (stream != nullptr) w.reset (wav.createWriterFor (stream.get(), sr, stereo ? 2u : 1u, 32, {}, 0));
+            if (w == nullptr) { err = "Could not write " + f.getFullPathName(); restore(); return false; }
+            stream.release();
+            files.push_back (f);
+            writers.push_back (std::move (w));
+        }
+        savedPosition = console.deck.transport.position.load();
+        savedLoop = console.deck.transport.loopOn.load();
+        console.deck.transport.loopOn = false;
+        renderutil::setTimeouts (console, 5000);
+        unit->capture = &cap;
+        console.commit();
+        latency = std::max (0, unit->latency());
+        length = (end0 - start0) + (int64_t) (tail * sr);
+        console.deck.transport.position = start0;
+        console.deck.transport.state = Transport::playing;
+        return true;
+    }
+
+    bool run (const std::function<bool (double)>& progress = {}) override
+    {
+        std::vector<float> zeros ((size_t) block, 0.0f), outL ((size_t) block), outR ((size_t) block), mono ((size_t) block);
+        std::vector<const float*> ins ((size_t) Console::kDeviceInputs, zeros.data());
+        float* outs[] = { outL.data(), outR.data() };
+        const int64_t total = length + latency;
+        int64_t skip = latency;   // the instrument's own delay: its first samples are from before the start
+        for (int64_t pos = 0; pos < total; pos += block)
+        {
+            const int n = (int) std::min<int64_t> (block, total - pos);
+            cap.clear (0, n);
+            console.engine.process (ins.data(), (int) ins.size(), outs, 2, n);
+            console.deck.transport.advance (n);
+            const int s = (int) std::min<int64_t> (skip, n);
+            skip -= s;
+            if (n > s)
+                for (size_t k = 0; k < wanted.size(); ++k)
+                {
+                    const auto& o = wanted[k];
+                    const float* l = cap.getReadPointer (o.left) + s;
+                    if (o.right < 0) { const float* w[] = { l }; writers[k]->writeFromFloatArrays (w, 1, n - s); }
+                    else
+                    {
+                        const float* r = cap.getReadPointer (o.right) + s;
+                        if (o.mono)
+                        {
+                            for (int i = 0; i < n - s; ++i) mono[(size_t) i] = 0.5f * (l[i] + r[i]);
+                            const float* w[] = { mono.data() };
+                            writers[k]->writeFromFloatArrays (w, 1, n - s);
+                        }
+                        else { const float* w[] = { l, r }; writers[k]->writeFromFloatArrays (w, 2, n - s); }
+                    }
+                    for (int i = 0; i < n - s; ++i) peak = std::max (peak, std::abs (l[i]));
+                }
+            if (progress && (pos / block) % 64 == 0 && ! progress ((double) pos / (double) total)) { cancelled = true; return false; }
+        }
+        return true;
+    }
+
+    bool finish (juce::String& err)
+    {
+        console.deck.transport.state = Transport::stopped;
+        console.deck.transport.position = savedPosition;
+        console.deck.transport.loopOn = savedLoop;
+        renderutil::setTimeouts (console, 0);
+        writers.clear();
+        restore();
+        if (cancelled) { for (auto& f : files) f.deleteFile(); return false; }
+        for (auto& f : files) if (! f.existsAsFile()) { err = "Could not write " + f.getFullPathName(); return false; }
+        return true;
+    }
+
+    const std::vector<juce::File>& outputFiles() const { return files; }
+    const std::vector<Out>& outputs() const { return wanted; }
+    int64_t startSample() const { return start0; }
+    float peakLevel() const { return peak; }
+
+private:
+    void restore()
+    {
+        if (unit == nullptr) return;
+        unit->capture = nullptr;
+        if (multi) { unit->setAllOutputs (false); console.engine.prepare (sr, block); }
+        console.commit();
+    }
+    Console& console;
+    int index;
+    int64_t start0, end0;
+    double tail, sr = 48000.0;
+    std::vector<Out> wanted;
+    bool multi;
+    std::shared_ptr<Vst3Unit> unit;
+    juce::AudioBuffer<float> cap;
+    std::vector<juce::File> files;
+    std::vector<std::unique_ptr<juce::AudioFormatWriter>> writers;
+    int block = 512, latency = 0;
+    int64_t length = 0, savedPosition = 0;
+    bool savedLoop = false, cancelled = false;
+    float peak = 0.0f;
+};

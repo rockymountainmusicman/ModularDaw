@@ -165,6 +165,7 @@ struct Console
     //   a soloed aux bus keeps the tracks that send to it or are patched into it (so the bus has something to play).
     // soloTracks and soloBuses count the solos by kind, for the UI.
     std::atomic<int> soloAny { 0 }, soloTracks { 0 }, soloBuses { 0 };
+    std::atomic<int> panLaw { 0 };   // every fader's pan law (mdaw::PlainChannel::lawGains), saved with the session
     void clearSolos()
     {
         for (auto& s : sections) for (auto& ch : s.channels) ch.dsp->solo = false;
@@ -251,7 +252,7 @@ struct Console
             ch.sends = std::make_shared<mdaw::SendNode>();
             ch.sends->mute = &ch.dsp->mute;
             ch.sends->channel = ch.dsp.get();
-            ch.dsp->soloCount = &soloAny; ch.dsp->onSolo = [this] { recountSolos(); };
+            ch.dsp->soloCount = &soloAny; ch.dsp->panLaw = &panLaw; ch.dsp->onSolo = [this] { recountSolos(); };
             ch.sendNode = engine.add (ch.sends, "Sends");
             ch.freeze = std::make_shared<FreezePlayer> (deck.transport);
             ch.freezeNode = engine.add (ch.freeze, "Freeze");
@@ -323,7 +324,7 @@ struct Console
         b.strip = std::make_shared<mdaw::GraphiteStrip>(); b.strip->model = model;
         b.rack = std::make_shared<InsertRack>();
         b.dsp = std::make_shared<mdaw::PlainChannel>();
-        b.dsp->soloCount = &soloAny; b.dsp->onSolo = [this] { recountSolos(); };
+        b.dsp->soloCount = &soloAny; b.dsp->panLaw = &panLaw; b.dsp->onSolo = [this] { recountSolos(); };
         b.freeze = std::make_shared<FreezePlayer> (deck.transport);
         auto& g = engine.graph();
         b.sumNode = engine.add (b.sum, "Bus in");
@@ -366,7 +367,7 @@ struct Console
         t.sends = std::make_shared<mdaw::SendNode>();
         t.sends->mute = &t.dsp->mute;
         t.sends->channel = t.dsp.get();
-        t.dsp->soloCount = &soloAny; t.dsp->onSolo = [this] { recountSolos(); };
+        t.dsp->soloCount = &soloAny; t.dsp->panLaw = &panLaw; t.dsp->onSolo = [this] { recountSolos(); };
         auto& g = engine.graph();
         t.srcNode = engine.add (t.src, "Instrument");
         t.stripNode = engine.add (t.strip, "Inst strip");

@@ -107,6 +107,63 @@ struct Vst3Unit final : InsertUnit
     }
     ~Vst3Unit() override { plugin->releaseResources(); }
 
+    // Every output of a multi-out instrument (a drum sampler's kick, snare, toms... outs), for rendering them to
+    // tracks: on turns on all its output buses, off goes back to the main stereo pair. Message thread, with the plugin
+    // not playing; prepare() again afterwards. Returns the number of output channels.
+    int setAllOutputs (bool on)
+    {
+        plugin->releaseResources();
+        juce::AudioProcessor::BusesLayout l = plugin->getBusesLayout();
+        for (int b = 1; b < plugin->getBusCount (false); ++b)
+        {
+            auto* bus = plugin->getBus (false, b);
+            auto set = on ? bus->getDefaultLayout() : juce::AudioChannelSet::disabled();
+            if (on && set.isDisabled()) set = juce::AudioChannelSet::stereo();
+            l.outputBuses.getReference (b) = set;
+        }
+        if (! plugin->setBusesLayout (l) && on)
+            plugin->enableAllBuses();
+        return plugin->getTotalNumOutputChannels();
+    }
+    // the outputs as they stand: each bus's name and its channels' place among all the output channels
+    struct Output { juce::String name; int bus = 0, first = 0, channels = 0; };
+    std::vector<Output> outputs() const
+    {
+        std::vector<Output> v;
+        int ch = 0;
+        for (int b = 0; b < plugin->getBusCount (false); ++b)
+        {
+            auto* bus = plugin->getBus (false, b);
+            const int n = bus->getNumberOfChannels();
+            if (n > 0) v.push_back ({ busName (b), b, ch, n });
+            ch += n;
+        }
+        return v;
+    }
+    // what the outputs would be with all of them on (for choosing before a render, without touching the plugin)
+    std::vector<Output> possibleOutputs() const
+    {
+        std::vector<Output> v;
+        int ch = 0;
+        for (int b = 0; b < plugin->getBusCount (false); ++b)
+        {
+            auto* bus = plugin->getBus (false, b);
+            int n = b == 0 ? bus->getNumberOfChannels() : bus->getDefaultLayout().size();
+            if (n <= 0) n = 2;
+            v.push_back ({ busName (b), b, ch, n });
+            ch += n;
+        }
+        return v;
+    }
+    juce::String busName (int b) const
+    {
+        auto* bus = plugin->getBus (false, b);
+        const auto n = bus != nullptr ? bus->getName() : juce::String();
+        return n.isNotEmpty() ? n : (b == 0 ? juce::String ("Main") : "Out " + juce::String (b + 1));
+    }
+    // render passes: every output channel of the last block lands here (sized by the caller before the pass)
+    std::atomic<juce::AudioBuffer<float>*> capture { nullptr };
+
     juce::String kind() const override { return "VST3"; }
     juce::String name() const override { return plugin->getName(); }
 
@@ -140,6 +197,9 @@ struct Vst3Unit final : InsertUnit
         juce::AudioBuffer<float> view (scratch.getArrayOfWritePointers(), channels, n);
         plugin->processBlock (view, events);
         if (firstBlock) { firstBlock = false; crashlogPassedFirstBlock(); }
+        if (auto* cap = capture.load())
+            for (int c = 0; c < std::min (cap->getNumChannels(), plugin->getTotalNumOutputChannels()); ++c)
+                if (n <= cap->getNumSamples()) cap->copyFrom (c, 0, view, c, 0, n);
         std::memcpy (l, view.getReadPointer (0), sizeof (float) * (size_t) n);
         std::memcpy (r, view.getReadPointer (plugin->getTotalNumOutputChannels() > 1 ? 1 : 0), sizeof (float) * (size_t) n);
     }

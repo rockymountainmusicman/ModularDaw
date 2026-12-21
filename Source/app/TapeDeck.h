@@ -118,7 +118,7 @@ public:
     {
         const TakeList* list = nullptr;   // the takes it was read for
         int64_t from = 0, to = 0;
-        struct Part { const Take* take; int64_t base; std::vector<float> samples; };   // samples from tape position base
+        struct Part { const Take* take; int64_t base; std::vector<float> samples, samplesR; };   // from tape position base (R: stereo takes only)
         std::vector<Part> parts;
     };
     mdaw::Handoff<LoopCache> loopCache;
@@ -155,8 +155,11 @@ public:
         }
 
         // playing: tape only, silence where nothing was recorded. Later takes play over earlier ones; inside a fade
-        // the later take crossfades with whatever is under it.
+        // the later take crossfades with whatever is under it. A stereo take (a 2-channel WAV, such as a rendered
+        // instrument) plays its two sides; a mono one the same on both.
         std::memset (out[0].l, 0, sizeof (float) * (size_t) n);
+        std::memset (out[0].r, 0, sizeof (float) * (size_t) n);
+        bool stereo = false;
         const int machine = transport.machine.load();
         if (machine > 0) std::memset (onTape.data(), 0, (size_t) n);
         for (auto& t : active->list->takes)
@@ -165,35 +168,51 @@ public:
             if (b <= a || t->reader == nullptr || t->muted.load()) continue;
             if (machine > 0) std::memset (onTape.data() + (a - pos), 1, (size_t) (b - a));
             const int count = (int) (b - a);
-            float* dest[1] = { scratch.data() };
+            const bool st = t->reader->numChannels > 1;
+            stereo = stereo || st;
+            float* dest[2] = { scratch.data(), scratchR.data() };
             const LoopCache::Part* part = nullptr;
             if (lc != nullptr && a >= lc->from && b <= lc->to)
                 for (auto& pt : lc->parts) if (pt.take == t.get() && a >= pt.base && b <= pt.base + (int64_t) pt.samples.size()) part = &pt;
             if (part != nullptr)
             {
                 std::memcpy (scratch.data(), part->samples.data() + (a - part->base), sizeof (float) * (size_t) count);
+                if (st && part->samplesR.size() == part->samples.size())
+                    std::memcpy (scratchR.data(), part->samplesR.data() + (a - part->base), sizeof (float) * (size_t) count);
+                else std::memcpy (scratchR.data(), scratch.data(), sizeof (float) * (size_t) count);
                 // keep the disk reader buffering from where the memory runs out
                 const int64_t resume = part->base + (int64_t) part->samples.size();
-                if (resume < t->end()) { float one[1]; float* o1[1] = { one }; t->reader->read (o1, 1, t->offset + (resume - t->start), 1); }
+                if (resume < t->end()) { float two[2]; float* o2[2] = { two, two + 1 }; t->reader->read (o2, st ? 2 : 1, t->offset + (resume - t->start), 1); }
             }
-            else t->reader->read (dest, 1, t->offset + (a - t->start), count);
+            else
+            {
+                t->reader->read (dest, st ? 2 : 1, t->offset + (a - t->start), count);
+                if (! st) std::memcpy (scratchR.data(), scratch.data(), sizeof (float) * (size_t) count);
+            }
             float* o = out[0].l + (a - pos);
+            float* oR = out[0].r + (a - pos);
             const bool fading = (t->fadeIn > 0 && a - t->start < t->fadeIn) || (t->fadeOut > 0 && t->end() - b < t->fadeOut);
             const float clipGain = t->gain;
             if (! fading)
             {
-                if (clipGain == 1.0f) std::memcpy (o, scratch.data(), sizeof (float) * (size_t) count);
-                else for (int i = 0; i < count; ++i) o[i] = scratch[(size_t) i] * clipGain;
+                if (clipGain == 1.0f)
+                {
+                    std::memcpy (o, scratch.data(), sizeof (float) * (size_t) count);
+                    std::memcpy (oR, scratchR.data(), sizeof (float) * (size_t) count);
+                }
+                else for (int i = 0; i < count; ++i) { o[i] = scratch[(size_t) i] * clipGain; oR[i] = scratchR[(size_t) i] * clipGain; }
             }
             else
                 for (int i = 0; i < count; ++i)
                 {
                     const float g = t->gainAt (a + i);
                     o[i] = o[i] * (1.0f - g) + scratch[(size_t) i] * g * clipGain;
+                    oR[i] = oR[i] * (1.0f - g) + scratchR[(size_t) i] * g * clipGain;
                 }
         }
         colour.process (out[0].l, onTape.data(), n, machine, transport.machineDrive.load(), transport.sampleRate.load());
-        std::memcpy (out[0].r, out[0].l, sizeof (float) * (size_t) n);
+        if (stereo) colourR.process (out[0].r, onTape.data(), n, machine, transport.machineDrive.load(), transport.sampleRate.load());
+        else std::memcpy (out[0].r, out[0].l, sizeof (float) * (size_t) n);
     }
 
     // the tape machine's transport delay (wow and flutter need a little), compensated by the console
@@ -202,9 +221,9 @@ public:
 private:
     struct Snapshot { std::shared_ptr<TakeList> list; };
     Transport& transport;
-    std::array<float, mdaw::kMaxBlock> scratch {};
+    std::array<float, mdaw::kMaxBlock> scratch {}, scratchR {};
     std::array<uint8_t, mdaw::kMaxBlock> onTape {};   // where a take is under the head (hiss only there)
-    tape::Colour colour;
+    tape::Colour colour, colourR;   // R: for stereo takes
     Snapshot* active = nullptr;                      // audio thread
     std::atomic<Snapshot*> pending { nullptr }, retired { nullptr };
     bool waiting = false;
@@ -606,9 +625,10 @@ public:
                     juce::WavAudioFormat wav;
                     std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (t->file.createInputStream().release(), true));
                     if (rd == nullptr) continue;
-                    TapeTrack::LoopCache::Part p { t.get(), a, std::vector<float> ((size_t) (b - a)) };
-                    float* d[1] = { p.samples.data() };
-                    rd->read (d, 1, t->offset + (a - t->start), (int) (b - a));
+                    const bool st = rd->numChannels > 1;
+                    TapeTrack::LoopCache::Part p { t.get(), a, std::vector<float> ((size_t) (b - a)), std::vector<float> (st ? (size_t) (b - a) : 0) };
+                    float* d[2] = { p.samples.data(), st ? p.samplesR.data() : nullptr };
+                    rd->read (d, st ? 2 : 1, t->offset + (a - t->start), (int) (b - a));
                     c->parts.push_back (std::move (p));
                 }
             tr.loopCache.publish (c);
