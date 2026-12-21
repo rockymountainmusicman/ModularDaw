@@ -8,6 +8,7 @@
 #include "StripView.h"
 #include "RidgeCompView.h"
 #include "SessionSettings.h"
+#include "ClickPanel.h"
 #include "InsertHost.h"
 #include "ReelView.h"
 #include "MidiEditor.h"
@@ -473,6 +474,10 @@ public:
         keysB.setTooltip ("On-screen keys: play the instrument tracks without a MIDI keyboard (the computer keys A to K work too)");
         keysB.onClick = [this] { showKeys(); };
         addAndMakeVisible (keysB);
+        clickB.setTooltip ("The click track: when it plays, its sound, accents, subdivisions and count-in (lit while it is on). "
+                           "It is only on the monitors, never in a bounce.");
+        clickB.onClick = [this] { showClick(); };
+        addAndMakeVisible (clickB);
         floatB.setTooltip ("Float the transport: it moves to a small window that stays on top, for working in the reel, the rack or a plugin");
         floatB.onClick = [this] { if (transportFloating()) dockTransport(); else showFloatingTransport(); };
         addAndMakeVisible (floatB);
@@ -661,7 +666,7 @@ public:
         }
         if (k == juce::KeyPress::spaceKey)
         {
-            if (console.deck.isRolling()) stopTape(); else console.deck.play();
+            if (rollingOrCounting()) stopTape(); else console.deck.play();
             return true;
         }
         if ((k.getTextCharacter() == 'l' || k.getTextCharacter() == 'L') && ! k.getModifiers().isAnyModifierKeyDown())
@@ -738,6 +743,8 @@ public:
         }
         tempo.setBounds (tbar.removeFromLeft (92).reduced (2, 3));
         meter.setBounds (tbar.removeFromLeft (46).reduced (2, 3));
+        tbar.removeFromLeft (4);
+        clickB.setBounds (tbar.removeFromLeft (56));
         tbar.removeFromLeft (8);
         tbar.removeFromLeft (8);
         folderB.setBounds (tbar.removeFromLeft (110));
@@ -776,7 +783,7 @@ private:
     juce::Rectangle<int> deskArea, mainArea;
     juce::Slider masterFader;
     juce::TextButton settings { "Settings" }, latencyB { "Latency" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, consoleB { "Console" }, keysB { "Keys" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" }, fileB { "File" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, consoleB { "Console" }, keysB { "Keys" }, clickB { "Click" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" }, fileB { "File" };
     juce::File sessionFile;
     bool sessionNamed = false;   // opened, or saved under a name (until then, auto save keeps it in a dated folder)
     std::unique_ptr<juce::FileChooser> sessionChooser;
@@ -1673,7 +1680,7 @@ private:
     void setupModules()
     {
         reelView = std::make_unique<ReelView> (console.deck);
-        reelView->reel().onTogglePlay = [this] { if (console.deck.isRolling()) stopTape(); else console.deck.play(); };
+        reelView->reel().onTogglePlay = [this] { if (rollingOrCounting()) stopTape(); else console.deck.play(); };
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         reelView->reel().onBounceArea = [this] { bounce (true); };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
@@ -2253,6 +2260,21 @@ private:
         }
     }
 
+    juce::Component::SafePointer<juce::DialogWindow> clickWindow;
+    void showClick()
+    {
+        if (clickWindow != nullptr) { clickWindow->toFront (true); return; }
+        auto* p = new ClickPanel (console.click);
+        p->onChange = [this] { updateTransport(); };
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (p);
+        o.dialogTitle = "Click track";
+        o.dialogBackgroundColour = juce::Colour (0xff24272b);
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        clickWindow = o.launchAsync();
+    }
+
     void showSessionSettings()
     {
         auto* s = new SessionSettings (deviceManager, console.deck, midiPrefs);
@@ -2312,15 +2334,29 @@ private:
 
     void stopTape()
     {
+        if (console.click.counting()) { console.click.cancelCountIn(); console.deck.abandonRecording(); updateStatus(); return; }
         console.deck.stop();
         updateStatus();
     }
 
+    bool rollingOrCounting() const { return console.deck.isRolling() || console.click.counting(); }
+
+    // Rec: from a stop, with the click on and a count-in set, the click counts the bars in first and the take starts
+    // on the downbeat after them
     void startRecording()
     {
-        if (! console.deck.record())
+        auto& click = console.click;
+        if (click.counting()) return;
+        auto& ph = HostPlayHead::get();
+        const auto count = click.when.load() != mdaw::Metronome::off && ! console.deck.isRolling()
+                         ? click.countInLength (ph.bpm.load(), ph.numerator.load(), ph.denominator.load()) : 0;
+        if (! console.deck.record (count == 0))
+        {
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record",
                                                     "Arm at least one track first: press R on its channel strip.");
+            return;
+        }
+        if (count > 0) click.startCountIn (count);
     }
 
     juce::Label tempo, meter;
@@ -2338,6 +2374,13 @@ private:
         const double t = d.seconds();
         const int mins = (int) (t / 60.0);
         clock.setText (juce::String (mins).paddedLeft ('0', 2) + ":" + juce::String (t - 60.0 * mins, 2).paddedLeft ('0', 5), juce::dontSendNotification);
+        if (console.click.counting())   // the count-in: the beats still to go
+        {
+            auto& ph = HostPlayHead::get();
+            const double beat = console.click.beatLength (ph.bpm.load(), ph.denominator.load());
+            clock.setText ("Count " + juce::String ((int) std::ceil ((double) console.click.countRemaining() / std::max (1.0, beat))), juce::dontSendNotification);
+        }
+        clickB.setColour (juce::TextButton::buttonColourId, console.click.when.load() != mdaw::Metronome::off ? juce::Colour (0xff3d6b8a) : juce::Colour (0xff2e3238));
         const bool rec = d.isRecording();
         loopB.setToggleState (d.transport.loopOn.load(), juce::dontSendNotification);
         blink = (blink + 1) % 30;
@@ -2948,8 +2991,23 @@ private:
             const int part = t.untilLoopEnd (n - done);
             for (int c = 0; c < numIn; ++c) ins[(size_t) c] = in[c] != nullptr ? in[c] + done : nullptr;
             for (int c = 0; c < numOut; ++c) outs[(size_t) c] = out[c] != nullptr ? out[c] + done : nullptr;
+            auto& click = console.click;
+            auto& ph = HostPlayHead::get();
+            const double bpm = ph.bpm.load(); const int num = ph.numerator.load(), den = ph.denominator.load();
+            if (click.counting())   // the count-in before a take: the tape waits, and starts recording on the exact sample
+            {
+                const int c = (int) std::min<int64_t> (n - done, click.countRemaining());
+                for (int k = 0; k < numIn; ++k) ins[(size_t) k] = in[k] != nullptr ? in[k] + done : nullptr;
+                for (int k = 0; k < numOut; ++k) outs[(size_t) k] = out[k] != nullptr ? out[k] + done : nullptr;
+                console.engine.process (ins.data(), numIn, outs.data(), numOut, c);
+                if (click.countIn (outs.data(), numOut, c, bpm, num, den)) t.state = Transport::recording;
+                t.advance (c);
+                done += c;
+                continue;
+            }
             const int64_t at = t.position.load();
             console.engine.process (ins.data(), numIn, outs.data(), numOut, part);
+            click.process (outs.data(), numOut, part, at, t.state.load(), bpm, num, den);
             t.advance (part);
             t.wrapLoop (at);
             done += part;
@@ -2959,6 +3017,7 @@ private:
     void audioDeviceAboutToStart (juce::AudioIODevice* d) override
     {
         console.deck.transport.sampleRate = d->getCurrentSampleRate();
+        console.click.prepare (d->getCurrentSampleRate());
         console.engine.prepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
         console.commit();
     }

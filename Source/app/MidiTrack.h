@@ -51,6 +51,46 @@ struct MidiClip
         c->notes = notes; c->events = events; c->muted = muted.load();
         return c;
     }
+    // Join: one clip from the first part's start to the last part's end, holding what each part plays (notes and
+    // controllers outside a part's window stay behind, notes are cut at its end). A muted part brings nothing unless
+    // every part is muted. Named after the earliest part.
+    static std::shared_ptr<MidiClip> join (const std::vector<const MidiClip*>& parts)
+    {
+        auto j = std::make_shared<MidiClip>();
+        if (parts.empty()) return j;
+        const MidiClip* first = parts.front();
+        double b0 = 1e18, b1 = 0;
+        bool allMuted = true;
+        for (auto* c : parts)
+        {
+            if (c->start < first->start) first = c;
+            b0 = std::min (b0, c->start); b1 = std::max (b1, c->end());
+            allMuted = allMuted && c->muted.load();
+        }
+        j->name = first->name.isNotEmpty() ? first->name : juce::String ("Joined");
+        j->start = b0; j->offset = 0; j->length = b1 - b0; j->muted = allMuted;
+        for (auto* c : parts)
+        {
+            if (c->muted.load() && ! allMuted) continue;
+            const double shift = c->start - c->offset - b0;   // a part's own time to the joined clip's time
+            for (auto n : c->notes)
+            {
+                if (n.beat < c->offset - 1.0e-9 || n.beat >= c->offset + c->length) continue;
+                n.length = std::min (n.length, c->offset + c->length - n.beat);
+                n.beat += shift;
+                j->notes.push_back (n);
+            }
+            for (auto e : c->events)
+            {
+                if (e.beat < c->offset - 1.0e-9 || e.beat >= c->offset + c->length) continue;
+                e.beat += shift;
+                j->events.push_back (e);
+            }
+        }
+        j->sort();
+        return j;
+    }
+
     void sort()
     {
         std::stable_sort (notes.begin(), notes.end(), [] (const MidiNote& a, const MidiNote& b) { return a.beat < b.beat; });

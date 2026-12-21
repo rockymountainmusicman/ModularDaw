@@ -117,6 +117,80 @@ static void soloEverywhere()
 }
 
 // one step through a rack unit and back: the two cords an insert needs, the unit sits in one place, the sound comes back
+// Join (Ctrl J on the reel): the parts become one clip, keeping only what each one played
+static void joinClips()
+{
+    MidiClip a, b, m;
+    a.name = "Verse"; a.start = 4; a.offset = 1; a.length = 2;      // plays its own beats 1 to 3
+    a.notes = { { 0.5, 0.25, 60 }, { 1.0, 0.5, 62 }, { 2.75, 1.0, 64 }, { 3.5, 0.25, 65 } };
+    MidiEvent cc; cc.beat = 1.5; cc.bytes = { 0xb0, 7, 100 }; cc.size = 3; a.events = { cc };
+    b.name = "Chorus"; b.start = 8; b.offset = 0; b.length = 4;
+    b.notes = { { 0.0, 1.0, 48 }, { 3.0, 0.5, 50 } };
+    m.start = 6; m.length = 1; m.muted = true; m.notes = { { 0.0, 0.5, 70 } };
+    auto j = MidiClip::join ({ &b, &a, &m });
+    CHECK (j->name == "Verse" && std::abs (j->start - 4) < 1e-9 && std::abs (j->length - 8) < 1e-9 && std::abs (j->offset) < 1e-9 && ! j->muted.load(),
+           "join spans 4..12 named after the earliest (got %f + %f)", j->start, j->length);
+    CHECK (j->notes.size() == 4, "join keeps the 4 notes that played (got %d)", (int) j->notes.size());
+    if (j->notes.size() == 4)
+    {
+        CHECK (j->notes[0].note == 62 && std::abs (j->notes[0].beat - 0.0) < 1e-9, "verse's first played note lands at 0");
+        CHECK (j->notes[1].note == 64 && std::abs (j->notes[1].beat - 1.75) < 1e-9 && std::abs (j->notes[1].length - 0.25) < 1e-9,
+               "a note crossing the part's end is cut there (len %f)", j->notes[1].length);
+        CHECK (j->notes[2].note == 48 && std::abs (j->notes[2].beat - 4.0) < 1e-9, "chorus lands at 4");
+        CHECK (j->notes[3].note == 50 && std::abs (j->notes[3].beat - 7.0) < 1e-9, "chorus second note at 7");
+    }
+    CHECK (j->events.size() == 1 && std::abs (j->events[0].beat - 0.5) < 1e-9, "the controller comes along, shifted");
+    m.muted = true; MidiClip m2; m2.start = 7; m2.length = 1; m2.muted = true; m2.notes = { { 0.0, 0.5, 71 } };
+    auto jm = MidiClip::join ({ &m, &m2 });
+    CHECK (jm->muted.load() && jm->notes.size() == 2, "all-muted parts join into a muted clip with their notes");
+}
+
+// the click track: on the beat at the session tempo, accents, subdivisions, silent beats, outputs, count-in
+static void clickTrack()
+{
+    using M = mdaw::Metronome;
+    M m; m.prepare (48000.0);
+    m.when = M::always; m.sound = 0;
+    constexpr int len = 96000;   // two seconds: four beats at 120 BPM
+    auto render = [&m] (int rolling, int channels = 2)
+    {
+        std::vector<std::vector<float>> buf ((size_t) channels, std::vector<float> (len, 0.0f));
+        for (int at = 0; at < len; at += 512)
+        {
+            std::vector<float*> out; for (auto& b : buf) out.push_back (b.data() + at);
+            m.process (out.data(), channels, std::min (512, len - at), at, rolling, 120.0, 4, 4);
+        }
+        return buf;
+    };
+    auto peak = [] (const std::vector<float>& b, int from, int to) { float p = 0; for (int i = from; i < to; ++i) p = std::max (p, std::abs (b[(size_t) i])); return p; };
+    const auto c0 = m.beatCount.load();
+    auto a = render (1);
+    CHECK (m.beatCount.load() - c0 == 4, "four beats in two seconds at 120 (got %u)", m.beatCount.load() - c0);
+    CHECK (peak (a[0], 24000, 24200) > 0.05f && peak (a[0], 23000, 23990) < 1.0e-6f, "the second beat lands on sample 24000");
+    CHECK (peak (a[0], 0, 2000) > peak (a[0], 24000, 26000) * 1.3f, "beat 1 is accented");
+    m.when = M::recordOnly;
+    auto q = render (1);
+    CHECK (peak (q[0], 0, len) == 0.0f, "record-only click is quiet while just playing");
+    CHECK (peak (render (2)[0], 0, len) > 0.05f, "record-only click plays while recording");
+    m.when = M::always; m.output = M::cueOuts;
+    auto cue = render (1, 4);
+    CHECK (peak (cue[0], 0, len) == 0.0f && peak (cue[2], 0, len) > 0.05f && peak (cue[3], 0, len) > 0.05f, "outputs 3-4 only");
+    m.output = M::mainOuts; m.subdivide = 2;
+    auto sub = render (1);
+    CHECK (peak (sub[0], 12000, 12200) > 0.01f && peak (sub[0], 12000, 12400) < peak (sub[0], 24000, 24400), "8th subdivisions, softer than the beat");
+    m.subdivide = 1; m.pattern[1] = M::none;
+    auto gap = render (1);
+    CHECK (peak (gap[0], 24000, 26000) == 0.0f && peak (gap[0], 48000, 49000) > 0.05f, "a beat set to off is silent");
+    m.resetPattern(); m.countInBars = 1;
+    const auto n = m.countInLength (120.0, 4, 4);
+    CHECK (n == 96000, "a one-bar count-in at 120 in 4/4 is 96000 samples (got %lld)", (long long) n);
+    m.startCountIn (n);
+    std::vector<float> l (512), r (512); float* out[] = { l.data(), r.data() };
+    int64_t ran = 0; bool over = false; const auto c1 = m.beatCount.load();
+    while (! over && ran < 200000) { const int k = (int) std::min<int64_t> (512, m.countRemaining()); over = m.countIn (out, 2, k, 120.0, 4, 4); ran += k; }
+    CHECK (over && ran == 96000 && ! m.counting() && m.beatCount.load() - c1 == 4, "the count-in counts four beats and ends on its last sample (ran %lld)", (long long) ran);
+}
+
 static void rackLoop()
 {
     Console c;
@@ -169,6 +243,22 @@ static void routing()
     c.removeBus (0);                              // the old Aux 2 is now Aux 1: send 1 feeds it, send 2 feeds nothing
     const float afterRemove = outLevel (c);
     CHECK (afterRemove < 1e-6f, "sends follow the bus numbers after a removal (%g)", afterRemove);
+    {   // SENDS ONLY: out of the mix, still on its aux sends (post fader too)
+        Console d;
+        d.engine.prepare (48000.0, 256);
+        auto& k = d.sections[0].channels[0];
+        const float full = outLevel (d);
+        CHECK (d.addBus(), "a bus");
+        k.dsp->sendsOnly = true;
+        outLevel (d);   // the switch fades over one block
+        CHECK (outLevel (d) < 1e-6f, "sends only, no send up: the track is gone from the mix");
+        k.sends->levelDb[0] = 0.0f;   // AUX 1 post-fader
+        const float viaBus = outLevel (d);
+        CHECK (viaBus > 0.1f && std::abs (viaBus - full) < 0.05f * full + 1e-3f, "sends only: heard through Aux 1 alone (%g vs %g)", viaBus, full);
+        k.dsp->sendsOnly = false;
+        outLevel (d);
+        CHECK (outLevel (d) > viaBus * 1.5f, "back in the mix as well as the bus");
+    }
     std::printf ("routing: pre-fader send level %.4f\n", pre);
 
     // solo: another track soloed silences channel 1 and its sends; soloing it too brings it back; buses are not
@@ -1309,7 +1399,9 @@ static void renderInstrument (const juce::File& dir)
     {
         ch.pan = pan;
         mdaw::StereoBuf i2 { const_cast<float*> (L.data()), const_cast<float*> (R.data()) };
-        for (int k = 0; k < 3; ++k) ch.process (&i2, &outb, 256);
+        std::vector<float> sl (256), sr2 (256);
+        mdaw::StereoBuf outs2[2] = { outb, { sl.data(), sr2.data() } };   // the mix, and the sends' copy
+        for (int k = 0; k < 3; ++k) ch.process (&i2, outs2, 256);
         return std::pair<float, float> { ol[255], orr[255] };
     };
     auto [m1, m2] = runPan (0.0f, one, one);
@@ -1542,6 +1634,8 @@ int main()
     dir.deleteRecursively();
     routing();
     rackLoop();
+    joinClips();
+    clickTrack();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
     return fails ? 1 : 0;

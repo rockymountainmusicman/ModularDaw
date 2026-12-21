@@ -258,6 +258,10 @@ take that send from before the fader (lit = pre-fader), so a cue or reverb send 
 down. A channel's mute cuts its sends too. Typical use: put a reverb VST3 or an IR in Aux 1's insert, turn AUX 1 up on
 the channels you want in the room. Sends 5 to 8 have no knobs yet, so buses 5 to 8 are fed only from the patchbay.
 
+**SENDS ONLY** (under the send switches, on every track and instrument strip) takes the track out of the mix, and
+out of its direct-out jack, while its aux sends keep working, pre and post fader. Use it for a track you only want
+heard through a reverb, a parallel compression bus or a cue mix. It is saved with the session and is one Ctrl Z.
+
 On the patchbay, **A*n* in** feeds a bus from any top jack (a channel's direct out, a tape return, a mult) and **Aux *n***
 is the bus's output, normalled into the mix; patch it elsewhere to take the bus out of the mix (for example to a
 channel's In to print the reverb to tape).
@@ -351,6 +355,31 @@ tempo.
 
 Clips, with their controller drawing, are saved in the session (`Source/app/MidiTrack.h`, `Source/app/MidiEditor.h`,
 `Source/app/MidiTools.h`).
+
+**Joining clips.** Select two or more MIDI clips (drag over empty space, or Ctrl click) and press **Ctrl J**, or
+right-click one and choose **Join the selected clips into one**. They become one clip from the first one's start to
+the last one's end, on the track of the earliest, so clips on other instrument tracks are merged into it too. Only
+what each clip played comes along (notes cut at its end, controllers included); a muted clip brings nothing unless all
+of them are muted. One Ctrl Z.
+
+### Click track
+
+**Click** in the transport row (lit while the click is on) opens the click track. It follows the session tempo and
+time signature, and it is only on the monitors: bounces, freezes and renders never have it in them.
+
+- **Click:** off, while recording (and its count-in), or while playing and recording.
+- **Sound:** Wood block, Beep, Cowbell, Stick, Hi-hat, or Kick & hat (the accent is the kick). Each has its own
+  accent (higher and brighter) and a softer subdivision voice.
+- **Level** (-40 to +6 dB), **Accent** (how much louder accented beats are, 0 to +12 dB), **Subdivision** (none,
+  8ths, triplets, 16ths) and **Subdivision level** (0 to -24 dB under the beat). Double-click a slider for its default.
+- **Count-in:** 0 to 4 bars of click before a take when you press Rec from a stop; the take starts on the exact sample
+  after the count, and the clock counts the beats down. Stop during the count cancels the take. Start from a bar
+  line for a seamless count-in.
+- **Output:** the main outputs, outputs 3-4 only (a headphone feed that stays out of the speakers), or both.
+- **Accents:** one key per beat of the bar; click a key to step it Accent > Beat > Off (an off beat is silent,
+  subdivisions too). **Reset** accents beat 1 only. The keys light as the click plays.
+
+The click's settings are saved with the session (`Source/engine/Metronome.h`, `Source/app/ClickPanel.h`).
 
 **Tempo.** The transport row shows the session tempo (**120.0 BPM**) and time signature (**4/4**); double-click either to
 type a new one. Every plugin sees the tape through it: tempo, time signature, play / record state and position. A

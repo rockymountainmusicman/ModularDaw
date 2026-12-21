@@ -93,6 +93,7 @@ namespace session
         auto* fx = parent.createNewChildElement ("Fader");
         fx->setAttribute ("db", t.dsp->faderDb.load()); fx->setAttribute ("pan", t.dsp->pan.load()); fx->setAttribute ("mute", t.dsp->mute.load());
         if (t.dsp->solo.load()) fx->setAttribute ("solo", true);
+        if (t.dsp->sendsOnly.load()) fx->setAttribute ("sendsOnly", true);
     }
     template <class T> void readFader (T& t, const juce::XmlElement& parent)
     {
@@ -100,6 +101,7 @@ namespace session
         {
             t.dsp->faderDb = (float) x->getDoubleAttribute ("db"); t.dsp->pan = (float) x->getDoubleAttribute ("pan");
             t.dsp->mute = x->getBoolAttribute ("mute"); t.dsp->setSolo (x->getBoolAttribute ("solo"));
+            t.dsp->sendsOnly = x->getBoolAttribute ("sendsOnly");
         }
     }
     template <class T> void writeSends (T& t, juce::XmlElement& parent)
@@ -216,6 +218,7 @@ namespace session
         for (auto& u : c.lunchbox) saveInserts (*u.rack, host, dir, *lx->createNewChildElement ("Slot"), live);
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
         c.ridgeComp->visit (Writer { *root.createNewChildElement ("RidgeComp") });
+        c.click.visit (Writer { *root.createNewChildElement ("Click") });
         {
             auto* mx = root.createNewChildElement ("Master");
             mx->setAttribute ("db", c.master->faderDb.load());
@@ -505,6 +508,7 @@ namespace session
         }
         if (auto* x = root.getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
         if (auto* x = root.getChildByName ("RidgeComp")) c.ridgeComp->visit (Reader { *x });
+        if (auto* x = root.getChildByName ("Click")) c.click.visit (Reader { *x });
         if (auto* x = root.getChildByName ("Master"))
         {
             c.master->faderDb = (float) x->getDoubleAttribute ("db");

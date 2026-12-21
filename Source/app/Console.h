@@ -15,6 +15,7 @@
 #include "engine/ConsoleModules.h"
 #include "engine/GraphiteE.h"
 #include "engine/RidgeBusComp.h"
+#include "engine/Metronome.h"
 #include "TapeDeck.h"
 #include "Freeze.h"
 #include "Instrument.h"
@@ -106,6 +107,7 @@ struct Console
     // Ridgeline 16's own bus compressor, right after the Graphite one (each passes the mix untouched when out; each
     // app shows its own, so in practice one of them works)
     std::shared_ptr<mdaw::RidgeBusComp> ridgeComp = std::make_shared<mdaw::RidgeBusComp>();
+    mdaw::Metronome click;   // the click track: monitors only, never in a bounce (Metronome.h)
     int ridgeCompNode = -1;
     std::shared_ptr<InsertRack> masterRack = std::make_shared<InsertRack>();   // the master's plugin (slot 0), after the bus comp
     int mixSum = -1, busCompNode = -1, masterRackNode = -1, masterNode = -1, insertPair = -1, mults = 2;
@@ -269,7 +271,7 @@ struct Console
             engine.graph().connect ({ { ch.rackNode, 0 }, { ch.freezeNode, 0 } });
             engine.graph().connect ({ { ch.freezeNode, 0 }, { ch.node, 0 } });
             engine.graph().connect ({ { ch.freezeNode, 0 }, { ch.sendNode, 0 } });   // pre-fader
-            engine.graph().connect ({ { ch.node, 0 }, { ch.sendNode, 1 } });       // post-fader
+            engine.graph().connect ({ { ch.node, 1 }, { ch.sendNode, 1 } });       // post-fader (also when SENDS ONLY)
             ch.inPair = bay.addPair ({ "", { -1, 0 }, { ch.tapeNode, 0 }, mdaw::Normal::normalled });
             ch.tapePair = bay.addPair ({ "", { ch.tapeNode, 0 }, { ch.stripNode, 0 }, mdaw::Normal::normalled });
             ch.insPair = bay.addPair ({ "", { ch.stripNode, 0 }, { ch.rackNode, 0 }, mdaw::Normal::normalled });
@@ -390,7 +392,7 @@ struct Console
         g.connect ({ { t.rackNode, 0 }, { t.freezeNode, 0 } });
         g.connect ({ { t.freezeNode, 0 }, { t.node, 0 } });
         g.connect ({ { t.freezeNode, 0 }, { t.sendNode, 0 } });
-        g.connect ({ { t.node, 0 }, { t.sendNode, 1 } });
+        g.connect ({ { t.node, 1 }, { t.sendNode, 1 } });
         t.srcPair = bay.addPair ({ "", { t.srcNode, 0 }, { t.stripNode, 0 }, mdaw::Normal::normalled });
         t.outPair = bay.addPair ({ "", { t.node, 0 }, { mixSum, 0 }, mdaw::Normal::normalled });
         instruments.push_back (t);

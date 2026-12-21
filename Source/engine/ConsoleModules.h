@@ -21,6 +21,10 @@ namespace mdaw
         std::atomic<float> trimDb { 0.0f }, faderDb { 0.0f }, pan { 0.0f };   // pan -1 .. 1, constant power
         std::atomic<bool> mute { false };
         std::atomic<float> meter { 0.0f };                                     // peak of the last block, after the fader
+        // SENDS ONLY: the channel is cut from the mix (and its direct-out jack) but still feeds its aux sends, pre
+        // and post fader. Port 0 is the channel's output (to the mix), port 1 the same signal for the sends, always.
+        std::atomic<bool> sendsOnly { false };
+        int numOutputs() const override { return 2; }
 
         // Solo: while any channel sharing soloCount is soloed, the others fall silent (their sends too), unless the
         // console marks them as implied: a track that feeds a soloed aux bus, or a bus that a soloed track feeds, keeps
@@ -92,16 +96,24 @@ namespace mdaw
                 const float k = (float) (i + 1) / (float) n;
                 const float cll = mLL + (ll - mLL) * k, clr = mLR + (lr - mLR) * k, crl = mRL + (rl - mRL) * k, crr = mRR + (rr - mRR) * k;
                 const float xl = in[0].l[i], xr = in[0].r[i];
-                out[0].l[i] = cll * xl + crl * xr;
-                out[0].r[i] = clr * xl + crr * xr;
-                pk = std::max (pk, std::max (std::abs (out[0].l[i]), std::abs (out[0].r[i])));
+                out[1].l[i] = cll * xl + crl * xr;
+                out[1].r[i] = clr * xl + crr * xr;
+                pk = std::max (pk, std::max (std::abs (out[1].l[i]), std::abs (out[1].r[i])));
             }
             mLL = ll; mLR = lr; mRL = rl; mRR = rr;
             meter.store (pk);
+            // to the mix: faded in and out over the block so the switch doesn't click
+            const float want = sendsOnly.load() ? 0.0f : 1.0f;
+            for (int i = 0; i < n; ++i)
+            {
+                const float k = mixGain + (want - mixGain) * (float) (i + 1) / (float) n;
+                out[0].l[i] = out[1].l[i] * k; out[0].r[i] = out[1].r[i] * k;
+            }
+            mixGain = want;
         }
 
     private:
-        float mLL = 1.0f, mLR = 0.0f, mRL = 0.0f, mRR = 1.0f;
+        float mLL = 1.0f, mLR = 0.0f, mRL = 0.0f, mRR = 1.0f, mixGain = 1.0f;
     };
 
     class MasterFader final : public Processor

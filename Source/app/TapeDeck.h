@@ -522,8 +522,10 @@ public:
     std::atomic<int> recordBits { 32 };
     double sessionSampleRate = 0;           // the rate a loaded session was made at (0 = new or not known)
 
-    // starts recording every armed track from where the tape is (punch in when already playing)
-    bool record()
+    // starts recording every armed track from where the tape is (punch in when already playing). With start false
+    // everything is made ready but the tape stays stopped: the click's count-in starts it on the exact sample
+    // (transport.state = recording, on the audio thread), or abandonRecording() takes it back.
+    bool record (bool startNow = true)
     {
         if (isRecording()) return true;
         int armedCount = 0;
@@ -549,8 +551,20 @@ public:
             files[t.track] = file;
             t.track->writer.store (new juce::AudioFormatWriter::ThreadedWriter (w.release(), io, 1 << 17));
         }
-        transport.state = Transport::recording;
+        if (startNow) transport.state = Transport::recording;
         return true;
+    }
+
+    // a recording made ready by record (false) that never started (Stop during the count-in): nothing is kept
+    void abandonRecording()
+    {
+        if (isRecording()) { stop(); return; }
+        std::vector<std::pair<TapeTrack*, juce::AudioFormatWriter::ThreadedWriter*>> done;
+        for (auto& t : tracks)
+            if (auto* w = t.track->writer.exchange (nullptr)) done.push_back ({ t.track, w });
+        waitForAudio();
+        for (auto& [track, w] : done) { delete w; files[track].deleteFile(); }
+        for (auto& m : midiTracks) if (m.track->armed.load()) m.track->beginRecording();
     }
 
     void stop()

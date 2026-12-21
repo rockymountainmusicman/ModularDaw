@@ -423,7 +423,7 @@ public:
     static constexpr int kWidth = 80, kIdealHeight = 860, kMinRow = 24, kMinFader = 120;
     // the shortest a channel strip (with sends) can be before its fader gets squeezed; the console scrolls below this
     static constexpr int kTape = 22;   // the masking-tape name strip at the bottom
-    static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + 22 + kMinFader + 15 * kMinRow + kTape;
+    static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + 22 + kMinFader + 15 * kMinRow + kTape + 18;
     std::function<void (InsertRack&, int slot, juce::Component& anchor)> onInsert;
     // an instrument track records MIDI onto the reel: its R arms that
     void setArm (std::atomic<bool>& flag, const juce::String& tip)
@@ -580,6 +580,14 @@ public:
         solo.setTooltip (juce::String (juce::CharPointer_UTF8 ("Solo: hear only what is soloed. A soloed track keeps the aux buses it sends to (its reverb stays); a soloed aux bus keeps the tracks that feed it. Phase invert is the \xc3\x98 button at the top.")));
         solo.onClick = [this] { channel.setSolo (solo.getToggleState()); };
         addAndMakeVisible (solo);
+        sendsOnly.setClickingTogglesState (true);
+        sendsOnly.setToggleState (ch.sendsOnly.load(), juce::dontSendNotification);
+        sendsOnly.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3d8fd1));
+        sendsOnly.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        sendsOnly.setTooltip ("Sends only: the track leaves the mix (and its direct-out jack) but still feeds its aux sends, "
+                              "pre and post fader. For a track you only want heard through a reverb, a cue mix or a parallel bus.");
+        sendsOnly.onClick = [this] { channel.sendsOnly = sendsOnly.getToggleState(); };
+        if (sn != nullptr) addAndMakeVisible (sendsOnly);
 
         knob (ch.pan, th.panCap, -1, 1, 0, "Pan", [] (double v) {
             return std::abs (v) < 0.005 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String ((int) std::round (std::abs (v) * 100)); });
@@ -631,6 +639,7 @@ public:
         if (hasTape) scribble.refresh();   // renamed on the reel, or by an undo
         if (solo.getToggleState() != channel.solo.load()) solo.setToggleState (channel.solo.load(), juce::dontSendNotification);
         if (mute.getToggleState() != channel.mute.load()) mute.setToggleState (channel.mute.load(), juce::dontSendNotification);
+        if (sendsOnly.getToggleState() != channel.sendsOnly.load()) sendsOnly.setToggleState (channel.sendsOnly.load(), juce::dontSendNotification);
         compGr = std::max (strip.compGrDb.load(), compGr * 0.8f);
         gateGr = std::max (strip.gateGrDb.load(), gateGr * 0.8f);
         repaint (meterArea); repaint (grArea);
@@ -776,6 +785,7 @@ public:
             knobRow (2);
             knobRow (2);
             switchRow (4);
+            sendsOnly.setBounds (r.removeFromTop (16).reduced (2, 0)); r.removeFromTop (2);
         }
         {
             // SOLO over CUT in a black bezel block (REC beside them on tape tracks), the pan knob under them
@@ -878,7 +888,7 @@ private:
     std::vector<std::unique_ptr<graphite::Switch>> switches;
     graphite::Knob* panKnob = nullptr;
     std::array<juce::TextButton, InsertRack::kSlots> slotButtons;
-    juce::TextButton arm { "REC" }, mute { "CUT" }, solo { "SOLO" };
+    juce::TextButton arm { "REC" }, mute { "CUT" }, solo { "SOLO" }, sendsOnly { "SENDS ONLY" };
     juce::Slider fader;
     juce::Rectangle<int> meterArea, grArea, vuArea;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, rowLabels;

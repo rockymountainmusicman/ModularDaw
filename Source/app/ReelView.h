@@ -471,6 +471,7 @@ public:
         {
             const auto ch = k.getTextCharacter();
             if (dup) { duplicateGroup(); repaint(); return true; }
+            if (k.getModifiers().isCommandDown() && (k.getKeyCode() == 'J' || k.getKeyCode() == 'j') && joinableClips() > 1) { joinGroup(); repaint(); return true; }
             if (ch == 'm' || ch == 'M') { muteGroup(); repaint(); return true; }
             if (ch == 's' || ch == 'S') { splitGroup(); repaint(); return true; }
             if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { removeGroup(); repaint(); return true; }
@@ -718,6 +719,26 @@ private:
         for (auto& [tr, t] : groupTakes) deck.split (*tr, t, at);
         for (auto& [mt, c] : groupClips) mt->split (c, beat);
         clearGroup();
+    }
+
+    // Join (Ctrl J): the selected MIDI clips become one clip, from the first one's start to the last one's end, on the
+    // track of the earliest. Clips from other instrument tracks are merged into it, so this also joins tracks. Only
+    // what each clip plays is kept (notes and controllers outside its window are left behind, notes are cut at its
+    // end); a muted clip brings nothing unless every one is muted. One Ctrl Z.
+    int joinableClips() const { return (int) groupClips.size(); }
+    void joinGroup()
+    {
+        if (groupClips.size() < 2) return;
+        auto first = groupClips.front();
+        for (auto& g : groupClips) if (g.second->start < first.second->start) first = g;
+        std::vector<const MidiClip*> parts;
+        for (auto& g : groupClips) parts.push_back (g.second);
+        auto j = MidiClip::join (parts);
+        for (auto& [mt, c] : groupClips) mt->remove (c);
+        first.first->add (j);
+        clearGroup();
+        selected = nullptr; selectedTrack = nullptr;
+        selectedMidi = first.first; selectedClip = j.get();
     }
 
     // a copy of the whole selection right after it, keeping the spacing; the copies become the selection
@@ -984,6 +1005,8 @@ private:
             m.addItem ("Duplicate after it  (Ctrl D)", ! rec, false, [this, c, tr] { selectedClip = duplicateClip (*tr, *c); selectedMidi = tr; repaint(); });
             m.addItem (c->muted.load() ? "Unmute  (M)" : "Mute  (M)", [this, c] { deck.toggleMute (*c); repaint(); });
             m.addItem ("Remove  (Delete)", ! rec, false, [this, c, tr] { tr->remove (c); selectedClip = nullptr; repaint(); });
+            if (joinableClips() > 1 && grouped (c))
+                m.addItem ("Join the " + juce::String (joinableClips()) + " selected clips into one  (Ctrl J)", ! rec, false, [this] { joinGroup(); repaint(); });
             m.addSeparator();
             m.addItem ("Save as MIDI file...", [this, keep = tr->find (c->id)]
             {
@@ -1363,7 +1386,7 @@ public:
         zoomBar.setTooltip ("Drag the blue bar to scroll, drag its ends to zoom, double-click to see the whole tape, click elsewhere to jump");
         addAndMakeVisible (zoomBar);
         hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click (or E): edit the waveform.  "
-                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel or the blue bar's ends zoom.  Double-click a track name to rename it.  Drag over empty space to select an area, Ctrl A for the whole track.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
+                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel or the blue bar's ends zoom.  Double-click a track name to rename it.  Drag over empty space to select an area, Ctrl A for the whole track, Ctrl J joins the selected MIDI clips.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
                       "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.  "
                       "Top bar (RENDER): drag to set the render range, drag its flags to move its ends, I / O set them at the playhead, double-click to loop, right-click to bounce.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
