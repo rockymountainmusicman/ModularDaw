@@ -4,10 +4,15 @@
 // somewhere, drag to select. Split, Trim, Cut and Silence work on the cursor or the selection; Fade in and Fade out
 // run from the take's ends to the cursor; Gain and Normalize set the take's own level. Every edit is made on the reel
 // the usual way (the WAV file is never changed), so Ctrl Z takes it back, and the reel shows it at once.
+// Reverse, Repair clicks and Smooth change the sound itself: the selection (or the whole take) is written to a new WAV
+// beside the take's own and swapped in on the reel, so the original recording stays as it was and Ctrl Z still works.
+// Find clicks marks the pops it hears, in red, before you repair them. Ctrl A selects the whole take.
 // It follows the take you click on the reel while it is open.
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "TapeDeck.h"
 #include "StripView.h"
+#include "WaveTools.h"
+#include <map>
 
 class WaveEditor final : public juce::Component, private juce::Timer
 {
@@ -28,7 +33,15 @@ public:
         button (silenceB, "Mute the selection (it is split off and muted, so it can be unmuted later)", [this] { cutSelection (true); });
         button (fadeInB, "Fade in from the start of the take to the cursor (or to the end of the selection)", [this] { fade (true); });
         button (fadeOutB, "Fade out from the cursor (or the start of the selection) to the end of the take", [this] { fade (false); });
-        button (normB, "Set the take's gain so its loudest peak is just under full scale (-0.3 dB)", [this] { normalize(); });
+        fadeInB.setTooltip ("Fade in from the start of the take to the cursor (or to the end of the selection). Right-click or Ctrl F for curves and crossfades");
+        fadeOutB.setTooltip ("Fade out from the cursor (or the start of the selection) to the end of the take. Right-click or Ctrl F for curves and crossfades");
+        fadeInB.addMouseListener (this, false);
+        fadeOutB.addMouseListener (this, false);
+        button (normB, "Set the take's gain (or the selection's) so its loudest peak is just under full scale, -0.3 dB  (Ctrl N)", [this] { normalize(); });
+        button (reverseB, "Play the selection (or the whole take) backwards", [this] { reverseSelection(); });
+        button (findB, "Look for pops and clicks in the selection (or the whole take) and mark them in red", [this] { findClicks(); });
+        button (repairB, "Smooth out the pops and clicks in the selection (or the whole take)", [this] { repairClicks (1.0f); });
+        button (smoothB, "A more sensitive pass: also smooths softer ticks and crackle in the selection (or the whole take)", [this] { repairClicks (2.5f); });
         button (rangeB, "Make the selection the render range (for loop and bounce)", [this] { selectionToRange(); });
         button (playB, "Play from the start of the selection (or the cursor)", [this] { playSelection(); });
         button (fitB, "See the whole take", [this] { zoomToTake(); });
@@ -58,7 +71,7 @@ public:
         const bool sameTake = tr == track && t == take;
         track = tr; take = t;
         remember();
-        if (! sameTake) { selA = selB = -1; zoomToTake(); }
+        if (! sameTake) { selA = selB = -1; clicks.clear(); note.clear(); zoomToTake(); }
         openFile();
         syncGain();
         dirty = true; repaint();
@@ -83,8 +96,26 @@ public:
         if (selA >= 0 && selB > selA)
         {
             const float x0 = xOf (selA), x1 = xOf (selB);
-            g.setColour (juce::Colour (0x333a7bd5)); g.fillRect (x0, (float) w.getY(), x1 - x0, (float) w.getHeight());
+            g.setColour (juce::Colour (0x38b8dcff)); g.fillRect (x0, (float) w.getY(), x1 - x0, (float) w.getHeight());
             g.setColour (juce::Colour (0xff3a7bd5)); g.drawVerticalLine ((int) x0, (float) w.getY(), (float) w.getBottom()); g.drawVerticalLine ((int) x1, (float) w.getY(), (float) w.getBottom());
+        }
+        // the clicks Find clicks marked
+        if (! clicks.empty())
+        {
+            g.setColour (juce::Colour (0xffe0473a));
+            for (auto c : clicks)
+            {
+                const float x = xOf (c);
+                if (x < (float) w.getX() || x > (float) w.getRight()) continue;
+                g.drawVerticalLine ((int) x, (float) w.getY(), (float) w.getBottom());
+                juce::Path tri; tri.addTriangle (x - 4, (float) w.getY(), x + 4, (float) w.getY(), x, (float) w.getY() + 7);
+                g.fillPath (tri);
+            }
+        }
+        if (note.isNotEmpty())
+        {
+            g.setColour (juce::Colour (0xffe8c547)); g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            g.drawText (note, w.withHeight (16).withTrimmedRight (8).translated (0, 2), juce::Justification::centredRight, true);
         }
         // the render range, as on the reel
         auto& tp = deck.transport;
@@ -136,7 +167,9 @@ public:
         bar.removeFromLeft (8);
         put (fadeInB, 64); put (fadeOutB, 70);
         bar.removeFromLeft (8);
-        put (gainLabel, 40); put (gain, 190); put (normB, 80);
+        put (gainLabel, 40); put (gain, 150); put (normB, 80);
+        bar.removeFromLeft (8);
+        put (reverseB, 66); put (findB, 80); put (repairB, 96); put (smoothB, 62);
         bar.removeFromLeft (8);
         put (rangeB, 108); put (playB, 46);
         zoomSelB.setBounds (bar.removeFromRight (110)); bar.removeFromRight (4);
@@ -147,6 +180,11 @@ public:
     // ---- mouse: click puts the cursor, drag selects, wheel zooms (Shift wheel scrolls), double-click selects the take
     void mouseDown (const juce::MouseEvent& e) override
     {
+        if (e.eventComponent == &fadeInB || e.eventComponent == &fadeOutB)   // right-click on a fade button: the fade menu
+        {
+            if (e.mods.isPopupMenu()) showFadeMenu (*e.eventComponent);
+            return;
+        }
         grabKeyboardFocus();
         if (take == nullptr || ! valid() || e.y < kBar) return;
         const int64_t p = sampleAt ((float) e.x);
@@ -165,6 +203,7 @@ public:
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (e.eventComponent != this) return;
         if (take == nullptr || ! valid() || e.mouseDownPosition.y < (float) kBar) return;
         const int64_t p = sampleAt ((float) e.x);
         selA = std::max<int64_t> (take->start, std::min (anchor, p));
@@ -178,6 +217,7 @@ public:
     }
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
+        if (e.eventComponent != this) return;
         if (take == nullptr || ! valid() || e.y < kBar) return;
         selA = take->start; selB = take->end();
         repaint();
@@ -200,6 +240,9 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { cutSelection (false); return true; }
+        if (k == juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0)) { selectAll(); return true; }
+        if (k == juce::KeyPress ('n', juce::ModifierKeys::commandModifier, 0)) { normalize(); return true; }
+        if (k == juce::KeyPress ('f', juce::ModifierKeys::commandModifier, 0)) { showFadeMenu (fadeInB); return true; }
         const auto c = k.getTextCharacter();
         if (! k.getModifiers().isAnyModifierKeyDown())
         {
@@ -218,8 +261,104 @@ public:
     void split() { edit ([this] { doSplit(); }); }
     void trimToSelection() { edit ([this] { if (hasSel()) deck.trim (*track, take, selA, selB); }); }
     void cutSelection (bool silence) { edit ([this, silence] { doCut (silence); }); }
-    void fade (bool in) { edit ([this, in] { doFade (in); }); }
+    void fade (bool in) { edit ([this, in] { doFade (in, -1); }); }
     void normalize() { edit ([this] { doNormalize(); }); }
+    void selectAll() { if (valid()) { selA = take->start; selB = take->end(); repaint(); } }
+    void reverseSelection()
+    {
+        processAudio ("reversed", [] (juce::AudioBuffer<float>& b, double sr)
+        {
+            wavetools::reverse (b);
+            wavetools::edgeFades (b, std::max (8, (int) (sr * 0.002)));   // no step where it meets the rest
+            return true;
+        });
+    }
+    void findClicks()
+    {
+        clicks.clear();
+        if (! valid()) return;
+        const auto [a, b] = range();
+        juce::AudioBuffer<float> buf;
+        double sr = 0;
+        if (! readRange (a, b, buf, sr)) return;
+        for (int i : wavetools::findClicks (buf, sr, 1.0f)) clicks.push_back (a + i);
+        note = clicks.empty() ? juce::String ("No clicks found") : juce::String ((int) clicks.size()) + (clicks.size() == 1 ? " click found" : " clicks found") + " - Repair clicks smooths them";
+        repaint();
+    }
+    void repairClicks (float sensitivity)
+    {
+        int fixed = 0;
+        const bool done = processAudio (sensitivity > 1.5f ? "smoothed" : "declicked", [&fixed, sensitivity] (juce::AudioBuffer<float>& b, double sr)
+        {
+            auto found = wavetools::findClicks (b, sr, sensitivity);
+            if (found.empty()) return false;
+            wavetools::repairClicks (b, found, sr);
+            fixed = (int) found.size();
+            return true;
+        });
+        clicks.clear();
+        note = done ? juce::String (fixed) + (fixed == 1 ? " click smoothed" : " clicks smoothed") : juce::String ("Nothing to smooth");
+        repaint();
+    }
+    const std::vector<int64_t>& foundClicks() const { return clicks; }
+
+    // Ctrl F: fades with a choice of curve, the curve of a fade already there, and crossfades where pieces meet
+    void showFadeMenu (juce::Component& at)
+    {
+        if (! valid()) return;
+        juce::PopupMenu in, out, inCurve, outCurve, cross;
+        for (int c = 0; c < Take::kCurves; ++c)
+        {
+            in.addItem (Take::curveName (c), [this, c] { edit ([this, c] { doFade (true, c); }); });
+            out.addItem (Take::curveName (c), [this, c] { edit ([this, c] { doFade (false, c); }); });
+            inCurve.addItem (Take::curveName (c), take->fadeIn > 0, take->fadeInCurve == c,
+                             [this, c] { edit ([this, c] { deck.setFades (*track, take, take->fadeIn, take->fadeOut, c, -1); }); });
+            outCurve.addItem (Take::curveName (c), take->fadeOut > 0, take->fadeOutCurve == c,
+                              [this, c] { edit ([this, c] { deck.setFades (*track, take, take->fadeIn, take->fadeOut, -1, c); }); });
+        }
+        const auto [left, right] = joinNear (hasSel() ? (selA + selB) / 2 : deck.transport.position.load());
+        const juce::String len = hasSel() ? juce::String ((double) (selB - selA) / rate() * 1000.0, 0) + " ms (the selection)" : juce::String ("20 ms");
+        for (int c : { 0, 1, 2, 3, 4 })
+            cross.addItem (Take::curveName (c), left != nullptr, false, [this, c] { crossfadeAtJoin (c); });
+        juce::PopupMenu m;
+        m.addSectionHeader ("Fades");
+        m.addSubMenu ("Fade in to the cursor", in);
+        m.addSubMenu ("Fade out from the cursor", out);
+        m.addSubMenu ("Curve of the fade in", inCurve, take->fadeIn > 0);
+        m.addSubMenu ("Curve of the fade out", outCurve, take->fadeOut > 0);
+        m.addItem ("Remove both fades", take->fadeIn > 0 || take->fadeOut > 0, false, [this] { edit ([this] { deck.setFades (*track, take, 0, 0); }); });
+        m.addSeparator();
+        m.addSubMenu ("Crossfade where two pieces meet, " + len, cross, left != nullptr);
+        if (left == nullptr) m.addItem ("(put the cursor or a selection on a join between two pieces to crossfade it)", false, false, [] {});
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&at));
+    }
+
+    // two pieces of the track that meet (end to start, within 2 ms) nearest to `at`, within 250 ms of it
+    std::pair<const Take*, const Take*> joinNear (int64_t at) const
+    {
+        if (track == nullptr) return { nullptr, nullptr };
+        const Take* l = nullptr; const Take* r = nullptr;
+        int64_t best = (int64_t) (rate() * 0.25);
+        const int64_t tol = (int64_t) (rate() * 0.002);
+        for (auto& a : track->takes->takes)
+            for (auto& b : track->takes->takes)
+                if (a != b && std::abs (a->end() - b->start) <= tol && b->start > a->start)
+                    if (const int64_t d = std::abs (b->start - at); d < best) { best = d; l = a.get(); r = b.get(); }
+        return { l, r };
+    }
+    void crossfadeAtJoin (int curve)
+    {
+        if (! valid()) return;
+        const auto [l, r] = joinNear (hasSel() ? (selA + selB) / 2 : deck.transport.position.load());
+        if (l == nullptr) return;
+        const int64_t len = hasSel() ? selB - selA : (int64_t) (rate() * 0.02);
+        const int64_t at = r->start;
+        const auto f = r->file;
+        const int64_t made = deck.crossfade (*track, l, r, len, curve);
+        file = f; refind (at); selA = selB = -1;
+        note = made > 0 ? "Crossfade of " + juce::String ((double) made / rate() * 1000.0, 1) + " ms" : juce::String ("No recording to spare at that join for a crossfade");
+        repaint();
+    }
 
 private:
     static constexpr int kBar = 34, kRuler = 18;
@@ -233,12 +372,29 @@ private:
     bool extend = false, dirty = true;
     juce::AudioFormatManager formats;
     juce::AudioThumbnailCache thumbCache { 4 };
-    std::unique_ptr<juce::AudioThumbnail> thumb;
-    std::unique_ptr<juce::AudioFormatReader> reader;
+    // every recording on the track, opened once: its overview and a reader for close-ups
+    struct Source { std::unique_ptr<juce::AudioThumbnail> thumb; std::unique_ptr<juce::AudioFormatReader> reader; };
+    std::map<juce::String, Source> sources;
+    juce::AudioThumbnail* thumb = nullptr;      // the take being edited's
+    juce::AudioFormatReader* reader = nullptr;
+    Source& sourceFor (const juce::File& f)
+    {
+        auto& src = sources[f.getFullPathName()];
+        if (src.thumb == nullptr)
+        {
+            src.thumb = std::make_unique<juce::AudioThumbnail> (128, formats, thumbCache);
+            src.thumb->setSource (new juce::FileInputSource (f));
+            src.reader.reset (formats.createReaderFor (f));
+        }
+        return src;
+    }
     juce::Image cache;
     juce::TextButton splitB { "Split" }, trimB { "Trim" }, cutB { "Cut" }, silenceB { "Silence" }, fadeInB { "Fade in" },
                      fadeOutB { "Fade out" }, normB { "Normalize" }, rangeB { "Set render range" }, playB { "Play" },
-                     fitB { "Whole take" }, zoomSelB { "Zoom selection" };
+                     fitB { "Whole take" }, zoomSelB { "Zoom selection" }, reverseB { "Reverse" }, findB { "Find clicks" },
+                     repairB { "Repair clicks" }, smoothB { "Smooth" };
+    std::vector<int64_t> clicks;   // found by Find clicks, on the tape's timeline
+    juce::String note;             // what the last tool did
     juce::Slider gain;
     juce::Label gainLabel;
 
@@ -312,18 +468,18 @@ private:
         selA = selB = -1;
     }
 
-    void doFade (bool in)
+    void doFade (bool in, int curve)
     {
         const int64_t cur = deck.transport.position.load();
         if (in)
         {
             const int64_t to = hasSel() ? selB : cur;
-            deck.setFades (*track, take, std::max<int64_t> (0, to - take->start), take->fadeOut);
+            deck.setFades (*track, take, std::max<int64_t> (0, to - take->start), take->fadeOut, curve, -1);
         }
         else
         {
             const int64_t from = hasSel() ? selA : cur;
-            deck.setFades (*track, take, take->fadeIn, std::max<int64_t> (0, take->end() - from));
+            deck.setFades (*track, take, take->fadeIn, std::max<int64_t> (0, take->end() - from), -1, curve);
         }
     }
 
@@ -345,6 +501,16 @@ private:
     }
     void doNormalize()
     {
+        if (hasSel())   // just the selection: it becomes its own piece, with its own gain
+        {
+            const int64_t a = std::max (selA, take->start), b = std::min (selB, take->end());
+            deck.split (*track, take, b);
+            refind (a);
+            if (take == nullptr) return;
+            deck.split (*track, take, a);
+            refind (a);
+            if (take == nullptr) return;
+        }
         const float peak = peakOfTake();
         if (peak <= 1e-6f) return;
         deck.setGain (*track, take, juce::Decibels::decibelsToGain (-0.3f) / peak);
@@ -360,6 +526,68 @@ private:
     {
         if (take != nullptr && ! gain.isMouseButtonDown())
             gain.setValue (juce::Decibels::gainToDecibels (take->gain, -24.0f), juce::dontSendNotification);
+    }
+
+    // the part the tools work on: the selection, or the whole take
+    std::pair<int64_t, int64_t> range() const
+    {
+        if (hasSel()) return { std::max (selA, take->start), std::min (selB, take->end()) };
+        return { take->start, take->end() };
+    }
+    bool readRange (int64_t a, int64_t b, juce::AudioBuffer<float>& buf, double& sr)
+    {
+        std::unique_ptr<juce::AudioFormatReader> rd (formats.createReaderFor (take->file));
+        if (rd == nullptr || b - a < 4) return false;
+        const int n = (int) std::min<int64_t> (b - a, 1 << 28);
+        buf.setSize ((int) std::max (1u, rd->numChannels), n);
+        rd->read (&buf, 0, n, take->offset + (a - take->start), true, true);
+        sr = rd->sampleRate > 0 ? rd->sampleRate : rate();
+        return true;
+    }
+
+    // the range through fn, written to a new WAV beside the take's and put on the reel in its place (one undo step)
+    template <class F> bool processAudio (const juce::String& what, F&& fn)
+    {
+        if (! valid() || deck.isRecording()) return false;
+        const auto [a, b] = range();
+        juce::AudioBuffer<float> buf;
+        double sr = 0;
+        if (! readRange (a, b, buf, sr)) return false;
+        if (! fn (buf, sr)) return false;
+        int bits = 24;
+        if (std::unique_ptr<juce::AudioFormatReader> rd { formats.createReaderFor (take->file) }; rd != nullptr && (rd->bitsPerSample == 16 || rd->bitsPerSample == 32))
+            bits = (int) rd->bitsPerSample;
+        const auto out = take->file.getParentDirectory().getNonexistentChildFile (take->file.getFileNameWithoutExtension() + " " + what, ".wav", true);
+        {
+            juce::WavAudioFormat wav;
+            auto os = std::make_unique<juce::FileOutputStream> (out);
+            if (! os->openedOk()) return false;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), sr, (unsigned int) buf.getNumChannels(), bits, {}, 0));
+            if (w == nullptr) return false;
+            os.release();
+            w->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+        }
+        auto fresh = deck.restoreTake (out, a, 0, buf.getNumSamples(), 0, 0, false);
+        if (fresh == nullptr) return false;
+        fresh->gain = take->gain;
+        fresh->muted = take->muted.load();
+        if (a == take->start && b == take->end()) { fresh->fadeIn = take->fadeIn; fresh->fadeOut = take->fadeOut; }
+        else
+        {
+            deck.split (*track, take, b);
+            refind (a);
+            if (take == nullptr) return false;
+            deck.split (*track, take, a);
+            refind (a);
+            if (take == nullptr) return false;
+        }
+        deck.replaceTake (*track, take, { fresh });
+        file = out;
+        refind (a);
+        if (take != nullptr) openFile();
+        dirty = true;
+        repaint();
+        return true;
     }
 
     void selectionToRange()
@@ -395,13 +623,8 @@ private:
     void openFile()
     {
         if (take == nullptr) return;
-        if (thumb == nullptr || thumbFile != take->file)
-        {
-            thumbFile = take->file;
-            thumb = std::make_unique<juce::AudioThumbnail> (128, formats, thumbCache);
-            thumb->setSource (new juce::FileInputSource (take->file));
-            reader.reset (formats.createReaderFor (take->file));
-        }
+        auto& src = sourceFor (take->file);
+        thumbFile = take->file; thumb = src.thumb.get(); reader = src.reader.get();
         if (onTitle) onTitle (take->file.getFileNameWithoutExtension());
     }
     juce::File thumbFile;
@@ -410,7 +633,10 @@ private:
     void drawPiece (juce::Graphics& g, const Take& t, bool focus)
     {
         const auto w = waveArea();
-        const int chans = std::max (1, reader != nullptr ? (int) reader->numChannels : thumb->getNumChannels());
+        auto& src = sourceFor (t.file);
+        auto* th = src.thumb.get();
+        auto* rd = src.reader.get();
+        const int chans = std::max (1, rd != nullptr ? (int) rd->numChannels : th->getNumChannels());
         const double sr = rate();
         auto local = [&] (int64_t s) { return (float) ((double) (s - v0) / (double) std::max<int64_t> (1, v1 - v0) * w.getWidth()); };
         const float tx0 = std::max (0.0f, local (t.start)), tx1 = std::min ((float) w.getWidth(), local (t.end()));
@@ -419,7 +645,6 @@ private:
         g.setColour (muted ? juce::Colour (0xff2a2c30) : focus ? juce::Colour (0xff1f3550) : juce::Colour (0xff23303d));
         g.fillRect (tx0, 0.0f, tx1 - tx0, (float) w.getHeight());
         if (! focus) { g.setColour (juce::Colour (0xff3a4552)); g.drawRect (tx0, 0.0f, tx1 - tx0, (float) w.getHeight(), 1.0f); }
-        if (t.file != thumbFile) return;   // another recording: just its block
         const float laneH = (float) w.getHeight() / (float) chans;
         const juce::Colour wave = muted ? juce::Colour (0xff6f767e) : focus ? juce::Colour (0xff7fb6ff) : juce::Colour (0xff56708e);
         const double spp = (double) (v1 - v0) / std::max (1, w.getWidth());
@@ -431,15 +656,15 @@ private:
             auto lane = juce::Rectangle<float> (tx0, laneH * (float) c, tx1 - tx0, laneH).reduced (0, 3);
             g.setColour (juce::Colour (0x30ffffff)); g.drawHorizontalLine ((int) lane.getCentreY(), tx0, tx1);
             g.setColour (wave);
-            if (spp >= 128.0 || reader == nullptr)
-                thumb->drawChannel (g, lane.toNearestInt(), (double) f0 / sr, (double) f1 / sr, c, k);
+            if (spp >= 128.0 || rd == nullptr)
+                th->drawChannel (g, lane.toNearestInt(), (double) f0 / sr, (double) f1 / sr, c, k);
             else
             {
                 // close up: the samples themselves
                 const int n = (int) std::min<int64_t> (f1 - f0, 1 << 22);
                 if (n <= 0) continue;
-                juce::AudioBuffer<float> b ((int) reader->numChannels, n);
-                reader->read (&b, 0, n, f0, true, true);
+                juce::AudioBuffer<float> b ((int) rd->numChannels, n);
+                rd->read (&b, 0, n, f0, true, true);
                 const float* x = b.getReadPointer (std::min (c, b.getNumChannels() - 1));
                 const float mid = lane.getCentreY(), half = lane.getHeight() * 0.5f;
                 if (spp < 1.5)
@@ -474,8 +699,6 @@ private:
         juce::Graphics g (cache);
         g.fillAll (juce::Colour (0xff1a1c1f));
         if (take == nullptr || thumb == nullptr) return;
-        const int chans = std::max (1, reader != nullptr ? (int) reader->numChannels : thumb->getNumChannels());
-        const double sr = rate();
         auto local = [&] (int64_t s) { return (float) ((double) (s - v0) / (double) std::max<int64_t> (1, v1 - v0) * w.getWidth()); };
         const float tx0 = std::max (0.0f, local (take->start)), tx1 = std::min ((float) w.getWidth(), local (take->end()));
         // the other pieces on the track, dimmer (a click on one edits it), then this take on top
@@ -520,7 +743,8 @@ private:
         // an undo or an edit on the reel replaced the take: find it again
         if (track != nullptr && ! valid()) { refind (lastStart); repaint(); }
         else if (take != nullptr && (take->start != lastStart || take->end() != lastEnd)) { remember(); dirty = true; repaint(); }
-        if (thumb != nullptr && ! thumb->isFullyLoaded()) { dirty = true; repaint(); }
+        for (auto& [path, src] : sources)
+            if (src.thumb != nullptr && ! src.thumb->isFullyLoaded()) { dirty = true; repaint(); break; }
         if (deck.isRolling()) repaint();
     }
 };

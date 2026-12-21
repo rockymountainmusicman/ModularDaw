@@ -10,7 +10,8 @@ class Splash final : public juce::Component, private juce::Timer
 public:
     Splash()
     {
-        mdaw = juce::ImageCache::getFromMemory (MdawAssets::splashmdaw_jpg, MdawAssets::splashmdaw_jpgSize);
+        mdaw = edition::ridgeline ? juce::ImageCache::getFromMemory (MdawAssets::splashridgeline_jpg, MdawAssets::splashridgeline_jpgSize)
+                                   : juce::ImageCache::getFromMemory (MdawAssets::splashmdaw_jpg, MdawAssets::splashmdaw_jpgSize);
         ufx = juce::ImageCache::getFromMemory (MdawAssets::splashufx_jpg, MdawAssets::splashufx_jpgSize);
         setSize (760, 480);
         addToDesktop (juce::ComponentPeer::windowIsTemporary);

@@ -4,12 +4,13 @@
 // app's data folder, and say so at the next start. Most crashes in a host come from a plugin, and the backtrace names
 // the module (the plugin's .vst3 or the app) that crashed.
 #include <juce_core/juce_core.h>
+#include "Edition.h"
 #include <atomic>
 #include <cstring>
 
 namespace crashlog
 {
-    inline juce::File folder() { return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio/Modular DAW"); }
+    inline juce::File folder() { return edition::dataFolder(); }
     inline juce::File file() { return folder().getChildFile ("crash.txt"); }
 
     inline char stepText[512] {};
@@ -26,7 +27,7 @@ namespace crashlog
     inline void handler (void*)
     {
         juce::String text;
-        text << "Modular DAW crashed at " << juce::Time::getCurrentTime().toString (true, true) << "\n"
+        text << edition::name() << " crashed at " << juce::Time::getCurrentTime().toString (true, true) << "\n"
              << "Last step: " << (stepText[0] != 0 ? stepText : "(none)") << "\n\n"
              << juce::SystemStats::getStackBacktrace();
         folder().createDirectory();

@@ -534,11 +534,11 @@ public:
         latencyB.setTooltip ("Latency correction: measure the interface's round trip, check the plugins' latency");
         latencyB.onClick = [this] { latencyMenu(); };
         addAndMakeVisible (latencyB);
-        desktopB.setTooltip ("Show the desktop: hides Modular DAW and its backdrop until you click it on the taskbar");
+        desktopB.setTooltip (juce::String ("Show the desktop: hides ") + edition::name() + " and its backdrop until you click it on the taskbar");
         desktopB.onClick = [this] { if (onShowDesktop) onShowDesktop(); };
         addAndMakeVisible (desktopB);
         backdropB.setClickingTogglesState (true);
-        backdropB.setTooltip ("The Modular DAW backdrop: covers the desktop behind the app's windows");
+        backdropB.setTooltip (juce::String ("The ") + edition::name() + " backdrop: covers the desktop behind the app's windows");
         backdropB.onClick = [this] { if (onBackdrop) onBackdrop (backdropB.getToggleState()); };
         juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)]
         {
@@ -569,7 +569,7 @@ public:
         juce::MessageManager::callAsync ([this] { setZoom (loadZoom()); });
         for (auto* b : { &settings, &addSection }) addAndMakeVisible (*b);
         for (auto* l : { &status, &brand }) { l->setColour (juce::Label::textColourId, juce::Colour (0xffb8bec6)); addAndMakeVisible (*l); }
-        brand.setText ("Modular DAW  by uFx Audio", juce::dontSendNotification);
+        brand.setText (juce::String (edition::name()) + "  by uFx Audio", juce::dontSendNotification);
         brand.setFont (juce::FontOptions (16.0f, juce::Font::bold));
 
         patchbay = std::make_unique<PatchbayView> (console);
@@ -763,7 +763,7 @@ private:
         lastSave = juce::Time::getMillisecondCounter();
         addRecent (sessionFile);
         flash ("Saved " + sessionFile.getParentDirectory().getFileName());
-        if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + sessionFile.getParentDirectory().getFileName());
+        if (auto* w = getTopLevelComponent()) w->setName (edition::title() + " - " + sessionFile.getParentDirectory().getFileName());
     }
 
     // ---- the File menu ----
@@ -802,6 +802,9 @@ private:
         m.addItem ("Save    Ctrl S", [this] { saveSession(); });
         m.addItem ("Save as...    Ctrl Shift S", [this] { saveSessionAs(); });
         m.addItem ("Show the session folder", sessionFile.existsAsFile(), false, [this] { sessionFile.revealToUser(); });
+        m.addSeparator();
+        m.addItem ("Clean up unused recordings...", [this] { cleanUpRecordings(); });
+        m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });
         m.addSeparator();
         m.addItem ("Bounce...", [this] { bounceMenu(); });
         m.addSeparator();
@@ -852,14 +855,14 @@ private:
         structureChanged();
         masterFader.setValue (console.master->faderDb.load(), juce::dontSendNotification);
         busComp->refresh();
-        if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio");
+        if (auto* w = getTopLevelComponent()) w->setName (edition::title());
         flash ("New project");
     }
 
     void saveSessionAs()
     {
         if (console.deck.isRecording()) { info ("Save as", "Stop recording before saving."); return; }
-        const auto start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Modular DAW/Sessions");
+        const auto start = edition::documents().getChildFile ("Sessions");
         start.createDirectory();
         sessionChooser = std::make_unique<juce::FileChooser> ("Save the session as (type a name for its new folder)", start.getChildFile ("New session"), "*");
         sessionChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
@@ -880,8 +883,65 @@ private:
             lastSave = juce::Time::getMillisecondCounter();
             structureChanged();
             flash ("Saved as " + dir.getFileName() + " (you are working in the new session now)");
-            if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + dir.getFileName());
+            if (auto* w = getTopLevelComponent()) w->setName (edition::title() + " - " + dir.getFileName());
             if (! warnings.isEmpty()) info ("Saved as, with problems", warnings.joinIntoString ("\n"));
+        });
+    }
+
+    // Clean up: recordings in the reel folder that no take uses (now, or after an undo or redo) go to the Recycle Bin,
+    // after a yes. They can be brought back from there.
+    void cleanUpRecordings()
+    {
+        if (console.deck.isRecording()) { info ("Clean up", "Stop recording first."); return; }
+        const auto unused = session::unusedRecordings (console);
+        if (unused.isEmpty()) { info ("Clean up", "Every recording in the reel folder is in use. Nothing to clean up."); return; }
+        juce::int64 bytes = 0;
+        for (auto& f : unused) bytes += f.getSize();
+        juce::String list;
+        for (int i = 0; i < std::min (12, unused.size()); ++i) list << "\n  " << unused[i].getFileName();
+        if (unused.size() > 12) list << "\n  ... and " << (unused.size() - 12) << " more";
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Clean up unused recordings",
+            juce::String (unused.size()) + (unused.size() == 1 ? " recording" : " recordings") + " (" + juce::File::descriptionOfSizeInBytes (bytes)
+                + ") in " + console.deck.reelFolder().getFileName() + " are not used by any take, or by any step you could undo or redo:" + list
+                + "\n\nMove them to the Recycle Bin? You can restore them from there.",
+            "Move to the Recycle Bin", "Cancel", this,
+            juce::ModalCallbackFunction::create ([this, unused] (int r)
+            {
+                if (r == 0) return;
+                int moved = 0;
+                for (auto& f : unused)
+                {
+                    if (console.deck.filesInUse().count (f.getFullPathName()) != 0) continue;   // used again since the question
+                    if (f.moveToTrash()) ++moved;
+                }
+                flash (juce::String (moved) + (moved == 1 ? " unused recording" : " unused recordings") + " moved to the Recycle Bin");
+            }));
+    }
+
+    // Export: the project with only what it uses, in a new folder of its own (to move to another computer or archive)
+    void exportProjectFolder()
+    {
+        if (console.deck.isRecording()) { info ("Export", "Stop recording first."); return; }
+        const auto start = edition::documents().getChildFile ("Exports");
+        start.createDirectory();
+        const auto suggested = start.getChildFile ((sessionNamed ? sessionFile.getParentDirectory().getFileName() : juce::String ("Project")) + " export");
+        sessionChooser = std::make_unique<juce::FileChooser> ("Export the project to a new folder (type a name for it)", suggested, "*");
+        sessionChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto picked = fc.getResult();
+            if (picked == juce::File()) return;
+            const auto dir = picked.hasFileExtension ("mdaw") ? picked.getParentDirectory() : picked.withFileExtension ({});
+            juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Export",
+                "Include the bounces (your mixdowns) in the export?", "With bounces", "Without", "Cancel", this,
+                juce::ModalCallbackFunction::create ([this, dir] (int r)
+                {
+                    if (r == 0) return;
+                    flash ("Exporting to " + dir.getFileName() + "...");
+                    juce::String err; int copied = 0;
+                    if (! session::exportProject (console, inserts, dir, r == 1, err, copied)) { info ("Export", err); return; }
+                    flash ("Exported " + juce::String (copied) + " files to " + dir.getFullPathName() + " (you are still working in this session)");
+                    dir.revealToUser();
+                }));
         });
     }
 
@@ -933,7 +993,7 @@ private:
         if (session::save (console, inserts, sessionFile, err))
         {
             flash ("Auto saved at " + juce::Time::getCurrentTime().toString (false, true, false));
-            if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + sessionFile.getParentDirectory().getFileName());
+            if (auto* w = getTopLevelComponent()) w->setName (edition::title() + " - " + sessionFile.getParentDirectory().getFileName());
         }
         else flash ("Auto save failed: " + err);
     }
@@ -941,7 +1001,7 @@ private:
     void openSession()
     {
         if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
-        const auto start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Modular DAW/Sessions");
+        const auto start = edition::documents().getChildFile ("Sessions");
         sessionChooser = std::make_unique<juce::FileChooser> ("Open a session", start, "*.mdaw");
         sessionChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
         {
@@ -962,7 +1022,7 @@ public:
         sessionNamed = true;
         addRecent (f);
         structureChanged();
-        if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + f.getParentDirectory().getFileName());
+        if (auto* w = getTopLevelComponent()) w->setName (edition::title() + " - " + f.getParentDirectory().getFileName());
         if (! warnings.isEmpty()) info ("Opened with problems", warnings.joinIntoString ("\n"));
     }
 private:
@@ -1084,7 +1144,7 @@ private:
     // tab at its top left corner) and drop it on another: in the middle of it they swap places, near its left or
     // right edge it goes in beside it (into that row). The bars between modules drag to share the room, and snap to
     // a quarter, a third, a half... when let go. A module that is hidden or detached leaves its place empty.
-    // kWith500 (InsertHost.h): when false the 500 lunchbox isn't shown or offered; its code and engine slots stay
+    // kWith500 (Edition.h): when false the 500 lunchbox isn't shown or offered; its code and engine slots stay
     enum class Mod { console, mainOut, reel, bay, rack, lunchbox };
     static constexpr std::array<Mod, 6> allMods { Mod::console, Mod::mainOut, Mod::reel, Mod::bay, Mod::rack, Mod::lunchbox };
     static juce::String modName (Mod m)
@@ -1705,7 +1765,7 @@ private:
 
     static juce::File layoutFile()
     {
-        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio/Modular DAW/layout.xml");
+        return edition::dataFolder().getChildFile ("layout.xml");
     }
     static juce::File myLayoutFile() { return layoutFile().getSiblingFile ("layout-mine.xml"); }
 
@@ -2314,7 +2374,7 @@ private:
         if (outs.isEmpty() || ins.isEmpty()) { info ("Latency", "Turn on at least one input and one output in Audio settings first."); return; }
         auto* w = new juce::AlertWindow ("Measure the round trip",
             "Connect the output to the input with a cable (turn speakers and headphones down: it plays a few clicks), or hold a "
-            "mic close to a speaker. Modular DAW plays five short bursts out and listens for them coming back.", juce::MessageBoxIconType::NoIcon);
+            "mic close to a speaker. The app plays five short bursts out and listens for them coming back.", juce::MessageBoxIconType::NoIcon);
         w->addComboBox ("out", outs, "Play out of");
         w->addComboBox ("in", ins, "Listen on");
         if (auto* c = w->getComboBoxComponent ("out")) c->setSelectedItemIndex (0);
@@ -2728,7 +2788,7 @@ private:
 
     static juce::File stateFile()
     {
-        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio/Modular DAW/audio-device.xml");
+        return edition::dataFolder().getChildFile ("audio-device.xml");
     }
 
     std::unique_ptr<juce::XmlElement> loadDeviceState() { return juce::XmlDocument::parse (stateFile()); }

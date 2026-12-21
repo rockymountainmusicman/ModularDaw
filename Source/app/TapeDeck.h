@@ -15,6 +15,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "engine/Graph.h"
 #include "engine/Handoff.h"
+#include "Edition.h"
 #include "Transport.h"
 #include "MidiTrack.h"
 #include "TapeMachine.h"
@@ -22,6 +23,7 @@
 #include <cstring>
 #include <array>
 #include <map>
+#include <set>
 
 
 // A take is a window onto a WAV file: it plays file samples [offset, offset + length) at tape position start, with
@@ -31,6 +33,7 @@ struct Take
     juce::File file;
     int64_t start = 0, offset = 0, length = 0;         // samples
     int64_t fadeIn = 0, fadeOut = 0;                   // samples
+    int fadeInCurve = 0, fadeOutCurve = 0;             // the fades' shapes (fadeShape below)
     float gain = 1.0f;                                 // clip gain (the waveform editor's Gain and Normalize)
     int64_t fileLength = 0;                            // the whole recording, for trims
     std::shared_ptr<juce::AudioFormatReader> reader;   // read-ahead reader (a split half gets its own)
@@ -38,12 +41,32 @@ struct Take
 
     int64_t end() const { return start + length; }
 
-    // gain at tape position p (inside the take), equal-power fades
+    // the fade shapes: 0 equal power (the default), 1 linear, 2 S-curve, 3 fast (most of the change early),
+    // 4 slow (most of it late). x runs 0 to 1 from silence to full level.
+    static constexpr int kCurves = 5;
+    static const char* curveName (int c)
+    {
+        switch (c) { case 1: return "Linear"; case 2: return "S-curve"; case 3: return "Fast"; case 4: return "Slow"; default: return "Equal power"; }
+    }
+    static float fadeShape (int curve, float x)
+    {
+        x = std::clamp (x, 0.0f, 1.0f);
+        switch (curve)
+        {
+            case 1: return x;
+            case 2: return 0.5f - 0.5f * std::cos (3.14159265f * x);
+            case 3: return 1.0f - (1.0f - x) * (1.0f - x);
+            case 4: return x * x;
+            default: return std::sin (1.5707963f * x);
+        }
+    }
+
+    // gain at tape position p (inside the take)
     float gainAt (int64_t p) const
     {
         float g = 1.0f;
-        if (fadeIn > 0 && p - start < fadeIn)  g *= std::sin (1.5707963f * (float) (p - start) / (float) fadeIn);
-        if (fadeOut > 0 && end() - p < fadeOut) g *= std::sin (1.5707963f * (float) (end() - p) / (float) fadeOut);
+        if (fadeIn > 0 && p - start < fadeIn)  g *= fadeShape (fadeInCurve, (float) (p - start) / (float) fadeIn);
+        if (fadeOut > 0 && end() - p < fadeOut) g *= fadeShape (fadeOutCurve, (float) (end() - p) / (float) fadeOut);
         return g;
     }
 };
@@ -272,6 +295,17 @@ public:
     }
     void endEdit() { inEdit = false; }   // the edit is over (the message loop does this itself; tests call it)
 
+    // every recording a take uses now, or would use again after an undo or a redo (full paths)
+    std::set<juce::String> filesInUse() const
+    {
+        std::set<juce::String> in;
+        auto add = [&in] (const std::shared_ptr<TakeList>& l) { if (l != nullptr) for (auto& t : l->takes) in.insert (t->file.getFullPathName()); };
+        for (auto& r : tracks) add (r.track->takes);
+        for (auto* stack : { &undoStack, &redoStack })
+            for (auto& snap : *stack) for (auto& l : snap.tapes) add (l);
+        return in;
+    }
+
     bool canUndo() const { return ! undoStack.empty() && ! isRecording(); }
     bool canRedo() const { return ! redoStack.empty() && ! isRecording(); }
     int undoSteps() const { return (int) undoStack.size(); }
@@ -305,6 +339,7 @@ public:
         auto c = std::make_shared<Take>();
         c->file = t.file; c->start = t.start; c->offset = t.offset; c->length = t.length;
         c->fadeIn = t.fadeIn; c->fadeOut = t.fadeOut; c->fileLength = t.fileLength; c->gain = t.gain;
+        c->fadeInCurve = t.fadeInCurve; c->fadeOutCurve = t.fadeOutCurve;
         c->muted = t.muted.load();
         c->reader = fresh ? openReader (t.file) : t.reader;
         return c;
@@ -389,12 +424,44 @@ public:
         replaceTake (tr, t, { c });
     }
 
-    void setFades (TapeTrack& tr, const Take* t, int64_t in, int64_t outLen)
+    void setFades (TapeTrack& tr, const Take* t, int64_t in, int64_t outLen, int inCurve = -1, int outCurve = -1)
     {
         auto c = copyOf (*t);
         c->fadeIn = std::clamp<int64_t> (in, 0, t->length / 2);
         c->fadeOut = std::clamp<int64_t> (outLen, 0, t->length / 2);
+        if (inCurve >= 0) c->fadeInCurve = std::clamp (inCurve, 0, Take::kCurves - 1);
+        if (outCurve >= 0) c->fadeOutCurve = std::clamp (outCurve, 0, Take::kCurves - 1);
         replaceTake (tr, t, { c });
+    }
+
+    // A crossfade where two pieces meet at `join`: the left one runs on past the join and the right one starts before
+    // it (as far as their recordings allow, up to len / 2 each way), and the right one fades in over the left with the
+    // chosen curve. Returns the overlap it made (0 if neither piece has any recording to spare).
+    int64_t crossfade (TapeTrack& tr, const Take* left, const Take* right, int64_t len, int curve)
+    {
+        const int li = indexOf (tr, left), ri = indexOf (tr, right);
+        if (li < 0 || ri < 0 || left == right || len < 2) return 0;
+        const int64_t join = right->start;
+        const int64_t spareL = left->fileLength - (left->offset + left->length);   // recording after the left piece's end
+        const int64_t spareR = right->offset;                                       // recording before the right piece's start
+        const int64_t half = std::min ({ len / 2, std::max<int64_t> (0, spareL - (left->end() - join)), spareR,
+                                         right->length / 2 });
+        if (half <= 0 && left->end() <= join) return 0;
+        auto l = copyOf (*left), r = copyOf (*right);
+        l->length = (join + half) - l->start;       // the left one plays to the end of the overlap...
+        l->fadeOut = 0;                            // ...at full level, under the right one's fade-in
+        r->start = join - half; r->offset -= half; r->length += half;
+        const int64_t overlap = l->end() - r->start;
+        r->fadeIn = std::clamp<int64_t> (overlap, 0, r->length / 2);
+        r->fadeInCurve = std::clamp (curve, 0, Take::kCurves - 1);
+        // the right one must come after the left in the list, so it plays over it
+        auto list = std::make_shared<TakeList> (*tr.takes);
+        const int first = std::min (li, ri);
+        list->takes.erase (list->takes.begin() + std::max (li, ri));
+        list->takes.erase (list->takes.begin() + first);
+        list->takes.insert (list->takes.begin() + first, { l, r });
+        tr.publish (list);
+        return overlap;
     }
 
     // the furthest point anything is recorded to, in samples
@@ -552,7 +619,7 @@ public:
     void ensureFolder()
     {
         if (folder != juce::File()) return;
-        const auto root = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Modular DAW").getChildFile ("Sessions");
+        const auto root = edition::documents().getChildFile ("Sessions");
         folder = root.getChildFile (juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S")).getChildFile ("Reel 1");
         folder.createDirectory();
     }

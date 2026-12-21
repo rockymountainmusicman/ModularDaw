@@ -1,8 +1,7 @@
 #pragma once
 
-// The 500 lunchbox and its modules are left out of this build (the code stays). Set this to true to bring them back.
-inline constexpr bool kWith500 = false;
 #include "DarkTitle.h"
+#include "Edition.h"
 
 // Loads VST3 plugins, NAM captures and IRs into insert slots, and shows their editors and settings.
 // Plugins you have loaded once are remembered (AppData/uFx Audio/Modular DAW/plugins.xml) and listed in the slot menu.
@@ -266,7 +265,7 @@ private:
 
     static juce::File dataFolder()
     {
-        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio/Modular DAW");
+        return edition::dataFolder();
     }
     static juce::File knownFile() { return dataFolder().getChildFile ("plugins.xml"); }
 

@@ -7,7 +7,7 @@
 class ModularDawApp final : public juce::JUCEApplication
 {
 public:
-    const juce::String getApplicationName() override    { return "Modular DAW"; }
+    const juce::String getApplicationName() override    { return edition::name(); }
     const juce::String getApplicationVersion() override { return MDAW_VERSION; }
     bool moreThanOneInstanceAllowed() override          { return false; }
 
@@ -48,7 +48,7 @@ private:
     struct Window final : juce::DocumentWindow
     {
         void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
-        Window() : DocumentWindow ("Modular DAW by uFx Audio", juce::Colour (0xff1b1d20), allButtons)
+        Window() : DocumentWindow (edition::title(), juce::Colour (0xff1b1d20), allButtons)
         {
             setUsingNativeTitleBar (true);
             auto* main = new MainComponent();

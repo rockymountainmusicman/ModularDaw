@@ -6,6 +6,7 @@
 // When the app's windows are all minimised the wall shows a panel to bring them back or step out to the desktop, and
 // a click anywhere on it brings them back too, so the wall can never leave you stuck (it covers the taskbar).
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Edition.h"
 
 class Backdrop final : public juce::Component
 {
@@ -18,7 +19,7 @@ public:
         setOpaque (true);
         setBounds (screen);
         setWantsKeyboardFocus (true);
-        restoreB.setButtonText ("Bring Modular DAW back");
+        restoreB.setButtonText (juce::String ("Bring ") + edition::name() + " back");
         restoreB.onClick = [this] { if (onRestore) onRestore(); };
         desktopB.setButtonText ("Show the desktop");
         desktopB.onClick = [this] { if (onShowDesktop) onShowDesktop(); };
@@ -67,7 +68,7 @@ public:
             g.setColour (juce::Colour (0xff3a7bd5)); g.drawRoundedRectangle (r, 10.0f, 1.5f);
             g.setColour (juce::Colour (0xffe8ebef));
             g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
-            g.drawText ("Modular DAW is minimised", r.withHeight (44).translated (0, 14), juce::Justification::centred);
+            g.drawText (juce::String (edition::name()) + " is minimised", r.withHeight (44).translated (0, 14), juce::Justification::centred);
             g.setColour (juce::Colour (0xff8e959d));
             g.setFont (juce::FontOptions (12.5f));
             g.drawText ("Click anywhere or press Enter to bring it back, Esc for the desktop", r.withHeight (20).translated (0, 52), juce::Justification::centred);
@@ -79,7 +80,7 @@ public:
 
     static juce::File settingFile()
     {
-        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio/Modular DAW/backdrop.txt");
+        return edition::dataFolder().getChildFile ("backdrop.txt");
     }
     static bool enabled() { auto f = settingFile(); return ! f.existsAsFile() || f.loadFileAsString().trim() != "off"; }
     static void setEnabled (bool on) { settingFile().getParentDirectory().createDirectory(); settingFile().replaceWithText (on ? "on" : "off"); }

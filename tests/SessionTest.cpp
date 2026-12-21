@@ -1059,6 +1059,138 @@ static void waveEditing (const juce::File& dir)
     std::printf ("wave editor: cut, silence, fade, normalize to gain %.3f\n", g);
 }
 
+// a mono 32-bit WAV from a function of the sample index
+template <class F> static juce::File writeWavOf (const juce::File& f, int samples, F&& fn)
+{
+    juce::WavAudioFormat fmt;
+    f.deleteFile();
+    std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (f.createOutputStream().release(), 48000.0, 1, 32, {}, 0));
+    juce::AudioBuffer<float> b (1, samples);
+    for (int i = 0; i < samples; ++i) b.setSample (0, i, fn (i));
+    w->writeFromAudioSampleBuffer (b, 0, samples);
+    return f;
+}
+static float sampleOf (const Take& t, int64_t at)   // what the take holds at tape position `at`
+{
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (t.file));
+    juce::AudioBuffer<float> b (1, 1);
+    r->read (&b, 0, 1, t.offset + (at - t.start), true, false);
+    return b.getSample (0, 0);
+}
+
+// the waveform editor's sound tools: clicks found and repaired, reverse, fade curves and crossfades
+static void waveTools (const juce::File& dir)
+{
+    const double sr = 48000.0;
+    {
+        juce::AudioBuffer<float> b (1, 48000);
+        for (int i = 0; i < 48000; ++i) b.setSample (0, i, 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * i / sr));
+        for (int at : { 9000, 21000, 37000 }) b.setSample (0, at, b.getSample (0, at) + 0.6f);
+        auto found = wavetools::findClicks (b, sr);
+        CHECK (found.size() == 3, "three clicks found (%d)", (int) found.size());
+        bool near = found.size() == 3;
+        for (size_t i = 0; i < found.size() && i < 3; ++i) near = near && std::abs (found[i] - std::array<int, 3> { 9000, 21000, 37000 }[i]) < 4;
+        CHECK (near, "the clicks are found where they are");
+        wavetools::repairClicks (b, found, sr);
+        CHECK (wavetools::findClicks (b, sr).empty(), "none left after the repair");
+        CHECK (std::abs (b.getSample (0, 21000) - 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 220.0 * 21000 / sr)) < 0.02f, "the repair follows the music");
+        juce::AudioBuffer<float> clean (1, 48000);
+        for (int i = 0; i < 48000; ++i) clean.setSample (0, i, 0.5f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * i / sr) * (float) (std::min (1.0, (i % 12000) / 96.0) * std::exp (-(i % 12000) / 3000.0)));   // hits with a 2 ms attack
+        CHECK (wavetools::findClicks (clean, sr).empty(), "clean music has no clicks");
+    }
+    const auto f = writeWavOf (dir.getChildFile ("Reel 1/ramp.wav"), 96000, [] (int i) { return (float) i / 96000.0f; });
+    InsertHost host; Console c;
+    c.engine.prepare (sr, 256);
+    c.deck.transport.sampleRate = sr;
+    c.deck.setFolder (dir.getChildFile ("Reel 1"));
+    auto& tr = *c.sections[0].channels[0].tape;
+    auto list = std::make_shared<TakeList>(); list->takes.push_back (c.deck.restoreTake (f, 0, 0, 96000, 0, 0, false)); tr.publish (list);
+    c.deck.endEdit();
+    WaveEditor ed (c.deck);
+    ed.setSize (900, 300);
+    ed.show (&tr, tr.takes->takes[0].get());
+    const int before = c.deck.undoSteps();
+    ed.select (24000, 48000);
+    ed.reverseSelection();
+    c.deck.endEdit();
+    CHECK (tr.takes->takes.size() == 3, "reverse makes the selection its own piece (%d)", (int) tr.takes->takes.size());
+    CHECK (c.deck.undoSteps() == before + 1, "reverse is one undo step");
+    const Take* mid = tr.takes->takes.size() == 3 ? tr.takes->takes[1].get() : nullptr;
+    CHECK (mid != nullptr && mid->file != f && mid->start == 24000 && mid->length == 24000, "the reversed part is a new recording in place");
+    if (mid != nullptr)
+    {
+        CHECK (std::abs (sampleOf (*mid, 24000 + 500) - (47999 - 500) / 96000.0f) < 1e-3f, "and it runs backwards (%g)", sampleOf (*mid, 24500));
+        CHECK (f.existsAsFile() && std::abs (sampleOf (*tr.takes->takes[0], 1000) - 1000 / 96000.0f) < 1e-5f, "the original recording is untouched");
+    }
+    CHECK (c.deck.undo() && tr.takes->takes.size() == 1 && tr.takes->takes[0]->file == f, "undo brings the original back");
+    // a crossfade where two pieces meet
+    c.deck.split (tr, tr.takes->takes[0].get(), 48000);
+    c.deck.endEdit();
+    ed.show (&tr, tr.takes->takes[0].get());
+    ed.select (-1, -1);
+    c.deck.locate (48000);
+    ed.crossfadeAtJoin (2);
+    c.deck.endEdit();
+    const auto& tk = tr.takes->takes;
+    CHECK (tk.size() == 2 && tk[0]->end() == 48480 && tk[1]->start == 47520, "the crossfade overlaps the pieces by 20 ms (%lld, %lld)",
+           tk.empty() ? 0LL : (long long) tk[0]->end(), tk.size() < 2 ? 0LL : (long long) tk[1]->start);
+    CHECK (tk.size() == 2 && tk[1]->fadeIn == 960 && tk[1]->fadeInCurve == 2 && tk[0]->fadeOut == 0, "the right piece fades in over the left with the S-curve");
+    CHECK (tk.size() == 2 && std::abs (sampleOf (*tk[1], 47600) - 47600 / 96000.0f) < 1e-5f, "it plays the same recording before the join");
+    // curves are saved with the session
+    c.deck.setFades (tr, tk[0].get(), 4800, 0, 3, -1);
+    c.deck.endEdit();
+    juce::String err;
+    const auto file = dir.getChildFile ("wave-tools.mdaw");
+    CHECK (session::save (c, host, file, err), "saved: %s", err.toRawUTF8());
+    InsertHost host2; Console d; juce::StringArray warn; juce::String e2;
+    d.engine.prepare (sr, 256);
+    CHECK (session::load (d, host2, file, e2, warn), "opened: %s", e2.toRawUTF8());
+    const auto& lt = d.sections[0].channels[0].tape->takes->takes;
+    CHECK (lt.size() == 2 && lt[0]->fadeInCurve == 3 && lt[1]->fadeInCurve == 2, "the fade curves come back from the session");
+    CHECK (std::abs (Take::fadeShape (1, 0.25f) - 0.25f) < 1e-6f && std::abs (Take::fadeShape (2, 0.5f) - 0.5f) < 1e-6f && Take::fadeShape (3, 0.5f) > 0.7f && Take::fadeShape (4, 0.5f) < 0.3f,
+           "the curve shapes");
+    std::printf ("wave tools: clicks found and repaired, reverse, crossfade, fade curves\n");
+}
+
+// File > Clean up and Export: what is unused, and a project folder that stands on its own
+static void cleanupAndExport (const juce::File& dir)
+{
+    const auto root = dir.getChildFile ("cleanup");
+    root.deleteRecursively();
+    const auto reel = root.getChildFile ("Proj/Reel 1");
+    reel.createDirectory();
+    const auto used = writeWav (reel.getChildFile ("used.wav"), 4800, 0.2f);
+    const auto spare = writeWav (reel.getChildFile ("spare.wav"), 4800, 0.2f);
+    const auto undoOnly = writeWav (reel.getChildFile ("undo only.wav"), 4800, 0.2f);
+    root.getChildFile ("Elsewhere").createDirectory();
+    const auto outside = writeWav (root.getChildFile ("Elsewhere/dropped.wav"), 4800, 0.3f);
+    InsertHost host; Console c;
+    c.engine.prepare (48000.0, 256);
+    c.deck.setFolder (reel);
+    auto& tr = *c.sections[0].channels[0].tape;
+    auto list = std::make_shared<TakeList>();
+    list->takes.push_back (c.deck.restoreTake (undoOnly, 0, 0, 4800, 0, 0, false));
+    tr.publish (list);
+    c.deck.endEdit();
+    c.deck.replaceTake (tr, tr.takes->takes[0].get(), { c.deck.restoreTake (used, 0, 0, 4800, 0, 0, false), c.deck.restoreTake (outside, 9600, 0, 4800, 0, 0, false) });
+    c.deck.endEdit();
+    const auto unused = session::unusedRecordings (c);
+    CHECK (unused.size() == 1 && unused[0] == spare, "only the recording nothing uses is offered for clean up (%d)", unused.size());
+    juce::String err; int copied = 0;
+    const auto out = root.getChildFile ("Exported");
+    CHECK (session::exportProject (c, host, out, false, err, copied), "export: %s", err.toRawUTF8());
+    CHECK (out.getChildFile ("Reel 1/used.wav").existsAsFile() && out.getChildFile ("Imported/dropped.wav").existsAsFile(), "the used takes are copied, the dropped-in one to Imported");
+    CHECK (! out.getChildFile ("Reel 1/spare.wav").exists() && ! out.getChildFile ("Reel 1/undo only.wav").exists(), "unused recordings stay behind");
+    CHECK (copied == 2, "two files copied (%d)", copied);
+    InsertHost host2; Console d; juce::StringArray warn; juce::String e2;
+    d.engine.prepare (48000.0, 256);
+    CHECK (session::load (d, host2, out.getChildFile (session::kFileName), e2, warn) && warn.isEmpty(), "the export opens on its own: %s %s", e2.toRawUTF8(), warn.joinIntoString (", ").toRawUTF8());
+    const auto& lt = d.sections[0].channels[0].tape->takes->takes;
+    CHECK (lt.size() == 2 && lt[1]->file.isAChildOf (out), "and its takes point inside the export");
+    std::printf ("clean up and export: 1 unused, %d files exported\n", copied);
+}
+
 static void fiveHundredAndTape (const juce::File& dir)
 {
     const int n = 48000;
@@ -1257,6 +1389,8 @@ int main()
     fiveHundredAndTape (dir);
     grooveTools (dir);
     waveEditing (dir);
+    waveTools (dir);
+    cleanupAndExport (dir);
     consoleUndo (take);
     latencyCorrection (dir);
     dir.deleteRecursively();

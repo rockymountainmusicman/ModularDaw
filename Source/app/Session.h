@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 
 // Sessions: one folder per session, with Session.mdaw (XML), Reel 1 (the takes) and Assets (copies of NAM and IR files).
 // A session holds the sections and every control on every strip, the inserts (VST3 with their state), the bus
@@ -166,6 +167,8 @@ namespace session
                     tx->setAttribute ("fadeIn", juce::String (t->fadeIn)); tx->setAttribute ("fadeOut", juce::String (t->fadeOut));
                     tx->setAttribute ("muted", t->muted.load());
                     if (t->gain != 1.0f) tx->setAttribute ("gain", (double) t->gain);
+                    if (t->fadeInCurve != 0) tx->setAttribute ("fadeInCurve", t->fadeInCurve);
+                    if (t->fadeOutCurve != 0) tx->setAttribute ("fadeOutCurve", t->fadeOutCurve);
                 }
             }
         }
@@ -278,6 +281,74 @@ namespace session
         return true;
     }
 
+    // ---- project cleanup and export ----
+
+    inline bool isAudioFile (const juce::File& f) { return f.hasFileExtension ("wav;aif;aiff;flac;w64"); }
+
+    // Recordings in the session's reel folder that nothing uses: not a take on the reel, and not one an undo or a redo
+    // would bring back. (Frozen renders, bounces and assets are left alone.)
+    inline juce::Array<juce::File> unusedRecordings (Console& c)
+    {
+        juce::Array<juce::File> out;
+        const auto reel = c.deck.reelFolder();
+        if (! reel.isDirectory()) return out;
+        const auto used = c.deck.filesInUse();
+        for (auto& f : reel.findChildFiles (juce::File::findFiles, false))
+            if (isAudioFile (f) && used.count (f.getFullPathName()) == 0) out.add (f);
+        return out;
+    }
+
+    // Export: the whole project into a new folder that stands on its own. Only what the session uses is copied: the
+    // takes on the reel (also ones dropped in from other folders, which go in "Imported"), frozen renders, and the NAM
+    // and IR files, plus the bounces if asked. Unused recordings stay behind. The session keeps working where it is.
+    inline bool exportProject (Console& c, InsertHost& host, const juce::File& newDir, bool withBounces, juce::String& err, int& copied)
+    {
+        copied = 0;
+        const auto oldDir = folderFor (c);
+        if (newDir == oldDir || newDir.isAChildOf (oldDir)) { err = "Choose a folder outside the current session's folder."; return false; }
+        if (newDir.isDirectory() && newDir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0)
+        { err = newDir.getFullPathName() + " is not empty: choose a new name."; return false; }
+        const auto tmp = oldDir.getChildFile ("Export (temporary).mdaw");
+        if (! save (c, host, tmp, err)) return false;
+        auto xml = juce::XmlDocument::parse (tmp);
+        tmp.deleteFile();
+        if (xml == nullptr) { err = "Could not read the session back."; return false; }
+        if (! newDir.createDirectory()) { err = "Could not make " + newDir.getFullPathName(); return false; }
+
+        std::map<juce::String, juce::String> done;   // each file copied once, however many takes use it
+        bool ok = true;
+        std::function<void (juce::XmlElement&)> collect = [&] (juce::XmlElement& e)
+        {
+            for (auto* name : { "file", "frozen" })
+                if (e.hasAttribute (name) && ok)
+                {
+                    const auto from = oldDir.getChildFile (e.getStringAttribute (name));
+                    if (! from.existsAsFile()) continue;   // already missing: the session says so when it opens
+                    auto it = done.find (from.getFullPathName());
+                    if (it == done.end())
+                    {
+                        const auto to = from.isAChildOf (oldDir) ? newDir.getChildFile (from.getRelativePathFrom (oldDir))
+                                                                 : newDir.getChildFile ("Imported").getNonexistentChildFile (from.getFileNameWithoutExtension(), from.getFileExtension(), false);
+                        to.getParentDirectory().createDirectory();
+                        if (! from.copyFileTo (to)) { err = "Could not copy " + from.getFullPathName() + " (is the disk full?)"; ok = false; return; }
+                        ++copied;
+                        it = done.emplace (from.getFullPathName(), to.getRelativePathFrom (newDir).replaceCharacter ('\\', '/')).first;
+                    }
+                    e.setAttribute (name, it->second);
+                }
+            for (auto* child : e.getChildIterator()) collect (*child);
+        };
+        collect (*xml);
+        if (! ok) return false;
+        // the reel folder itself, even if empty, so new recordings have their place
+        newDir.getChildFile (c.deck.reelFolder().getFileName()).createDirectory();
+        if (withBounces)
+            if (const auto b = oldDir.getChildFile ("Bounces"); b.isDirectory())
+                if (! b.copyDirectoryTo (newDir.getChildFile ("Bounces"))) { err = "Could not copy the bounces (is the disk full?)"; return false; }
+        if (! xml->writeTo (newDir.getChildFile (kFileName))) { err = "Could not write the session in " + newDir.getFullPathName(); return false; }
+        return true;
+    }
+
     // Puts a session's console in place. build: from scratch (the caller has stopped the tape and closed the plugin
     // windows); otherwise onto the console as it stands, which must have the same tracks, buses and units (undo of a
     // mixer move). live: an undo step (Live), so takes and clips are left to the deck.
@@ -331,7 +402,13 @@ namespace session
                     auto t = c.deck.restoreTake (f, tx->getStringAttribute ("start").getLargeIntValue(), tx->getStringAttribute ("offset").getLargeIntValue(),
                                                  tx->getStringAttribute ("length").getLargeIntValue(), tx->getStringAttribute ("fadeIn").getLargeIntValue(),
                                                  tx->getStringAttribute ("fadeOut").getLargeIntValue(), tx->getBoolAttribute ("muted"));
-                    if (t != nullptr) { t->gain = (float) tx->getDoubleAttribute ("gain", 1.0); list->takes.push_back (t); }
+                    if (t != nullptr)
+                    {
+                        t->gain = (float) tx->getDoubleAttribute ("gain", 1.0);
+                        t->fadeInCurve = std::clamp (tx->getIntAttribute ("fadeInCurve"), 0, Take::kCurves - 1);
+                        t->fadeOutCurve = std::clamp (tx->getIntAttribute ("fadeOutCurve"), 0, Take::kCurves - 1);
+                        list->takes.push_back (t);
+                    }
                     else warnings.add (f.getFileName() + ": take not found");
                 }
                 ch.tape->publish (list);
@@ -452,7 +529,7 @@ namespace session
     inline bool load (Console& c, InsertHost& host, const juce::File& file, juce::String& err, juce::StringArray& warnings)
     {
         auto root = juce::XmlDocument::parse (file);
-        if (root == nullptr || ! root->hasTagName ("ModularDawSession")) { err = file.getFileName() + " is not a Modular DAW session."; return false; }
+        if (root == nullptr || ! root->hasTagName ("ModularDawSession")) { err = file.getFileName() + " is not a session."; return false; }
         const auto dir = file.getParentDirectory();
 
         c.deck.stop();

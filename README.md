@@ -153,6 +153,23 @@ there to the end), **GAIN** for the take's own gain (-24 to +12 dB), **Normalize
 from the selection, **Play**, **Whole take** and **Zoom selection** (keys S, F, Z and Space too). Every edit is one
 Ctrl Z, and the editor follows the reel: select another take there and the editor shows it.
 
+Ctrl A selects the whole take and Ctrl N normalizes (the selection only, when there is one, as its own piece).
+**Reverse** plays the selection (or the whole take) backwards. **Find clicks** marks pops and clicks in red;
+**Repair clicks** redraws each one as a smooth curve joining the sound on either side, and **Smooth** is a more
+sensitive pass that also takes out softer ticks and crackle. These three write a new WAV beside the take's own
+("take reversed", "take declicked", "take smoothed") and swap it in on the reel, so the original recording is never
+changed and Ctrl Z brings it back.
+
+**Ctrl F** (or right-click Fade in / Fade out) opens the fade menu: fades with a choice of curve (Equal power, Linear,
+S-curve, Fast, Slow), the curve of a fade already there, Remove both fades, and **crossfades**: put the cursor (or a
+selection) on a join between two pieces and pick a curve. The pieces overlap by 20 ms (or the selection's length) as
+far as their recordings allow, and the right one fades in over the left. The curves are saved with the session.
+
+**File > Clean up unused recordings** lists the WAVs in the reel folder that no take uses (now, or after any undo or
+redo) and, after you say yes, moves them to the Recycle Bin. **File > Export the project to a new folder** copies the
+session with only what it uses (takes, frozen renders, NAM and IR files, takes dropped in from other folders into
+*Imported*, and the bounces if you want them) into a new folder that opens on its own on any computer.
+
 **Undo.** Ctrl Z undoes, Ctrl Y (or Ctrl Shift Z) redoes, up to 100 steps: moves, trims, splits, fades, mutes,
 duplicates and deletes on the reel, dropped files, recordings, and every piano roll edit. One drag or one key is one
 step. It works from the console, the reel (docked or detached) and the piano roll.
@@ -325,8 +342,8 @@ record arm and takes stay as they are.
 
 ## 500 lunchbox
 
-**Left out of this build.** The lunchbox, the 500 button and the "500 modules" insert submenu are hidden for now; the
-code stays, and setting `kWith500` to true in `Source/app/InsertHost.h` brings them back.
+**Not in Modular DAW (the E-Series).** The lunchbox, the 500 button and the "500 modules" insert submenu are only in
+Ridgeline 16 (see below); the code is shared (`kWith500` in `Source/app/Edition.h`).
 
 The 500 button on the transport shows a ten-slot 500-series lunchbox. It is a module like the others, so you can drag it by its grip anywhere in the studio layout. Click a slot's name to load a module or remove it, and use IN to bypass it. Each slot has its own jacks on the patchbay ("500 1" to "500 10"), and the modules can also go in any insert slot from the "500 modules" submenu.
 
@@ -450,3 +467,14 @@ save keeps it in a dated folder, which is left in place afterwards).
 choice is remembered (5 minutes to start with). It never saves in the middle of a take: if the time comes while you
 record, it saves as soon as you stop. A brand-new session with nothing recorded yet is left alone until there is
 something to keep. The status line shows the time of the last auto save.
+
+## Editions: Modular DAW, Ridgeline 16 and Albion 88
+
+One source tree builds more than one standalone app (`Source/app/Edition.h`, `mdaw_add_app` in CMakeLists.txt). Each
+has its own name, icon, splash screen, settings folder and default sessions folder, so they install side by side and
+open each other's sessions.
+
+- **Modular DAW** (the E-Series): the Graphite consoles. No 500 lunchbox.
+- **Ridgeline 16** (in progress): a 16-channel US-style desk with a discrete preamp and two 500-series slots in every
+  channel, 8 group buses, 4 stereo returns and a row of VU meters. Its own art is in `Resources/ridgeline`.
+- **Albion 88** (planned): an 88-style desk with the colour of its input and output transformers on every channel.

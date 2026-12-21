@@ -69,31 +69,15 @@ else()
     target_compile_options(nam_core PRIVATE -O2 -w)
 endif()
 
-set(MDAW_ICON_ARGS "")
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon.png")
-    set(MDAW_ICON_ARGS ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/icon.png")
-    # a simpler mark for the 16 to 48 pixel sizes (taskbar, title bar, Explorer lists); the full logo above is the
-    # 256 pixel icon. Both go into the .exe's icon.
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
-        list(APPEND MDAW_ICON_ARGS ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
-    endif()
-endif()
-
-# the splash screen's pictures, built into the program
+# the splash screens' pictures, built into the programs
 juce_add_binary_data(MdawAssets
     HEADER_NAME MdawAssets.h
     NAMESPACE MdawAssets
-    SOURCES Resources/splash-mdaw.jpg Resources/splash-ufx.jpg)
+    SOURCES Resources/splash-mdaw.jpg Resources/splash-ufx.jpg Resources/splash-ridgeline.jpg)
 
-juce_add_gui_app(ModularDAW
-    PRODUCT_NAME "Modular DAW"
-    COMPANY_NAME "uFx Audio" BUNDLE_ID com.ufxaudio.systemcheck
-    BUNDLE_ID com.ufxaudio.modulardaw
-    VERSION ${PROJECT_VERSION}
-    ${MDAW_ICON_ARGS})
-
-target_sources(ModularDAW PRIVATE
+set(MDAW_APP_SOURCES
     Source/app/Main.cpp
+    Source/app/Edition.h
     Source/app/MainComponent.h
     Source/app/Console.h
     Source/app/PatchbayView.h
@@ -101,6 +85,7 @@ target_sources(ModularDAW PRIVATE
     Source/app/InsertRack.h
     Source/app/StripView.h
     Source/app/ReelView.h
+    Source/app/WaveEditor.h
     Source/app/Session.h
     Source/app/TrackClipboard.h
     Source/app/Freeze.h
@@ -133,29 +118,54 @@ target_sources(ModularDAW PRIVATE
     Source/engine/Feedback.h
     Source/engine/ConsoleModules.h)
 
-target_include_directories(ModularDAW PRIVATE Source)
+# One source tree, two apps. EDITION 1 is Modular DAW (the E-Series), 2 is Ridgeline 16 (see Source/app/Edition.h).
+function(mdaw_add_app target product bundle edition icon_dir)
+    set(icon_args "")
+    if(EXISTS "${icon_dir}/icon.png")
+        set(icon_args ICON_BIG "${icon_dir}/icon.png")
+        # a simpler mark for the 16 to 48 pixel sizes (taskbar, title bar, Explorer lists); the full logo is the
+        # 256 pixel icon. Both go into the .exe's icon.
+        if(EXISTS "${icon_dir}/icon-small.png")
+            list(APPEND icon_args ICON_SMALL "${icon_dir}/icon-small.png")
+        endif()
+    endif()
+    juce_add_gui_app(${target}
+        PRODUCT_NAME "${product}"
+        COMPANY_NAME "uFx Audio"
+        BUNDLE_ID ${bundle}
+        VERSION ${PROJECT_VERSION}
+        ${icon_args})
+    target_sources(${target} PRIVATE ${MDAW_APP_SOURCES})
+    target_include_directories(${target} PRIVATE Source)
+    target_compile_definitions(${target} PRIVATE
+        MDAW_EDITION=${edition}
+        MDAW_VERSION="${PROJECT_VERSION}"
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_PLUGINHOST_VST3=1
+        JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:${target},JUCE_PRODUCT_NAME>"
+        JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:${target},JUCE_VERSION>")
+    target_link_libraries(${target} PRIVATE
+        MdawAssets
+        nam_core
+        juce::juce_audio_utils
+        juce::juce_audio_processors
+        juce::juce_dsp
+        juce::juce_audio_formats
+        juce::juce_audio_devices
+        juce::juce_gui_basics
+        PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+endfunction()
 
-target_compile_definitions(ModularDAW PRIVATE
-    MDAW_VERSION="${PROJECT_VERSION}"
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
-    JUCE_PLUGINHOST_VST3=1
-    JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:ModularDAW,JUCE_PRODUCT_NAME>"
-    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:ModularDAW,JUCE_VERSION>")
-
-target_link_libraries(ModularDAW PRIVATE
-    MdawAssets
-    nam_core
-    juce::juce_audio_utils
-    juce::juce_audio_processors
-    juce::juce_dsp
-    juce::juce_audio_formats
-    juce::juce_audio_devices
-    juce::juce_gui_basics
-    PUBLIC
-    juce::juce_recommended_config_flags
-    juce::juce_recommended_warning_flags)
+mdaw_add_app(ModularDAW "Modular DAW" com.ufxaudio.modulardaw 1 "${CMAKE_CURRENT_SOURCE_DIR}")
+mdaw_add_app(Ridgeline16 "Ridgeline 16" com.ufxaudio.ridgeline16 2 "${CMAKE_CURRENT_SOURCE_DIR}/Resources/ridgeline")
+set(MDAW_ICON_ARGS ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/icon.png")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
+    list(APPEND MDAW_ICON_ARGS ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
+endif()
 
 # System Check: measures the computer and suggests Windows settings for audio (the installer runs it first)
 juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAME "uFx Audio" BUNDLE_ID com.ufxaudio.systemcheck
@@ -209,7 +219,9 @@ target_compile_definitions(SessionTest PRIVATE MDAW_TEST_SYNTH="$<GENEX_EVAL:$<T
 # Optional ASIO (Windows), set up as in The Workshop: put the Steinberg ASIO SDK's "common" folder anywhere in this
 # repo. Without it the app uses the Windows drivers (WASAPI, with exclusive mode for low latency).
 if(WIN32)
-    target_compile_definitions(ModularDAW PRIVATE JUCE_WASAPI_EXCLUSIVE=1)
+    foreach(app ModularDAW Ridgeline16)
+        target_compile_definitions(${app} PRIVATE JUCE_WASAPI_EXCLUSIVE=1)
+    endforeach()
     file(GLOB_RECURSE MDAW_ASIO_HDR "${CMAKE_CURRENT_SOURCE_DIR}/*iasiodrv.h")
     list(FILTER MDAW_ASIO_HDR EXCLUDE REGEX "/build/")
     if(MDAW_ASIO_HDR)
@@ -226,8 +238,10 @@ if(WIN32)
             string(REPLACE "typedef uint32_t ASIOUInt32;" "typedef unsigned long ASIOUInt32;" MDAW_ASIO_TEXT "${MDAW_ASIO_TEXT}")
             file(WRITE "${MDAW_ASIO_PATCHED}/asio.h" "${MDAW_ASIO_TEXT}")
         endif()
-        target_compile_definitions(ModularDAW PRIVATE JUCE_ASIO=1 IEEE754_64FLOAT=1 NATIVE_INT64=0)
-        target_include_directories(ModularDAW PRIVATE "${MDAW_ASIO_PATCHED}")
+        foreach(app ModularDAW Ridgeline16)
+            target_compile_definitions(${app} PRIVATE JUCE_ASIO=1 IEEE754_64FLOAT=1 NATIVE_INT64=0)
+            target_include_directories(${app} PRIVATE "${MDAW_ASIO_PATCHED}")
+        endforeach()
         message(STATUS "ASIO enabled (${MDAW_ASIO_DIR})")
     else()
         message(STATUS "ASIO SDK not found - building with the Windows drivers only")
