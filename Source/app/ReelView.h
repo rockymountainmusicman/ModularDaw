@@ -7,6 +7,8 @@
 //                  top corner to set that fade, double-click to bring it to the top of its stack
 //   right-click    split at the playhead, bring to top, mute, remove, show the file
 //   keys           S split the selected take at the playhead, Delete remove it, M mute it, Space play / stop
+//   selecting      drag over empty space for an area, Ctrl click to add or take out, Ctrl A every take on the track,
+//                  Ctrl Shift A every track; the selected ones move, mute, split, duplicate and delete together
 //   Ctrl + wheel   zoom in time; wheel scrolls tracks, Shift + wheel scrolls time
 //   drop WAVs      onto a track to add them as takes there (several files fill the tracks below)
 // Edits never change the WAV files: each one swaps in a new list of takes (TapeDeck.h).
@@ -94,7 +96,13 @@ public:
                 for (auto& c : midis[(size_t) i].track->list().clips)
                 {
                     if (clipDrag.active && clipDrag.clip == c.get()) continue;
-                    drawClip (g, *c, tapeLanes() + i, c.get() == selectedClip, false, c->start, c->end(), c->offset);
+                    const bool inGroup = grouped (c.get());
+                    drawClip (g, *c, tapeLanes() + i, c.get() == selectedClip || inGroup, false, c->start, c->end(), c->offset);
+                    if (inGroup && group.active)
+                    {
+                        const double db = groupBeats();
+                        drawClip (g, *c, tapeLanes() + i, true, true, c->start + db, c->end() + db, c->offset);
+                    }
                 }
             if (clipDrag.active && clipDrag.clip != nullptr)
             {
@@ -111,7 +119,13 @@ public:
             {
                 auto& t = *list[k];
                 if (drag.active && drag.take == &t) continue;
-                drawTake (g, t, i, k + 1 == list.size(), &t == selected, false, t.start, t.end(), t.fadeIn, t.fadeOut, t.offset);
+                const bool inGroup = grouped (&t);
+                drawTake (g, t, i, k + 1 == list.size(), &t == selected || inGroup, false, t.start, t.end(), t.fadeIn, t.fadeOut, t.offset);
+                if (inGroup && group.active)
+                {
+                    const int64_t ds = groupSamples (t.start);
+                    drawTake (g, t, i, true, true, true, t.start + ds, t.end() + ds, t.fadeIn, t.fadeOut, t.offset);
+                }
             }
         }
         if (drag.active && drag.take != nullptr)
@@ -154,6 +168,12 @@ public:
             g.drawText (juce::String (m) + ":" + juce::String (sec).paddedLeft ('0', 2), (int) x + 3, top + kLoopBar + 2, 60, 14, juce::Justification::left);
         }
 
+        if (box.active)
+        {
+            g.setColour (juce::Colour (0x223a7bd5)); g.fillRect (box.rect());
+            g.setColour (juce::Colour (0xff3a7bd5)); g.drawRect (box.rect(), 1.0f);
+        }
+
         // playhead
         const float ph = xOf (deck.transport.position.load());
         g.setColour (deck.isRecording() ? juce::Colour (0xffff5b4f) : juce::Colour (0xffe8ebef));
@@ -193,6 +213,35 @@ public:
             if (lane >= 0 && lane < lanes() && e.mods.isPopupMenu()) { nameMenu (lane); return; }
         }
 
+        lastLane = laneAt (e.position.y);
+        box = {}; group.active = false;
+        if (e.position.x >= (float) (visibleArea().getX() + kNames) && ! e.mods.isPopupMenu())
+        {
+            const auto th = findTake (e.position);
+            const auto ch = laneAt (e.position.y) >= tapeLanes() ? findClip (e.position) : ClipHit {};
+            const bool onItem = th.take != nullptr || ch.clip != nullptr;
+            if (onItem && groupSize() > 1 && (grouped (th.take) || grouped (ch.clip)) && ! deck.isRecording()
+                && (th.take == nullptr || th.zone == Zone::body) && (ch.clip == nullptr || ch.zone == Zone::body))
+            {
+                group.downX = e.position.x; group.dx = 0; group.free = e.mods.isAltDown();   // drag the selected ones together
+                group.pressed = true;
+                return;
+            }
+            if (e.mods.isCommandDown() && onItem)   // in or out of the selection
+            {
+                if (th.take != nullptr) toggleGroup (th.track, th.take); else toggleGroup (ch.track, ch.clip);
+                repaint();
+                return;
+            }
+            if (! onItem)   // hold and drag over empty space: select an area (a click alone moves the playhead)
+            {
+                if (! e.mods.isCommandDown()) clearGroup();
+                box.pressed = true; box.a = box.b = e.position;
+                selected = nullptr; selectedTrack = nullptr; selectedClip = nullptr; selectedMidi = nullptr;
+                return;
+            }
+            clearGroup();
+        }
         if (laneAt (e.position.y) >= tapeLanes() && e.position.x >= (float) (visibleArea().getX() + kNames))
         {
             midiMouseDown (e);
@@ -216,6 +265,21 @@ public:
     {
         if (scrubbing) { deck.locate (sampleAt ((float) e.x)); repaint(); return; }
         if (loopDrag.active) { loopMouseDrag (e); return; }
+        if (box.pressed)
+        {
+            if (! box.active && e.getDistanceFromDragStart() < 4) return;
+            box.active = true; box.b = e.position;
+            selectInBox (e.mods.isCommandDown());
+            repaint();
+            return;
+        }
+        if (group.pressed)
+        {
+            if (! group.active && e.getDistanceFromDragStart() < 3) return;
+            group.active = true; group.dx = e.position.x - group.downX; group.free = e.mods.isAltDown();
+            repaint();
+            return;
+        }
         if (clipDrag.clip != nullptr)
         {
             if (! clipDrag.active && e.getDistanceFromDragStart() < 3) return;
@@ -234,10 +298,24 @@ public:
         repaint();
     }
 
-    void mouseUp (const juce::MouseEvent&) override
+    void mouseUp (const juce::MouseEvent& e) override
     {
         scrubbing = false;
         if (loopDrag.active) { loopDrag = {}; if (onLoopChanged) onLoopChanged(); repaint(); return; }
+        if (box.pressed)
+        {
+            if (! box.active) deck.locate (sampleAt (e.position.x));   // just a click on empty tape: the playhead goes there
+            box = {};
+            repaint();
+            return;
+        }
+        if (group.pressed)
+        {
+            if (group.active) moveGroup();
+            group = {};
+            repaint();
+            return;
+        }
         if (clipDrag.clip != nullptr)
         {
             if (clipDrag.active)
@@ -335,6 +413,20 @@ public:
     {
         if (k == juce::KeyPress::spaceKey) { if (onTogglePlay) onTogglePlay(); return true; }
         const bool dup = k.getModifiers().isCommandDown() && (k.getKeyCode() == 'D' || k.getKeyCode() == 'd');
+        if (k.getModifiers().isCommandDown() && (k.getKeyCode() == 'A' || k.getKeyCode() == 'a'))
+        {
+            selectLane (k.getModifiers().isShiftDown());   // Ctrl A: everything on this track; Ctrl Shift A: every track
+            return true;
+        }
+        if (k == juce::KeyPress::escapeKey && groupSize() > 0) { clearGroup(); repaint(); return true; }
+        if (groupSize() > 1 && ! deck.isRecording())
+        {
+            const auto ch = k.getTextCharacter();
+            if (dup) { duplicateGroup(); repaint(); return true; }
+            if (ch == 'm' || ch == 'M') { muteGroup(); repaint(); return true; }
+            if (ch == 's' || ch == 'S') { splitGroup(); repaint(); return true; }
+            if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { removeGroup(); repaint(); return true; }
+        }
         if (selectedClip != nullptr && selectedMidi != nullptr && ! deck.isRecording())
         {
             if (dup) { selectedClip = duplicateClip (*selectedMidi, *selectedClip); repaint(); return true; }
@@ -397,6 +489,7 @@ public:
     // the selection must not outlive its take
     void validateSelection()
     {
+        pruneGroup();
         if (selectedClip != nullptr)
         {
             bool found = false;
@@ -425,6 +518,183 @@ private:
     Take* selected = nullptr;
     TapeTrack* selectedTrack = nullptr;
     Drag drag;
+
+    // ---- several takes and clips selected at once: a box dragged over empty space, Ctrl click, Ctrl A for a track.
+    // They move (in time), mute, split, duplicate and delete together; each of those is one undo step. ----
+    std::vector<std::pair<TapeTrack*, Take*>> groupTakes;
+    std::vector<std::pair<MidiTrack*, MidiClip*>> groupClips;
+    struct Box { bool pressed = false, active = false; juce::Point<float> a, b; juce::Rectangle<float> rect() const { return { a, b }; } };
+    struct GroupDrag { bool pressed = false, active = false, free = false; float downX = 0, dx = 0; };
+    Box box;
+    GroupDrag group;
+    int lastLane = -1;
+
+    int groupSize() const { return (int) (groupTakes.size() + groupClips.size()); }
+    bool grouped (const Take* t) const { if (t == nullptr) return false; for (auto& g : groupTakes) if (g.second == t) return true; return false; }
+    bool grouped (const MidiClip* c) const { if (c == nullptr) return false; for (auto& g : groupClips) if (g.second == c) return true; return false; }
+    void clearGroup() { groupTakes.clear(); groupClips.clear(); }
+
+    void toggleGroup (TapeTrack* tr, Take* t)
+    {
+        // the single selection joins the group first, so Ctrl click builds on what was clicked
+        if (selected != nullptr && ! grouped (selected)) groupTakes.push_back ({ selectedTrack, selected });
+        if (selectedClip != nullptr && ! grouped (selectedClip)) groupClips.push_back ({ selectedMidi, selectedClip });
+        selected = nullptr; selectedClip = nullptr;
+        for (size_t i = 0; i < groupTakes.size(); ++i) if (groupTakes[i].second == t) { groupTakes.erase (groupTakes.begin() + (long) i); return; }
+        groupTakes.push_back ({ tr, t });
+    }
+    void toggleGroup (MidiTrack* tr, MidiClip* c)
+    {
+        if (selected != nullptr && ! grouped (selected)) groupTakes.push_back ({ selectedTrack, selected });
+        if (selectedClip != nullptr && ! grouped (selectedClip)) groupClips.push_back ({ selectedMidi, selectedClip });
+        selected = nullptr; selectedClip = nullptr;
+        for (size_t i = 0; i < groupClips.size(); ++i) if (groupClips[i].second == c) { groupClips.erase (groupClips.begin() + (long) i); return; }
+        groupClips.push_back ({ tr, c });
+    }
+
+    void selectInBox (bool add)
+    {
+        if (! add) clearGroup();
+        const auto r = box.rect();
+        auto& tracks = deck.trackList();
+        for (int i = 0; i < (int) tracks.size(); ++i)
+        {
+            const auto lane = laneRect (i).toFloat();
+            for (auto& t : tracks[(size_t) i].track->takes->takes)
+                if (juce::Rectangle<float>::leftTopRightBottom (xOf (t->start), lane.getY(), xOf (t->end()), lane.getBottom()).intersects (r) && ! grouped (t.get()))
+                    groupTakes.push_back ({ tracks[(size_t) i].track, t.get() });
+        }
+        auto& midis = deck.midiList();
+        for (int i = 0; i < (int) midis.size(); ++i)
+        {
+            const auto lane = laneRect (tapeLanes() + i).toFloat();
+            for (auto& c : midis[(size_t) i].track->list().clips)
+                if (juce::Rectangle<float>::leftTopRightBottom (xOfBeat (c->start), lane.getY(), xOfBeat (c->end()), lane.getBottom()).intersects (r) && ! grouped (c.get()))
+                    groupClips.push_back ({ midis[(size_t) i].track, c.get() });
+        }
+    }
+
+    // Ctrl A: every take or clip on the track you are on (the selected one's, or the one you last clicked)
+    void selectLane (bool everyTrack)
+    {
+        int lane = lastLane;
+        if (selected != nullptr) for (int i = 0; i < tapeLanes(); ++i) if (deck.trackList()[(size_t) i].track == selectedTrack) lane = i;
+        if (selectedClip != nullptr) for (int i = 0; i < (int) deck.midiList().size(); ++i) if (deck.midiList()[(size_t) i].track == selectedMidi) lane = tapeLanes() + i;
+        clearGroup();
+        selected = nullptr; selectedClip = nullptr;
+        for (int i = 0; i < lanes(); ++i)
+        {
+            if (! everyTrack && i != lane) continue;
+            if (i < tapeLanes()) { auto* tr = deck.trackList()[(size_t) i].track; for (auto& t : tr->takes->takes) groupTakes.push_back ({ tr, t.get() }); }
+            else { auto* mt = deck.midiList()[(size_t) (i - tapeLanes())].track; for (auto& c : mt->list().clips) groupClips.push_back ({ mt, c.get() }); }
+        }
+        repaint();
+    }
+
+    void pruneGroup()
+    {
+        auto& tracks = deck.trackList();
+        groupTakes.erase (std::remove_if (groupTakes.begin(), groupTakes.end(), [&] (auto& g)
+        {
+            for (auto& r : tracks) if (r.track == g.first && TapeDeck::indexOf (*r.track, g.second) >= 0) return false;
+            return true;
+        }), groupTakes.end());
+        auto& midis = deck.midiList();
+        groupClips.erase (std::remove_if (groupClips.begin(), groupClips.end(), [&] (auto& g)
+        {
+            for (auto& m : midis) if (m.track == g.first && m.track->indexOf (g.second) >= 0) return false;
+            return true;
+        }), groupClips.end());
+    }
+
+    // how far a group drag moves things: takes by samples (never before 0), clips by whole beats (Alt: free)
+    int64_t groupSamples (int64_t start) const
+    {
+        const auto ds = (int64_t) ((double) group.dx / pps * sr());
+        int64_t lo = 0;
+        for (auto& g : groupTakes) lo = std::min (lo, g.second->start + ds);
+        (void) start;
+        return ds - lo;   // the earliest one stops at the start of the tape
+    }
+    double groupBeats() const
+    {
+        double db = (double) group.dx / pps * sr() * bps();
+        if (! group.free) db = std::round (db);
+        double lo = 0;
+        for (auto& g : groupClips) lo = std::min (lo, g.second->start + db);
+        return db - lo;
+    }
+
+    void moveGroup()
+    {
+        const int64_t ds = groupSamples (0);
+        const double db = groupBeats();
+        std::vector<std::pair<TapeTrack*, Take*>> takes;
+        std::vector<std::pair<MidiTrack*, MidiClip*>> clips;
+        for (auto& [tr, t] : groupTakes)
+        {
+            const int idx = TapeDeck::indexOf (*tr, t);   // a move on the same track keeps its place in the stack
+            deck.move (*tr, t, t->start + ds, *tr);
+            if (idx >= 0 && idx < (int) tr->takes->takes.size()) takes.push_back ({ tr, tr->takes->takes[(size_t) idx].get() });
+        }
+        for (auto& [mt, c] : groupClips)
+        {
+            const auto id = c->id;
+            mt->move (c, c->start + db, *mt);
+            if (auto moved = mt->find (id)) clips.push_back ({ mt, moved.get() });
+        }
+        groupTakes = std::move (takes); groupClips = std::move (clips);   // the moved copies stay selected
+    }
+
+    void muteGroup()
+    {
+        bool anyOn = false;   // all go the same way: mute them all, unless they all are muted already
+        for (auto& g : groupTakes) anyOn |= ! g.second->muted.load();
+        for (auto& g : groupClips) anyOn |= ! g.second->muted.load();
+        deck.remember();
+        for (auto& g : groupTakes) g.second->muted = anyOn;
+        for (auto& g : groupClips) g.second->muted = anyOn;
+    }
+
+    void removeGroup()
+    {
+        for (auto& [tr, t] : groupTakes) deck.removeTake (*tr, t);
+        for (auto& [mt, c] : groupClips) mt->remove (c);
+        clearGroup();
+    }
+
+    void splitGroup()
+    {
+        const auto at = deck.transport.position.load();
+        const double beat = (double) at * deck.beatsPerSample();
+        for (auto& [tr, t] : groupTakes) deck.split (*tr, t, at);
+        for (auto& [mt, c] : groupClips) mt->split (c, beat);
+        clearGroup();
+    }
+
+    // a copy of the whole selection right after it, keeping the spacing; the copies become the selection
+    void duplicateGroup()
+    {
+        int64_t s0 = std::numeric_limits<int64_t>::max(), s1 = 0;
+        for (auto& g : groupTakes) { s0 = std::min (s0, g.second->start); s1 = std::max (s1, g.second->end()); }
+        double b0 = 1e18, b1 = 0;
+        for (auto& g : groupClips) { b0 = std::min (b0, g.second->start); b1 = std::max (b1, g.second->end()); }
+        std::vector<std::pair<TapeTrack*, Take*>> takes;
+        std::vector<std::pair<MidiTrack*, MidiClip*>> clips;
+        for (auto& [tr, t] : groupTakes)
+        {
+            auto* d = deck.duplicate (*tr, t);
+            deck.move (*tr, d, t->start + (s1 - s0), *tr);
+            takes.push_back ({ tr, tr->takes->takes.back().get() });
+        }
+        for (auto& [mt, c] : groupClips)
+        {
+            auto d = c->copy(); d->id = MidiClip::nextId(); d->start = c->start + (b1 - b0);
+            mt->add (d);
+            clips.push_back ({ mt, d.get() });
+        }
+        groupTakes = std::move (takes); groupClips = std::move (clips);
+    }
 
     // ---- track names: double-click a name (or right-click > Rename) to type a new one ----
     std::unique_ptr<juce::TextEditor> nameBox;
@@ -1003,7 +1273,7 @@ public:
         zoomBar.setTooltip ("Drag the blue bar to scroll, drag its ends to zoom, double-click to see the whole tape, click elsewhere to jump");
         addAndMakeVisible (zoomBar);
         hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click: bring to top.  "
-                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel or the blue bar's ends zoom.  Double-click a track name to rename it.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
+                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel or the blue bar's ends zoom.  Double-click a track name to rename it.  Drag over empty space to select an area, Ctrl A for the whole track.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
                       "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.  "
                       "Top bar: drag to set the loop / render area, double-click it to loop, right-click to bounce.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));

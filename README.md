@@ -124,6 +124,11 @@ duplicates and deletes on the reel, dropped files, recordings, and every piano r
 step. It works from the console, the reel (docked or detached) and the piano roll. Mixer moves (faders, knobs) and
 adding or removing tracks are not in the history. Opening a session starts a fresh history.
 
+**Selecting several.** Hold the left button and drag over empty space on the reel to select every take and clip the
+box touches (a click alone still moves the playhead). Ctrl click adds one or takes it out, Ctrl A selects everything
+on the track you are on (Ctrl Shift A: every track), Esc clears. The selected ones move together in time (drag any of
+them; clips snap to the beat, Alt for free), and M, S, Ctrl D and Delete work on all of them, each as one undo step.
+
 **Track names.** Double-click a track's name at the left of the reel and type a new one (Enter keeps it, Esc leaves
 it); right-click the name to rename it or give it back its console name. Names are saved with the session.
 
