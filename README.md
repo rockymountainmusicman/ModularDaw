@@ -118,7 +118,7 @@ gain-reduction meter beside REL; GATE, RANGE and G REL for the gate, **EXP** mak
 Hover over any knob for its name; drag to see its value; double-click to reset it.
 
 The **bus compressor** sits above the master fader: IN, threshold, ratio (2, 4, 10), attack (0.1 to 30 ms), release
-(0.1 to 1.2 s or Auto), makeup, and a VU-style meter of gain reduction (0 to 20 dB), on a brushed black panel with
+(0.1 to 1.2 s or Auto), makeup, **MIX** (dry to wet, for parallel compression), and a VU-style meter of gain reduction (0 to 20 dB), on a brushed black panel with
 turquoise knobs, each with its scale printed around it. Every fader, on the strips and the master, has a white ridged
 cap with a black line to read it by, in a deep slot with a dB scale beside it. The bus compressor is drawn fresh at
 every size (no pictures), so it stays sharp under the Loupe and at any zoom. The pop-out key at its top right (or a
@@ -444,7 +444,7 @@ The layout you leave the app in is the one it opens with. Layouts saved by earli
 ## Console models
 
 Click the Console's tab and pick a desk under **Console**: **Graphite E** (the default), **Albion A**, **Northgate 12**
-or **Marlow 73**. Every track, instrument and bus strip changes to that desk, and the choice is saved with the session
+**Marlow 73** or **Ridgeline 16**. Every track, instrument and bus strip changes to that desk, and the choice is saved with the session
 and is one undo step. Each has its own look, with honest wear (scratches, hand marks, grime at the edges), and its own
 manners:
 
@@ -455,6 +455,37 @@ manners:
 - **Marlow 73**: blue-grey with big class-A knobs. Stepped low shelf (35, 60, 110, 220 Hz), stepped mid (360 Hz to
   7.2 kHz) whose width tightens as you push it, fixed 12 kHz high shelf, stepped high-pass (50 to 300 Hz), and the
   rich drive with weight in the low end. No dynamics section.
+- **Ridgeline 16**: slate grey with coloured caps (orange gain, blue HF, grey-green mid, black LF) and a VU meter at
+  the top of every channel (0 VU = -18 dBFS, about 300 ms ballistics). A punchy discrete-style preamp with a
+  **WEIGHT** switch (the input transformer pushed harder: about +1.5 dB firmer low end and more drive), a stepped
+  12 dB/oct high-pass (50, 80, 120, 200 Hz) and a stepped 3-band EQ: LF 30 to 400 Hz, MID 200 Hz to 5 kHz, HF 2.5 to
+  20 kHz, gains in steps to ±12 dB, with a Q that tightens the further you boost or cut. **HF PK** and **LF PK** switch
+  the outer bands between peak and shelf. No channel dynamics: in the Ridgeline 16 app its two insert slots are its
+  **500 SLOTS**, for the 500-series modules or any plugin. The Ridgeline 16 app opens on this desk.
+
+**Ridgeline bus comp.** The Ridgeline 16 app has its own stereo bus compressor on the main output (`Source/engine/RidgeBusComp.h`),
+an original design in the style of the classic US discrete bus compressors: threshold (-20 to +10), stepped ratio
+(1.5 to 10:1), attack (0.03 to 30 ms) and release (0.05 to 2 s), output (0 to +20 dB), **LINK** (independent to
+100%, one gain for both sides) and **MIX** (dry to wet, for parallel compression). **KNEE** steps hard, medium, soft. **THRUST** tilts what the detector hears: Normal is
+full range; Medium and Loud hear less low end, so the kick and bass stop pumping the mix. **TYPE** is New
+(feed-forward: tight and exact) or Old (feedback: it listens to its own output, smoother and rounder). A VU shows the
+gain reduction; the pop-out key opens it enlarged. It is saved with the session. Modular DAW keeps the Graphite bus
+compressor.
+
+## Session settings
+
+**Settings** in the top bar (or **File > Session settings**) opens one page for how the session runs and records:
+
+- **Audio:** the interface in use, its **sample rate** and **buffer size** (with the latency in ms). **Audio device...**
+  opens the full device page (driver, interface, inputs and outputs).
+- **Recording:** **Record as** 16-bit, 24-bit or 32-bit float WAV (the default, with the most headroom). New takes are
+  written in it; takes already recorded keep theirs. Bounces choose their own format in the Bounce menu.
+- **MIDI inputs:** every MIDI input with its own on / off, **Look for devices again**, and whether a device plugged in
+  later turns on by itself. Every input that is on plays the instrument tracks that are listening and records onto
+  armed MIDI tracks. These choices are kept for the app, not per session.
+
+The sample rate and the recording format are saved with the session. Opening a session made at another rate asks the
+interface for that rate, and says so if the interface can't switch.
 
 ## File menu
 
@@ -518,6 +549,9 @@ has its own name, icon, splash screen, settings folder and default sessions fold
 open each other's sessions.
 
 - **Modular DAW** (the E-Series): the Graphite consoles. No 500 lunchbox.
-- **Ridgeline 16** (in progress): a 16-channel US-style desk with a discrete preamp and two 500-series slots in every
-  channel, 8 group buses, 4 stereo returns and a row of VU meters. Its own art is in `Resources/ridgeline`.
+- **Ridgeline 16** (in progress): a 16-channel US-style desk. Done: the Ridgeline strip (preamp with Weight, stepped
+  3-band proportional-Q EQ, stepped high-pass, a VU per channel) and two 500-series slots in every channel. Next: 8
+  aux, 8 group buses with assign buttons and 4 stereo returns. Its own art is in `Resources/ridgeline`.
 - **Albion 88** (planned): an 88-style desk with the colour of its input and output transformers on every channel.
+- **Northgate 12** (planned): a late-60s British studio desk in the TG style, as an app of its own.
+- Later: the editions syncing and working together as one larger system.

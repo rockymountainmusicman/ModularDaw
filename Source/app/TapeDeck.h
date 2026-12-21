@@ -518,6 +518,9 @@ public:
     // calibration, Latency.h, or what the driver reports) plus the console's own plugin delay. A new take is laid that
     // much earlier, so it lines up with what was playing when you played it. The app keeps this up to date.
     std::atomic<int> recordLatency { 0 };   // samples
+    // the recording format, from Session settings: 16 or 24-bit, or 32-bit float WAV (saved with the session)
+    std::atomic<int> recordBits { 32 };
+    double sessionSampleRate = 0;           // the rate a loaded session was made at (0 = new or not known)
 
     // starts recording every armed track from where the tape is (punch in when already playing)
     bool record()
@@ -538,7 +541,8 @@ public:
             std::unique_ptr<juce::OutputStream> stream (file.createOutputStream().release());
             if (stream == nullptr) continue;
             juce::WavAudioFormat wav;
-            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (stream.get(), sr, 1, 32, {}, 0));
+            const int bits = recordBits.load() == 16 ? 16 : recordBits.load() == 24 ? 24 : 32;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (stream.get(), sr, 1, (unsigned int) bits, {}, 0));
             if (w == nullptr) continue;
             stream.release();   // the writer owns it now
             t.track->recordStart = start;

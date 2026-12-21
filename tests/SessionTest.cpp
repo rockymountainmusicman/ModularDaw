@@ -1474,6 +1474,8 @@ int main()
         c.deck.split (*ch.tape, t.get(), 21000);
         c.deck.setFades (*ch.tape, ch.tape->takes->takes[1].get(), 0, 2400);
         c.busComp->in = true; c.busComp->ratio = 2; c.master->faderDb = -2.0f;
+        c.ridgeComp->in = true; c.ridgeComp->thrust = 2; c.ridgeComp->feedback = true; c.ridgeComp->link = 0.4f;
+        c.deck.recordBits = 24;
         ch.sends->levelDb[2] = -6.0f; ch.sends->pre[2] = true;
         c.addBus ("Verb"); c.addBus();
         c.buses[0].strip->lfDb = 3.0f; c.buses[0].dsp->faderDb = -8.0f; c.buses[0].dsp->mute = true;
@@ -1506,6 +1508,8 @@ int main()
             CHECK (takes[1]->start == 21000 && takes[1]->offset == 20000 && takes[1]->length == 28000 && takes[1]->fadeOut == 2400, "right half");
         }
         CHECK (c.busComp->in.load() && c.busComp->ratio.load() == 2 && std::abs (c.master->faderDb.load() + 2.0f) < 1e-4f, "bus comp and master");
+        CHECK (c.ridgeComp->in.load() && c.ridgeComp->thrust.load() == 2 && c.ridgeComp->feedback.load() && std::abs (c.ridgeComp->link.load() - 0.4f) < 1e-4f, "Ridgeline bus comp saved");
+        CHECK (c.deck.recordBits.load() == 24 && std::abs (c.deck.sessionSampleRate - 48000.0) < 1.0, "recording format and sample rate saved (%d bits, %g Hz)", c.deck.recordBits.load(), c.deck.sessionSampleRate);
         CHECK (c.bay.cords().size() == 2 && c.jackName (c.bay.cords()[0].from) == "tape:9" && c.jackName (c.bay.cords()[0].to) == "in:2", "cord");
         CHECK (c.bay.cords().size() == 2 && c.jackName (c.bay.cords()[1].from) == "out:4" && c.jackName (c.bay.cords()[1].to) == "busin:1", "bus cord");
         CHECK (std::abs (ch.sends->levelDb[2].load() + 6.0f) < 1e-4f && ch.sends->pre[2].load() && ch.sends->levelDb[0].load() <= -90.0f, "sends");

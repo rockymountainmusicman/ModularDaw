@@ -146,8 +146,11 @@ namespace mdaw
         //                stepped Presence boost or cut, a limiter-compressor on every channel, crisp solid-state drive
         //   Marlow 73    a classic class-A module style: stepped inductor EQ (LF shelf, one mid bell, a fixed 12 kHz
         //                shelf), stepped high-pass, heavy transformer colour with a low-end bump, no dynamics
-        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3 };
-        static constexpr int kModels = 4;
+        //   Ridgeline 16 a US discrete-op-amp desk style: a punchy preamp with a transformer Weight switch, a stepped
+        //                3-band EQ whose Q tightens as you boost or cut (peak or shelf on the outer bands), a
+        //                stepped 12 dB/oct high-pass, no channel dynamics (that is what its 500 slots are for)
+        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3, ridgeline16 = 4 };
+        static constexpr int kModels = 5;
         std::atomic<int> model { graphiteE };
 
         // the stepped switch positions of the models that have them
@@ -155,6 +158,11 @@ namespace mdaw
         static constexpr std::array<float, 4> kMarlowLfHz { 35, 60, 110, 220 };
         static constexpr std::array<float, 6> kMarlowMidHz { 360, 700, 1600, 3200, 4800, 7200 };
         static constexpr std::array<float, 4> kMarlowHpfHz { 50, 80, 160, 300 };
+        static constexpr std::array<float, 7> kRidgeLfHz { 30, 40, 50, 100, 200, 300, 400 };
+        static constexpr std::array<float, 7> kRidgeMidHz { 200, 400, 600, 800, 1500, 3000, 5000 };
+        static constexpr std::array<float, 7> kRidgeHfHz { 2500, 5000, 7500, 10000, 12500, 15000, 20000 };
+        static constexpr std::array<float, 4> kRidgeHpfHz { 50, 80, 120, 200 };
+        static constexpr std::array<float, 13> kRidgeGainDb { -12, -9, -6, -4, -3, -2, 0, 2, 3, 4, 6, 9, 12 };
         template <size_t N> static float nearest (const std::array<float, N>& a, float v)
         {
             float best = a[0];
@@ -191,6 +199,7 @@ namespace mdaw
         std::atomic<float> hmfDb { 0 }, hmfHz { 3000 }, hmfQ { 1.0f };   // 600 .. 7k
         std::atomic<float> hfDb { 0 }, hfHz { 10000 };   // 1.5k .. 16k
         std::atomic<bool>  hfBell { false };
+        std::atomic<bool>  weight { false };            // Ridgeline: the input transformer's extra weight and push
 
         // meters
         std::atomic<float> compGrDb { 0.0f }, gateGrDb { 0.0f };
@@ -204,6 +213,7 @@ namespace mdaw
             v ("expander", expander); v ("eq", eqIn); v ("voicing", voicing); v ("dynPreEq", dynPreEq);
             v ("lfDb", lfDb); v ("lfHz", lfHz); v ("lfBell", lfBell); v ("lmfDb", lmfDb); v ("lmfHz", lmfHz); v ("lmfQ", lmfQ);
             v ("hmfDb", hmfDb); v ("hmfHz", hmfHz); v ("hmfQ", hmfQ); v ("hfDb", hfDb); v ("hfHz", hfHz); v ("hfBell", hfBell);
+            v ("weight", weight);
         }
 
         void prepare (double sampleRate, int) override
@@ -233,7 +243,7 @@ namespace mdaw
             if (m != lastModel) { lastModel = m; dirty = true; setTone (m); }
             updateFilters();
 
-            if (hpfOn) { if (m != albionA) hp1.run (l, r, n); hp2.run (l, r, n); }   // Albion: 12 dB/oct
+            if (hpfOn) { if (m != albionA && m != ridgeline16) hp1.run (l, r, n); hp2.run (l, r, n); }   // Albion, Ridgeline: 12 dB/oct
             if (lpfOn) lp.run (l, r, n);
 
             const bool eq = eqIn.load(), dyn = dynIn.load() && hasDynamics (m);
@@ -243,7 +253,9 @@ namespace mdaw
             if (! dyn) { compGrDb.store (0); gateGrDb.store (0); }
 
             // console drive: a gentle curve that only shows near full scale (drive (x, k)), alias-suppressed
-            const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? 0.14f : voicing.load() == hard ? 0.10f : 0.06f;
+            const bool heavy = m == ridgeline16 && weight.load();
+            const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? 0.14f : m == ridgeline16 ? (heavy ? 0.2f : 0.13f)
+                          : voicing.load() == hard ? 0.10f : 0.06f;
             for (auto* d : { &driveL, &driveR })
                 if (d->curve.k != (double) k) { d->curve.k = k; d->curveChanged(); }
             for (int i = 0; i < n; ++i)
@@ -254,7 +266,7 @@ namespace mdaw
             // the transformer models: a little even-harmonic lean (with its DC taken out) and their fixed tone
             if (m != graphiteE)
             {
-                const float a = m == marlow73 ? 0.07f : m == albionA ? 0.045f : 0.015f;
+                const float a = m == marlow73 ? 0.07f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f) : 0.015f;
                 for (int i = 0; i < n; ++i)
                 {
                     const float yl = l[i] + a * l[i] * l[i], yr = r[i] + a * r[i] * r[i];
@@ -262,6 +274,7 @@ namespace mdaw
                     l[i] = yl - dcL; r[i] = yr - dcR;
                 }
                 tone.run (l, r, n);
+                if (heavy) weightTone.run (l, r, n);
             }
         }
 
@@ -274,6 +287,7 @@ namespace mdaw
         int lastVoicing = -1; bool lastLfBell = false, lastHfBell = false;
         int lastModel = -1;
         Biquad tone;                      // a model's fixed colour: Marlow's low bump, Albion's air, Northgate's softer top
+        Biquad weightTone;                // Ridgeline's Weight: a firmer low end from the input transformer
         float dcL = 0, dcR = 0, dcCoef = 0.0007f;
 
         void setTone (int m)
@@ -283,7 +297,10 @@ namespace mdaw
             if (m == marlow73) tone.lowShelf (sr, 70.0, 0.9, 0.8);
             else if (m == albionA) tone.highShelf (sr, 12000.0, 0.7, 0.6);
             else if (m == northgate12) tone.lowPass (sr, std::min (19000.0, sr * 0.45), 0.6);
+            else if (m == ridgeline16) tone.lowShelf (sr, 90.0, 0.8, 0.4);   // a touch of punch low down
             else tone.setIdentity();
+            weightTone.reset();
+            weightTone.lowShelf (sr, 60.0, 0.9, 1.6);
         }
 
         double compEnv = 0, gateEnv = 0, compGain = 1, gateGain = 1;
@@ -305,13 +322,15 @@ namespace mdaw
             bool moved = dirty;
             dirty = false;
             const int v = voicing.load();
-            const bool lb = lfBell.load() && v == hard, hb = hfBell.load() && v == hard;
+            const bool bells = v == hard || model.load() == ridgeline16;   // Ridgeline's outer bands switch peak / shelf
+            const bool lb = lfBell.load() && bells, hb = hfBell.load() && bells;
             if (v != lastVoicing || lb != lastLfBell || hb != lastHfBell) { moved = true; lastVoicing = v; lastLfBell = lb; lastHfBell = hb; }
 
             const int m = std::clamp (model.load(), 0, kModels - 1);
             float hpf = hpfHz.load();
             const float lpf = lpfHz.load();
             if (m == marlow73 && hpf > 0) hpf = nearest (kMarlowHpfHz, hpf);
+            if (m == ridgeline16 && hpf > 0) hpf = nearest (kRidgeHpfHz, hpf);
             if (sHpf.step (hpf > 0 ? hpf : 16.0f) | sLpf.step (lpf > 0 ? lpf : 22000.0f) || (hpf > 0) != hpfOn || (lpf > 0) != lpfOn)
             {
                 hpfOn = hpf > 0; lpfOn = lpf > 0;
@@ -331,6 +350,12 @@ namespace mdaw
             else if (m == marlow73)
             {
                 lfF = nearest (kMarlowLfHz, lfF); lmfF = nearest (kMarlowMidHz, lmfF); hfF = 12000; hmfG = 0;
+            }
+            else if (m == ridgeline16)   // stepped: frequencies and gains click to their positions
+            {
+                lfF = nearest (kRidgeLfHz, lfF); lmfF = nearest (kRidgeMidHz, lmfF); hfF = nearest (kRidgeHfHz, hfF); hmfG = 0;
+                auto step = [] (float g) { float best = 0; for (auto x : kRidgeGainDb) if (std::abs (x - g) < std::abs (best - g)) best = x; return best; };
+                lfG = step (lfG); lmfG = step (lmfG); hfG = step (hfG);
             }
             else if (m == albionA)
             {
@@ -358,6 +383,17 @@ namespace mdaw
                 lmf.setIdentity();
                 hmf.bell (sr, clampF (sHmfHz.value), 0.9, sHmfDb.value);
                 hf.highShelf (sr, clampF (sHfHz.value), 0.6, sHfDb.value);
+                return;
+            }
+            if (m == ridgeline16)   // proportional Q: broad for small moves, tighter the further you go
+            {
+                auto pq = [] (float db) { return 0.45 + std::abs (db) * 0.11; };
+                if (lfBell.load()) lf.bell (sr, clampF (sLfHz.value), pq (sLfDb.value), sLfDb.value);
+                else               lf.lowShelf (sr, clampF (sLfHz.value), 0.9, sLfDb.value);
+                lmf.bell (sr, clampF (sLmfHz.value), pq (sLmfDb.value), sLmfDb.value);
+                hmf.setIdentity();
+                if (hfBell.load()) hf.bell (sr, clampF (sHfHz.value), pq (sHfDb.value), sHfDb.value);
+                else               hf.highShelf (sr, clampF (sHfHz.value), 0.9, sHfDb.value);
                 return;
             }
             if (m == marlow73)   // inductor-style: the shelf dips just before it lifts, the mid widens as it boosts
@@ -457,11 +493,12 @@ namespace mdaw
         std::atomic<int>   attack { 3 };         // index into kAttackMs
         std::atomic<int>   release { 4 };        // index into kReleaseS
         std::atomic<float> makeupDb { 0.0f };    // 0 .. +15
+        std::atomic<float> mix { 1.0f };         // 0 (dry) .. 1 (all compressed): parallel compression
         std::atomic<float> grDb { 0.0f };        // meter
 
         template <typename V> void visit (V&& v)
         {
-            v ("in", in); v ("thresh", threshDb); v ("ratio", ratio); v ("attack", attack); v ("release", release); v ("makeup", makeupDb);
+            v ("in", in); v ("thresh", threshDb); v ("ratio", ratio); v ("attack", attack); v ("release", release); v ("makeup", makeupDb); v ("mix", mix);
         }
 
         void prepare (double sampleRate, int) override { sr = sampleRate; env = slow = 0; gain = 1; }
@@ -478,6 +515,7 @@ namespace mdaw
             const bool autoRel = relS < 0;
             const double rel = coeffFor (1000.0 * (autoRel ? 0.1 : relS), sr), relSlow = coeffFor (1200.0, sr);
             const float mk = dbToGain (makeupDb.load());
+            const float wetMix = std::clamp (mix.load(), 0.0f, 1.0f);
             float peak = 0;
             for (int k = 0; k < n; ++k)
             {
@@ -492,7 +530,8 @@ namespace mdaw
                     env = std::max (env, slow * 0.6);
                 }
                 gain = fastFromDb ((float) -env) * mk;
-                l[k] *= (float) gain; r[k] *= (float) gain;
+                const float g = 1.0f + ((float) gain - 1.0f) * wetMix;   // the dry signal blended with the compressed one
+                l[k] *= g; r[k] *= g;
                 peak = std::max (peak, (float) env);
             }
             grDb.store (peak);

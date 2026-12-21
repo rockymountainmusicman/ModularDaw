@@ -14,10 +14,12 @@
 #include "engine/Patchbay.h"
 #include "engine/ConsoleModules.h"
 #include "engine/GraphiteE.h"
+#include "engine/RidgeBusComp.h"
 #include "TapeDeck.h"
 #include "Freeze.h"
 #include "Instrument.h"
 #include "InsertRack.h"
+#include "Edition.h"
 
 struct Console
 {
@@ -64,7 +66,9 @@ struct Console
     static constexpr int kLunchSlots = 10;
 
     // which console every strip sounds and looks like (GraphiteStrip::Model): picked from the console's tab menu
-    int model = 0;
+    // each edition opens on its own desk: Modular DAW on the Graphite E, Ridgeline 16 on the Ridgeline
+    static constexpr int kDefaultModel = edition::ridgeline ? mdaw::GraphiteStrip::ridgeline16 : mdaw::GraphiteStrip::graphiteE;
+    int model = kDefaultModel;
     void setModel (int m)
     {
         model = std::clamp (m, 0, mdaw::GraphiteStrip::kModels - 1);
@@ -99,6 +103,10 @@ struct Console
 
     std::shared_ptr<mdaw::MasterFader> master = std::make_shared<mdaw::MasterFader>();
     std::shared_ptr<mdaw::GraphiteBusComp> busComp = std::make_shared<mdaw::GraphiteBusComp>();
+    // Ridgeline 16's own bus compressor, right after the Graphite one (each passes the mix untouched when out; each
+    // app shows its own, so in practice one of them works)
+    std::shared_ptr<mdaw::RidgeBusComp> ridgeComp = std::make_shared<mdaw::RidgeBusComp>();
+    int ridgeCompNode = -1;
     std::shared_ptr<InsertRack> masterRack = std::make_shared<InsertRack>();   // the master's plugin (slot 0), after the bus comp
     int mixSum = -1, busCompNode = -1, masterRackNode = -1, masterNode = -1, insertPair = -1, mults = 2;
 
@@ -123,7 +131,9 @@ struct Console
         masterRackNode = engine.add (masterRack, "Master insert");
         masterNode = engine.add (master, "Master");
         g.connect ({ { mixSum, 0 }, { busCompNode, 0 } });
-        g.connect ({ { busCompNode, 0 }, { masterRackNode, 0 } });
+        ridgeCompNode = engine.add (ridgeComp, "Ridgeline bus comp");
+        g.connect ({ { busCompNode, 0 }, { ridgeCompNode, 0 } });
+        g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
         g.connect ({ { masterNode, 0 }, { engine.outputNode(), 0 } });
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
         for (int m = 0; m < mults; ++m) bay.addMult (std::make_shared<mdaw::MultNode>());

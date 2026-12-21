@@ -6,6 +6,8 @@
 #include "Console.h"
 #include "PatchbayView.h"
 #include "StripView.h"
+#include "RidgeCompView.h"
+#include "SessionSettings.h"
 #include "InsertHost.h"
 #include "ReelView.h"
 #include "MidiEditor.h"
@@ -452,7 +454,7 @@ public:
         autoB.onClick = [this] { autoSaveMenu(); };
         addAndMakeVisible (autoB);
         setAutoSave (loadAutoSave());
-        fileB.setTooltip ("File: new project, open, open recent, save, save as, bounce, exit");
+        fileB.setTooltip ("File: new project, open, open recent, save, save as, session settings, bounce, exit");
         fileB.onClick = [this] { fileMenu(); };
         addAndMakeVisible (fileB);
         openB.setTooltip ("Open a saved session (Ctrl O)");
@@ -537,12 +539,13 @@ public:
         mainPanel.addAndMakeVisible (masterFader);
         mainMeter = std::make_unique<MainOutMeter> (*console.master);
         mainPanel.addAndMakeVisible (*mainMeter);
-        busComp = std::make_unique<BusCompView> (*console.busComp);
+        busComp = std::make_unique<MainComp> (mainCompEngine());
         busComp->onPopOut = [this] { showBusCompWindow(); };
         busComp->setPopOutTip ("Open the bus compressor enlarged, in a window of its own (or double-click its name)");
         mainPanel.addAndMakeVisible (*busComp);
 
-        settings.onClick = [this] { showAudioSettings(); };
+        settings.setTooltip ("Session settings: sample rate, buffer size, recording format and MIDI inputs (Audio device... inside for the interface itself)");
+        settings.onClick = [this] { showSessionSettings(); };
         latencyB.setTooltip ("Latency correction: measure the interface's round trip, check the plugins' latency");
         latencyB.onClick = [this] { latencyMenu(); };
         addAndMakeVisible (latencyB);
@@ -750,7 +753,11 @@ private:
     InsertHost inserts;   // before the console: plugin instances must go before the plugin formats that made them
     Console console;
     ConsoleHistory history { console, inserts };   // Ctrl Z for every move on the console (History.h)
-    std::unique_ptr<BusCompView> busComp;
+    // the main output's bus compressor: each edition has its own (Ridgeline 16's sits right after the Graphite one)
+    using MainComp = std::conditional_t<edition::ridgeline, RidgeCompView, BusCompView>;
+    using MainCompEngine = std::conditional_t<edition::ridgeline, mdaw::RidgeBusComp, mdaw::GraphiteBusComp>;
+    MainCompEngine& mainCompEngine() { return *std::get<std::shared_ptr<MainCompEngine>&> (std::tie (console.ridgeComp, console.busComp)); }
+    std::unique_ptr<MainComp> busComp;
     std::unique_ptr<MainOutMeter> mainMeter;
     std::unique_ptr<MasterInsert> masterInsert;
     std::unique_ptr<LunchboxView> lunchbox;
@@ -760,7 +767,7 @@ private:
     juce::Viewport frameViewport, bayViewport;
     juce::Rectangle<int> deskArea, mainArea;
     juce::Slider masterFader;
-    juce::TextButton settings { "Audio settings" }, latencyB { "Latency" }, addSection { "+ Section" };
+    juce::TextButton settings { "Settings" }, latencyB { "Latency" }, addSection { "+ Section" };
     juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, consoleB { "Console" }, keysB { "Keys" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" }, fileB { "File" };
     juce::File sessionFile;
     bool sessionNamed = false;   // opened, or saved under a name (until then, auto save keeps it in a dated folder)
@@ -815,6 +822,7 @@ private:
         m.addItem ("Save    Ctrl S", [this] { saveSession(); });
         m.addItem ("Save as...    Ctrl Shift S", [this] { saveSessionAs(); });
         m.addItem ("Show the session folder", sessionFile.existsAsFile(), false, [this] { sessionFile.revealToUser(); });
+        m.addItem ("Session settings (sample rate, recording format, MIDI)...", [this] { showSessionSettings(); });
         m.addSeparator();
         m.addItem ("Clean up unused recordings...", [this] { cleanUpRecordings(); });
         m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });
@@ -1030,6 +1038,7 @@ public:
         if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
         juce::String err; juce::StringArray warnings;
         if (! session::load (console, inserts, f, err, warnings)) { info ("Open", err); return; }
+        matchSessionRate();
         history.reset();
         sessionFile = f;
         sessionNamed = true;
@@ -1346,7 +1355,7 @@ private:
         if (masterArea.isEmpty()) return;
         {
             // the bus compressor as tall as it likes, but the master fader keeps at least 180 pixels
-            const int want = BusCompView::idealHeight (masterArea.getWidth());
+            const int want = MainComp::idealHeight (masterArea.getWidth());
             const int h = std::max (190, std::min (want, masterArea.getHeight() - 76 - 180));
             busComp->setBounds (masterArea.removeFromTop (h));
         }
@@ -1943,8 +1952,8 @@ private:
     // proportions and grows with the window); its controls and the main output's follow each other
     struct BusCompHolder final : juce::Component
     {
-        explicit BusCompHolder (mdaw::GraphiteBusComp& c) : view (c) { view.setPopOutShown (false); addAndMakeVisible (view); }
-        BusCompView view;
+        template <typename E> explicit BusCompHolder (E& c) : view (c) { view.setPopOutShown (false); addAndMakeVisible (view); }
+        MainComp view;
         static constexpr int kW = 230, kH = 327;   // the size it is laid out at, then scaled up
         void resized() override
         {
@@ -1960,7 +1969,7 @@ private:
         {
             auto w = std::make_unique<ModuleWindow> ("Bus compressor");
             w->setResizeLimits (230, 327, 2000, 2840);
-            auto* holder = new BusCompHolder (*console.busComp);
+            auto* holder = new BusCompHolder (mainCompEngine());
             holder->setSize (BusCompHolder::kW * 2, BusCompHolder::kH * 2);
             w->setContentOwned (holder, true);
             w->onClose = [this] { busCompWindow->setVisible (false); };
@@ -2215,14 +2224,57 @@ private:
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override { console.midiIn (m); }
 
     // turns on every MIDI input (a keyboard plugged in later is picked up by the timer)
+    // the ones turned off in Session settings stay off; a device never seen before turns on unless that is switched off
     int midiDevices = -1;
-    void enableMidiInputs()
+    MidiPrefs midiPrefs;
+    juce::StringArray midiSeen;
+    void enableMidiInputs (bool force = false)
     {
         const auto devices = juce::MidiInput::getAvailableDevices();
-        if (devices.size() == midiDevices) return;
+        if (devices.size() == midiDevices && ! force) return;
+        if (midiDevices < 0) midiPrefs.load();
+        const bool first = midiSeen.isEmpty();
         midiDevices = devices.size();
         for (auto& d : devices)
-            if (! deviceManager.isMidiInputDeviceEnabled (d.identifier)) deviceManager.setMidiInputDeviceEnabled (d.identifier, true);
+        {
+            const bool isNew = ! midiSeen.contains (d.identifier);
+            midiSeen.addIfNotAlreadyThere (d.identifier);
+            if (isNew && ! first && ! midiPrefs.autoNew && ! force) { midiPrefs.off.addIfNotAlreadyThere (d.identifier); midiPrefs.save(); }
+            const bool on = ! midiPrefs.off.contains (d.identifier);
+            if (deviceManager.isMidiInputDeviceEnabled (d.identifier) != on) deviceManager.setMidiInputDeviceEnabled (d.identifier, on);
+        }
+    }
+
+    void showSessionSettings()
+    {
+        auto* s = new SessionSettings (deviceManager, console.deck, midiPrefs);
+        s->onAudioDevice = [this] { showAudioSettings(); };
+        s->onMidiChanged = [this] { enableMidiInputs (true); };
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (s);
+        o.dialogTitle = "Session settings";
+        o.dialogBackgroundColour = juce::Colour (0xff24272b);
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        o.launchAsync();
+    }
+
+    // a session made at another rate: ask the interface for that rate, or say the takes will play at the device's
+    void matchSessionRate()
+    {
+        const double want = console.deck.sessionSampleRate;
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        if (want <= 0 || dev == nullptr || std::abs (dev->getCurrentSampleRate() - want) < 1.0) return;
+        auto setup = deviceManager.getAudioDeviceSetup();
+        setup.sampleRate = want;
+        const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+        auto* now = deviceManager.getCurrentAudioDevice();
+        if (err.isEmpty() && now != nullptr && std::abs (now->getCurrentSampleRate() - want) < 1.0)
+            flash ("The interface is now at " + juce::String (want / 1000.0, 1) + " kHz, the session's rate");
+        else
+            info ("Sample rate", "This session was made at " + juce::String (want / 1000.0, 1) + " kHz, but the interface could not switch to it"
+                  + (now != nullptr ? " (it runs at " + juce::String (now->getCurrentSampleRate() / 1000.0, 1) + " kHz)" : juce::String())
+                  + ". Pick the rate in File > Session settings, or in the interface's own control panel.");
     }
 
     void showReel() { showModule (reelModule); }

@@ -6,6 +6,7 @@
 #include "engine/ConsoleModules.h"
 #include "TapeDeck.h"
 #include "InsertRack.h"
+#include "Edition.h"
 
 namespace graphite
 {
@@ -259,7 +260,7 @@ namespace graphite
     };
     inline const Theme& theme (int model)
     {
-        static const std::array<Theme, 4> t { {
+        static const std::array<Theme, 5> t { {
             { "Graphite E", juce::Colour (0xff2e3135), juce::Colour (0xff26292c), juce::Colour (0xff151618), juce::Colour (0xffa9b0b8), juce::Colour (0xff1f2124),
               red, white, grey, green, red, green, blue, brown, yellow, blue, 0, 0.25f },
             { "Albion A", juce::Colour (0xff8a7356), juce::Colour (0xff6e5a42), juce::Colour (0xff3a2d20), juce::Colour (0xfff1e6cf), juce::Colour (0xff4a3a2a),
@@ -271,8 +272,12 @@ namespace graphite
             { "Marlow 73", juce::Colour (0xff4f6275), juce::Colour (0xff3e4f60), juce::Colour (0xff1c242c), juce::Colour (0xffe9edf0), juce::Colour (0xff2c3946),
               juce::Colour (0xffb02a2a), juce::Colour (0xff7a7f86), grey, green, juce::Colour (0xff3a3d42), juce::Colour (0xff3a3d42), juce::Colour (0xff3a63a8),
               juce::Colour (0xffb02a2a), juce::Colour (0xff3a3d42), juce::Colour (0xff7a7f86), 2, 0.6f },
+            // Ridgeline 16: slate-grey panel, white ink, coloured caps by band (orange gain, blue HF, grey-green mid, black LF)
+            { "Ridgeline 16", juce::Colour (0xff5b6168), juce::Colour (0xff474c52), juce::Colour (0xff22262a), juce::Colour (0xfff4f4ef), juce::Colour (0xff2e3236),
+              juce::Colour (0xffd8752f), juce::Colour (0xffc9ccd0), grey, green, juce::Colour (0xff3d78c2), juce::Colour (0xff6f8a6a), juce::Colour (0xff6f8a6a),
+              juce::Colour (0xff1e1f21), juce::Colour (0xffe6c14a), juce::Colour (0xffc9ccd0), 0, 0.35f },
         } };
-        return t[(size_t) juce::jlimit (0, 3, model)];
+        return t[(size_t) juce::jlimit (0, (int) t.size() - 1, model)];
     }
 
     // scratches, rubbing and grime, the same every time for a given strip; drawn once per size
@@ -481,6 +486,12 @@ public:
         fader.setTooltip ("Fader (dB)");
         fader.onValueChange = [this] { channel.faderDb = (float) fader.getValue(); };
         addAndMakeVisible (fader);
+        if (model == mdaw::GraphiteStrip::ridgeline16)
+        {
+            weightSw = std::make_unique<Switch> ("WEIGHT", s.weight, juce::Colour (0xffd8752f),
+                                                 "Weight: the input transformer pushed harder, a firmer low end and more punch when driven");
+            addAndMakeVisible (*weightSw);
+        }
         applyModel();
     }
 
@@ -507,6 +518,13 @@ public:
         compGr = std::max (strip.compGrDb.load(), compGr * 0.8f);
         gateGr = std::max (strip.gateGrDb.load(), gateGr * 0.8f);
         repaint (meterArea); repaint (grArea);
+        if (! vuArea.isEmpty())   // VU ballistics: about 300 ms to get there, 0 VU = -18 dBFS
+        {
+            const float target = (channel.meter.load() > 1.0e-5f ? 20.0f * std::log10 (channel.meter.load()) : -90.0f) + 18.0f;
+            const float before = vuDb;
+            vuDb += (std::max (-24.0f, target) - vuDb) * 0.22f;
+            if (std::abs (vuDb - before) > 0.02f) repaint (vuArea);
+        }
     }
 
     void paint (juce::Graphics& g) override
@@ -551,6 +569,7 @@ public:
         g.setColour (green);  g.fillRect (gr.withWidth (gr.getWidth() * juce::jlimit (0.0f, 1.0f, gateGr / 20.0f)));
         }
 
+        paintVu (g);
         g.setColour (juce::Colour (0xff101113)); g.fillRect (meterArea);
         const float d = level > 0 ? 20.0f * std::log10 (level) : -90.0f;
         const float k = juce::jlimit (0.0f, 1.0f, (d + 60.0f) / 66.0f);
@@ -568,11 +587,13 @@ public:
         headers.clear(); rowLabels.clear();
         auto r = getLocalBounds().reduced (4, 3);
         title.setBounds (r.removeFromTop (18));
+        vuArea = {};
+        if (model == mdaw::GraphiteStrip::ridgeline16) { vuArea = r.removeFromTop (30).reduced (2, 0); r.removeFromTop (3); }
 
         // knob rows shrink on short screens, and the fader always keeps at least kMinFader
         // the vintage desks have fewer controls, so their knobs get the room and come out bigger
         const int rowsUsed = model == mdaw::GraphiteStrip::albionA ? 10 : model == mdaw::GraphiteStrip::northgate12 ? 11
-                           : model == mdaw::GraphiteStrip::marlow73 ? 9 : knobRows();
+                           : model == mdaw::GraphiteStrip::marlow73 ? 9 : model == mdaw::GraphiteStrip::ridgeline16 ? 10 : knobRows();
         const int row = std::clamp ((getHeight() - fixedHeight()) / rowsUsed, kMinRow, model == mdaw::GraphiteStrip::graphiteE ? 40 : 52);
         const int lab = 10;                                                // room for the label under each knob
         int ki = 0, si = 0;
@@ -609,6 +630,7 @@ public:
         };
 
         knobAndSwitch (26);                            // input: gain knob + phase switch
+        if (weightSw != nullptr) { weightSw->setBounds (r.removeFromTop (16).reduced (8, 0)); r.removeFromTop (2); }
         header (shownK (2) ? "FILTERS" : "FILTER");
         knobRow (2);
         grArea = {};
@@ -630,7 +652,7 @@ public:
         knobRow (1);                                   // LMF Q
         knobRow (2);                                   // LF
 
-        header ("INSERTS");
+        header (insertsHeader);
         for (auto& b : slotButtons) { b.setBounds (r.removeFromTop (16).reduced (1, 0)); r.removeFromTop (2); }
         if (sends != nullptr)
         {
@@ -657,7 +679,7 @@ private:
     mdaw::GraphiteStrip& strip;
     const int model = juce::jlimit (0, mdaw::GraphiteStrip::kModels - 1, strip.model.load());
     std::vector<bool> knobOff, switchOff;   // parts this console doesn't have
-    juce::String dynHeader = "DYNAMICS", eqHeader = "EQ";
+    juce::String dynHeader = "DYNAMICS", eqHeader = "EQ", insertsHeader = "INSERTS";
     juce::Image backdrop;                   // the worn panel, drawn once per size
 
     // the console's own layout of the same controls: what it lacks is hidden, its names and its steps are shown
@@ -696,6 +718,22 @@ private:
             knobs[18]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kMarlowLfHz, (float) v)); };
             knobs[1]->textFn = [] (double v) { return v < 16 ? juce::String ("Out") : graphite::hz (M::nearest (M::kMarlowHpfHz, (float) v)); };
         }
+        else if (model == M::ridgeline16)
+        {
+            hideK ({ 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 16 }); hideS ({ 1, 2, 3, 4, 6 });
+            label (0, "GAIN"); label (9, "HF"); label (10, "kHz"); label (14, "MID"); label (15, "kHz"); label (17, "LF"); label (18, "Hz");
+            switches[7]->setButtonText ("HF PK"); switches[7]->setTooltip ("HF band: peak (on) or shelf");
+            switches[8]->setButtonText ("LF PK"); switches[8]->setTooltip ("LF band: peak (on) or shelf");
+            auto stepDb = [] (double v) { float best = 0; for (auto x : M::kRidgeGainDb) if (std::abs (x - v) < std::abs (best - v)) best = x; return graphite::db (best); };
+            for (int k : { 9, 14, 17 }) knobs[(size_t) k]->textFn = stepDb;
+            knobs[10]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kRidgeHfHz, (float) v)); };
+            knobs[15]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kRidgeMidHz, (float) v)); };
+            knobs[18]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kRidgeLfHz, (float) v)); };
+            knobs[1]->textFn = [] (double v) { return v < 16 ? juce::String ("Out") : graphite::hz (M::nearest (M::kRidgeHpfHz, (float) v)); };
+            knobs[1]->setTooltip ("High-pass filter, 12 dB/oct, stepped 50, 80, 120, 200 Hz (fully left = out)");
+            eqHeader = "3-BAND EQ";
+            insertsHeader = edition::ridgeline ? "500 SLOTS" : "INSERTS";
+        }
         if (model == M::northgate12)   // its chunky rotary channel fader
         {
             fader.setSliderStyle (juce::Slider::RotaryVerticalDrag);
@@ -723,10 +761,45 @@ private:
     std::array<juce::TextButton, InsertRack::kSlots> slotButtons;
     juce::TextButton arm { "REC" }, mute { "CUT" }, solo { "SOLO" };
     juce::Slider fader;
-    juce::Rectangle<int> meterArea, grArea;
+    juce::Rectangle<int> meterArea, grArea, vuArea;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, rowLabels;
     juce::StringArray knobLabels;
-    float level = 0, compGr = 0, gateGr = 0;
+    float level = 0, compGr = 0, gateGr = 0, vuDb = -40.0f;
+    std::unique_ptr<graphite::Switch> weightSw;   // Ridgeline only
+
+    // Ridgeline's meter bridge: a VU per channel (cream face, black needle, red over 0 VU = -18 dBFS)
+    void paintVu (juce::Graphics& g) const
+    {
+        if (vuArea.isEmpty()) return;
+        auto b = vuArea.toFloat();
+        g.setColour (juce::Colour (0xff0d0e10)); g.fillRoundedRectangle (b, 2.5f);
+        auto f = b.reduced (2.5f);
+        g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff3ead0), 0, f.getY(), juce::Colour (0xffdccfa8), 0, f.getBottom(), false));
+        g.fillRoundedRectangle (f, 1.5f);
+        const juce::Point<float> pv { f.getCentreX(), f.getBottom() + f.getHeight() * 0.55f };
+        const float len = f.getHeight() * 1.35f;
+        auto ang = [] (float vu) { return juce::jmap (juce::jlimit (-20.0f, 3.0f, vu), -20.0f, 3.0f, -0.78f, 0.78f); };
+        juce::Graphics::ScopedSaveState keep (g);
+        g.reduceClipRegion (f.toNearestInt());
+        juce::Path arc, red;
+        arc.addCentredArc (pv.x, pv.y, len * 0.86f, len * 0.86f, 0, ang (-20), ang (0), true);
+        red.addCentredArc (pv.x, pv.y, len * 0.86f, len * 0.86f, 0, ang (0), ang (3), true);
+        g.setColour (juce::Colour (0xff1e1a14)); g.strokePath (arc, juce::PathStrokeType (0.8f));
+        g.setColour (juce::Colour (0xffc0392b)); g.strokePath (red, juce::PathStrokeType (2.0f));
+        for (float v : { -20.0f, -10.0f, -7.0f, -5.0f, -3.0f, -1.0f, 0.0f, 1.0f, 2.0f, 3.0f })
+        {
+            const float a = ang (v);
+            const juce::Point<float> d { std::sin (a), -std::cos (a) };
+            g.setColour (v > 0 ? juce::Colour (0xffc0392b) : juce::Colour (0xff1e1a14));
+            g.drawLine ({ pv + d * (len * 0.86f), pv + d * (len * 0.94f) }, 0.8f);
+        }
+        g.setColour (juce::Colour (0xff1e1a14));
+        g.setFont (juce::FontOptions (6.5f, juce::Font::bold));
+        g.drawText ("VU", f.withTrimmedTop (f.getHeight() * 0.55f), juce::Justification::centred);
+        const float a = ang (vuDb);
+        g.setColour (juce::Colour (0xff121010));
+        g.drawLine ({ pv, pv + juce::Point<float> (std::sin (a), -std::cos (a)) * (len * 0.97f) }, 1.0f);
+    }
 
     static void updateHardLabel (juce::TextButton& b) { b.setButtonText (b.getToggleState() ? "HARD" : "SOFT"); }
 };
@@ -748,7 +821,9 @@ public:
         thresh->textFn = db;
         makeup = std::make_unique<Knob> (c.makeupDb, grey, 0, 15, 0, "Makeup gain");
         makeup->textFn = db;
-        for (auto* k : { thresh.get(), makeup.get() }) { k->getProperties().set ("knob", 3); addAndMakeVisible (*k); }
+        mixK = std::make_unique<Knob> (c.mix, grey, 0, 1, 1, "Mix: the dry mix blended with the compressed one, for parallel compression (100% = all compressed)");
+        mixK->textFn = [] (double v) { return juce::String (juce::roundToInt (v * 100)) + "%"; };
+        for (auto* k : { thresh.get(), makeup.get(), mixK.get() }) { k->getProperties().set ("knob", 3); addAndMakeVisible (*k); }
 
         auto stepped = [this] (juce::Slider& s, std::atomic<int>& v, int count, std::function<juce::String (int)> label, const juce::String& tip)
         {
@@ -794,6 +869,7 @@ public:
         inSw->setToggleState (comp.in.load(), juce::dontSendNotification);
         thresh->setValue (comp.threshDb.load(), juce::dontSendNotification);
         makeup->setValue (comp.makeupDb.load(), juce::dontSendNotification);
+        mixK->setValue (comp.mix.load(), juce::dontSendNotification);
         ratio.setValue (comp.ratio.load(), juce::dontSendNotification);
         attack.setValue (comp.attack.load(), juce::dontSendNotification);
         release.setValue (comp.release.load(), juce::dontSendNotification);
@@ -834,7 +910,9 @@ public:
         cell (r1, *makeup, "MAKE UP", { "0", "", "+15" }, false);
         cell (r2.removeFromLeft (r2.getWidth() / 2), attack, "ATTACK", { ".1", ".3", "1", "3", "10", "30" }, true);
         cell (r2, release, "RELEASE", { ".1", ".3", ".6", "1.2", "AUTO" }, true);
-        cell (r3.removeFromLeft (r3.getWidth() / 2), ratio, "RATIO", { "2", "4", "10" }, true);
+        const int third = r3.getWidth() / 3;
+        cell (r3.removeFromLeft (third), ratio, "RATIO", { "2", "4", "10" }, true);
+        cell (r3.removeFromLeft (third), *mixK, "MIX", { "DRY", "", "WET" }, false);
         inSw->setBounds (r3.withSizeKeepingCentre (std::min (40, r3.getWidth() - 8), 20).translated (0, 4));
     }
 
@@ -866,13 +944,13 @@ private:
     void syncControls()
     {
         auto follow = [] (juce::Slider& s, double v) { if (! s.isMouseButtonDown() && std::abs (s.getValue() - v) > 1.0e-4) s.setValue (v, juce::dontSendNotification); };
-        follow (*thresh, comp.threshDb.load()); follow (*makeup, comp.makeupDb.load());
+        follow (*thresh, comp.threshDb.load()); follow (*makeup, comp.makeupDb.load()); follow (*mixK, comp.mix.load());
         follow (ratio, comp.ratio.load()); follow (attack, comp.attack.load()); follow (release, comp.release.load());
         if (inSw->getToggleState() != comp.in.load()) inSw->setToggleState (comp.in.load(), juce::dontSendNotification);
     }
     mdaw::GraphiteBusComp& comp;
     std::unique_ptr<graphite::Switch> inSw;
-    std::unique_ptr<graphite::Knob> thresh, makeup;
+    std::unique_ptr<graphite::Knob> thresh, makeup, mixK;
     juce::Slider ratio, attack, release;
     juce::Rectangle<int> meterBox;
     std::vector<Cell> cells;

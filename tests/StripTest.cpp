@@ -1,8 +1,10 @@
 // Graphite E strip and bus compressor: measured responses against what the controls promise.
 #include "engine/GraphiteE.h"
+#include "engine/RidgeBusComp.h"
 #include "engine/Resampler.h"
 #include <cstdio>
 #include <vector>
+#include <memory>
 
 using namespace mdaw;
 static int failures = 0;
@@ -30,6 +32,72 @@ static double run (Processor& p, double hz, float amp, double seconds = 1.5)
 
 int main()
 {
+    {   // Ridgeline bus comp: ratio and threshold, Thrust, New / Old, Link
+        auto make = [] { auto c = std::make_unique<RidgeBusComp>(); c->in = true; c->threshDb = -20; c->ratio = 3; c->knee = 0; return c; };
+        auto c = make();
+        const double out = run (*c, 1000, 0.316f);          // -10 dBFS in: 10 dB over at 4:1 -> 7.5 dB down
+        CHECK (std::abs (out - -17.5) < 1.0, "Ridgeline comp 4:1, 10 dB over: %.2f dB (want -17.5)", out);
+        auto n = make(); const double lowNorm = run (*n, 50, 0.316f);
+        auto t = make(); t->thrust = 2; const double lowLoud = run (*t, 50, 0.316f);
+        CHECK (lowLoud - lowNorm > 2.0, "Thrust Loud compresses 50 Hz less (%.2f vs %.2f)", lowLoud, lowNorm);
+        auto f = make(); f->feedback = true; const double old = run (*f, 1000, 0.316f);
+        CHECK (old > out + 0.3 && old < -10.0, "Old (feedback) is gentler but still compresses (%.2f vs %.2f)", old, out);
+        auto off = std::make_unique<RidgeBusComp>(); const double thru = run (*off, 1000, 0.316f);
+        CHECK (std::abs (thru - -10.0) < 0.05, "out = untouched (%.2f)", thru);
+        // Link 0: a loud left doesn't pull the quiet right down
+        RidgeBusComp lc; lc.in = true; lc.threshDb = -20; lc.ratio = 3; lc.knee = 0; lc.link = 0.0f; lc.prepare (SR, 256);
+        std::vector<float> il (256), ir (256), ol (256), orr (256);
+        StereoBuf in { il.data(), ir.data() }, o { ol.data(), orr.data() };
+        float pr = 0;
+        for (int d = 0; d < (int) SR; d += 256)
+        {
+            for (int i = 0; i < 256; ++i) { const float x = (float) std::sin (2 * kPi * 1000 * (d + i) / SR); il[(size_t) i] = 0.316f * x; ir[(size_t) i] = 0.03f * x; }
+            lc.process (&in, &o, 256);
+            if (d > (int) SR / 2) for (float v : orr) pr = std::max (pr, std::abs (v));
+        }
+        CHECK (std::abs (20 * std::log10 (pr) - 20 * std::log10 (0.03)) < 0.3, "Link 0: the quiet side is untouched (%.2f dB)", 20 * std::log10 (pr));
+        auto dry = make(); dry->mix = 0.0f; const double dryOut = run (*dry, 1000, 0.316f);
+        auto half = make(); half->mix = 0.5f; const double halfOut = run (*half, 1000, 0.316f);
+        CHECK (std::abs (dryOut - -10.0) < 0.05, "Ridgeline Mix 0 = dry (%.2f)", dryOut);
+        CHECK (halfOut > out + 1.0 && halfOut < dryOut - 1.0, "Ridgeline Mix 50%% sits between (%.2f)", halfOut);
+        {
+            GraphiteBusComp gc; gc.in = true; gc.threshDb = -20; gc.ratio = 2; gc.mix = 0.0f;
+            const double gDry = run (gc, 1000, 0.316f);
+            gc.mix = 1.0f; const double gWet = run (gc, 1000, 0.316f);
+            gc.mix = 0.5f; const double gHalf = run (gc, 1000, 0.316f);
+            CHECK (std::abs (gDry - -10.0) < 0.05 && gWet < -14.0 && gHalf > gWet + 1.0 && gHalf < gDry - 1.0,
+                   "Graphite bus comp Mix: dry %.2f, half %.2f, wet %.2f", gDry, gHalf, gWet);
+        }
+        std::printf ("Ridgeline comp: 4:1 %.2f dB, Old %.2f dB, 50 Hz normal %.2f / Thrust Loud %.2f dB\n", out, old, lowNorm, lowLoud);
+    }
+    {   // Ridgeline 16: stepped 3-band EQ with proportional Q, stepped HPF, the Weight switch
+        auto make = [] { auto s = std::make_unique<GraphiteStrip>(); s->model = GraphiteStrip::ridgeline16; return s; };
+        auto s = make();
+        const double flat = run (*s, 1000, 0.1f) + 20;
+        CHECK (std::abs (flat) < 0.3, "Ridgeline flat at 1 kHz (%.2f)", flat);
+        s = make(); s->lmfDb = 5.4f; s->lmfHz = 900;   // clicks to +6 dB at 800 Hz
+        const double mid = run (*s, 800, 0.1f) + 20, farEq = run (*s, 8000, 0.1f);
+        const double far = farEq - run (*make(), 8000, 0.1f);   // against the flat strip (8 kHz's sampled peak reads low)
+        CHECK (std::abs (mid - 6) < 0.5, "Ridgeline mid steps to +6 dB at 800 Hz (%.2f)", mid);
+        CHECK (std::abs (far) < 0.6, "Ridgeline mid leaves 8 kHz alone (%.2f)", far);
+        s = make(); s->lmfDb = 2; s->lmfHz = 800;
+        const double small = run (*s, 800, 0.1f) + 20, smallNear = run (*s, 1600, 0.1f) + 20;
+        s = make(); s->lmfDb = 12; s->lmfHz = 800;
+        const double big = run (*s, 800, 0.1f) + 20, bigNear = run (*s, 1600, 0.1f) + 20;
+        // proportional Q: at +12 the octave above keeps a smaller share of the boost than at +2
+        CHECK (bigNear / big < smallNear / small - 0.05, "proportional Q tightens (%.2f/%.2f vs %.2f/%.2f)", bigNear, big, smallNear, small);
+        s = make(); s->hpfHz = 90;   // steps to 80 Hz, 12 dB/oct
+        const double hp = run (*s, 20, 0.1f) + 20, hpPass = run (*s, 1000, 0.1f) + 20;
+        CHECK (hp < -18 && hp > -30, "Ridgeline HPF 80 Hz, 12 dB/oct, at 20 Hz (%.2f)", hp);
+        CHECK (std::abs (hpPass) < 0.3, "Ridgeline HPF passes 1 kHz (%.2f)", hpPass);
+        s = make();
+        const double lowPlain = run (*s, 40, 0.1f) + 20;
+        s = make(); s->weight = true;
+        const double lowWeight = run (*s, 40, 0.1f) + 20;
+        CHECK (lowWeight - lowPlain > 0.8 && lowWeight - lowPlain < 2.5, "Weight firms up 40 Hz (%.2f vs %.2f)", lowWeight, lowPlain);
+        std::printf ("Ridgeline 16: mid +6 at 800 Hz %.2f dB, Q +2 %.2f/%.2f, +12 %.2f/%.2f, HPF %.1f dB at 20 Hz, Weight +%.2f dB at 40 Hz\n",
+                     mid, small, smallNear, big, bigNear, hp, lowWeight - lowPlain);
+    }
     {
         GraphiteStrip s;
         const double flat = run (s, 1000, 0.1f);
