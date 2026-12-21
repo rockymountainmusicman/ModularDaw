@@ -193,6 +193,11 @@ public:
     void setMidiTracks (std::vector<MidiRef> t) { midiTracks = std::move (t); }
     const std::vector<MidiRef>& midiList() const { return midiTracks; }
 
+    // a track renamed on the reel (midi = an instrument track; index = its place in trackList or midiList). The
+    // console keeps the names, so it sets this and hands the deck fresh lists.
+    std::function<void (bool midi, int index, const std::string& name)> onRename;
+    void rename (bool midi, int index, const std::string& name) { if (onRename) onRename (midi, index, name); }
+
     double beatsPerSample() const { return midiTracks.empty() ? 0.0 : midiTracks.front().track->beatsPerSample(); }
 
     void locate (int64_t samples) { if (! isRecording()) transport.position = std::max<int64_t> (0, samples); }

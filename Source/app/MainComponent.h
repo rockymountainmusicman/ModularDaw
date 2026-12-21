@@ -13,6 +13,7 @@
 #include "Session.h"
 #include "Render.h"
 #include "TrackClipboard.h"
+#include "LevelMeter.h"
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 // the freeze items on a track's menu (channels, instrument tracks and aux buses)
@@ -429,6 +430,9 @@ public:
         bayB.onClick = [this] { bayViewport.setVisible (bayB.getToggleState()); resized(); };
         saveB.setTooltip ("Save the session (Ctrl S): strips, inserts, patchbay and every take");
         saveB.onClick = [this] { saveSession(); };
+        saveAsB.setTooltip ("Save the session as a new one (Ctrl Shift S): a new folder with copies of its takes, renders and assets; you carry on in the new one");
+        saveAsB.onClick = [this] { saveSessionAs(); };
+        addAndMakeVisible (saveAsB);
         autoB.setTooltip ("Auto save: saves the session on its own every few minutes (never while recording; it saves right after you stop)");
         autoB.onClick = [this] { autoSaveMenu(); };
         addAndMakeVisible (autoB);
@@ -501,6 +505,8 @@ public:
         masterFader.setValue (0.0); masterFader.setDoubleClickReturnValue (true, 0.0);
         masterFader.onValueChange = [this] { console.master->faderDb = (float) masterFader.getValue(); };
         addAndMakeVisible (masterFader);
+        mainMeter = std::make_unique<MainOutMeter> (*console.master);
+        addAndMakeVisible (*mainMeter);
         busComp = std::make_unique<BusCompView> (*console.busComp);
         addAndMakeVisible (*busComp);
 
@@ -565,6 +571,7 @@ public:
     {
         if (k.getModifiers().isCommandDown())
         {
+            if (k.getKeyCode() == 'S' && k.getModifiers().isShiftDown()) { saveSessionAs(); return true; }
             if (k.getKeyCode() == 'S') { saveSession(); return true; }
             if (k.getKeyCode() == 'O') { openSession(); return true; }
             const auto c = k.getTextCharacter();
@@ -630,6 +637,8 @@ public:
         head.removeFromLeft (4);
         saveB.setBounds (head.removeFromLeft (60));
         head.removeFromLeft (4);
+        saveAsB.setBounds (head.removeFromLeft (76));
+        head.removeFromLeft (4);
         autoB.setBounds (head.removeFromLeft (124));
         head.removeFromLeft (8);
         addSection.setBounds (head.removeFromLeft (110));
@@ -648,9 +657,11 @@ public:
         layoutBay();
 
         auto stripsArea = r.reduced (0, 4);
-        auto masterArea = stripsArea.removeFromRight (120).reduced (4, 4);
-        busComp->setBounds (masterArea.removeFromTop (190));
+        auto masterArea = stripsArea.removeFromRight (190).reduced (4, 4);
+        busComp->setBounds (masterArea.removeFromTop (190).withSizeKeepingCentre (112, 190));
         masterArea.removeFromTop (6);
+        mainMeter->setBounds (masterArea.removeFromRight (76));
+        masterArea.removeFromRight (4);
         masterLabel = masterArea.removeFromTop (22);
         masterFader.setBounds (masterArea);
         frameViewport.setBounds (stripsArea);
@@ -661,24 +672,54 @@ private:
     InsertHost inserts;   // before the console: plugin instances must go before the plugin formats that made them
     Console console;
     std::unique_ptr<BusCompView> busComp;
+    std::unique_ptr<MainOutMeter> mainMeter;
     juce::AudioDeviceManager deviceManager;
     std::unique_ptr<FrameView> frame;
     juce::Viewport frameViewport, bayViewport;
     juce::Slider masterFader;
     juce::TextButton settings { "Audio settings" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, openB { "Open" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, keysB { "Keys" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" };
     juce::File sessionFile;
+    bool sessionNamed = false;   // opened, or saved under a name (until then, auto save keeps it in a dated folder)
     std::unique_ptr<juce::FileChooser> sessionChooser;
 
     void saveSession()
     {
         if (console.deck.isRecording()) { info ("Save", "Stop recording before saving."); return; }
+        if (! sessionNamed) { saveSessionAs(); return; }   // the first save names the session
         if (sessionFile == juce::File()) sessionFile = session::folderFor (console).getChildFile (session::kFileName);
         juce::String err;
         if (! session::save (console, inserts, sessionFile, err)) { info ("Save", err); return; }
         lastSave = juce::Time::getMillisecondCounter();
         flash ("Saved " + sessionFile.getParentDirectory().getFileName());
         if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + sessionFile.getParentDirectory().getFileName());
+    }
+
+    void saveSessionAs()
+    {
+        if (console.deck.isRecording()) { info ("Save as", "Stop recording before saving."); return; }
+        const auto start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Modular DAW/Sessions");
+        start.createDirectory();
+        sessionChooser = std::make_unique<juce::FileChooser> ("Save the session as (type a name for its new folder)", start.getChildFile ("New session"), "*");
+        sessionChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto picked = fc.getResult();
+            if (picked == juce::File()) return;
+            const auto dir = picked.hasFileExtension ("mdaw") ? picked.getParentDirectory() : picked.withFileExtension ({});
+            const auto file = dir.getChildFile (session::kFileName);
+            flash ("Saving as " + dir.getFileName() + "...");
+            juce::String err;
+            if (! session::saveAs (console, inserts, file, err)) { info ("Save as", err); return; }
+            juce::StringArray warnings;
+            if (! session::load (console, inserts, file, err, warnings)) { info ("Save as", "Saved, but could not open the copy: " + err); return; }
+            sessionFile = file;
+            sessionNamed = true;
+            lastSave = juce::Time::getMillisecondCounter();
+            structureChanged();
+            flash ("Saved as " + dir.getFileName() + " (you are working in the new session now)");
+            if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + dir.getFileName());
+            if (! warnings.isEmpty()) info ("Saved as, with problems", warnings.joinIntoString ("\n"));
+        });
     }
 
     // ---- auto save: every autoMinutes (0 = off), remembered between runs ----
@@ -746,6 +787,7 @@ private:
             juce::String err; juce::StringArray warnings;
             if (! session::load (console, inserts, f, err, warnings)) { info ("Open", err); return; }
             sessionFile = f;
+            sessionNamed = true;
             structureChanged();
             if (auto* w = getTopLevelComponent()) w->setName ("Modular DAW by uFx Audio - " + f.getParentDirectory().getFileName());
             if (! warnings.isEmpty()) info ("Opened with problems", warnings.joinIntoString ("\n"));

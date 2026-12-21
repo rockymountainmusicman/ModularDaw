@@ -75,6 +75,7 @@ namespace session
             for (auto& ch : s.channels)
             {
                 auto* cx = sx->createNewChildElement ("Channel");
+                if (! ch.label.empty()) cx->setAttribute ("name", juce::String (ch.label));
                 if (ch.freeze->frozen()) cx->setAttribute ("frozen", ch.freeze->file.getRelativePathFrom (dir));
                 ch.strip->visit (Writer { *cx->createNewChildElement ("Strip") });
                 auto* fx = cx->createNewChildElement ("Fader");
@@ -146,6 +147,51 @@ namespace session
     }
 
     // rebuilds the console from a session; problems that did not stop the load (a missing plugin or file) go in warnings
+    // Save As: the session goes to a new folder with copies of everything in its old folder (takes, frozen renders,
+    // bounces, NAM and IR assets), so the new folder stands on its own; the old folder is left as it was. Files from
+    // outside the old folder (WAVs dropped in from elsewhere) are pointed at where they are. Open newFile afterwards to
+    // work on the copy.
+    inline bool saveAs (Console& c, InsertHost& host, const juce::File& newFile, juce::String& err)
+    {
+        const auto oldDir = folderFor (c);
+        const auto newDir = newFile.getParentDirectory();
+        if (newDir == oldDir) return save (c, host, newFile, err);
+        if (newDir.isAChildOf (oldDir)) { err = "Choose a folder outside the current session's folder."; return false; }
+        if (newDir.isDirectory() && newDir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0)
+        { err = newDir.getFullPathName() + " is not empty: choose a new name."; return false; }
+
+        // the session as it stands, written in the old folder so its paths lead to the files there
+        const auto tmp = oldDir.getChildFile ("Save as (temporary).mdaw");
+        if (! save (c, host, tmp, err)) return false;
+        auto xml = juce::XmlDocument::parse (tmp);
+        tmp.deleteFile();
+        if (xml == nullptr) { err = "Could not read the session back."; return false; }
+
+        if (! newDir.createDirectory()) { err = "Could not make " + newDir.getFullPathName(); return false; }
+        for (auto& f : oldDir.findChildFiles (juce::File::findFilesAndDirectories, false))
+        {
+            if (f.hasFileExtension ("mdaw")) continue;
+            const auto to = newDir.getChildFile (f.getFileName());
+            const bool ok = f.isDirectory() ? f.copyDirectoryTo (to) : f.copyFileTo (to);
+            if (! ok) { err = "Could not copy " + f.getFullPathName() + " (is the disk full?)"; return false; }
+        }
+
+        // anything that pointed outside the old folder keeps pointing at the same file
+        std::function<void (juce::XmlElement&)> fix = [&] (juce::XmlElement& e)
+        {
+            for (auto* name : { "file", "frozen" })
+                if (e.hasAttribute (name))
+                {
+                    const auto f = oldDir.getChildFile (e.getStringAttribute (name));
+                    if (! f.isAChildOf (oldDir)) e.setAttribute (name, f.getFullPathName());
+                }
+            for (auto* child : e.getChildIterator()) fix (*child);
+        };
+        fix (*xml);
+        if (! xml->writeTo (newFile)) { err = "Could not write " + newFile.getFullPathName(); return false; }
+        return true;
+    }
+
     inline bool load (Console& c, InsertHost& host, const juce::File& file, juce::String& err, juce::StringArray& warnings)
     {
         auto root = juce::XmlDocument::parse (file);
@@ -173,6 +219,7 @@ namespace session
             for (auto* cx : sx->getChildWithTagNameIterator ("Channel"))
             {
                 auto& ch = sec.channels[(size_t) k++];
+                ch.label = cx->getStringAttribute ("name").toStdString();
                 if (cx->hasAttribute ("frozen")) frozen.push_back ({ { Console::FreezeRef::channel, channelIndex }, dir.getChildFile (cx->getStringAttribute ("frozen")) });
                 ++channelIndex;
                 if (auto* x = cx->getChildByName ("Strip")) ch.strip->visit (Reader { *x });
@@ -268,6 +315,7 @@ namespace session
                 c.bay.patch ({ from, to });
         }
 
+        c.refreshNames();   // channel names from the reel
         for (auto& [ref, f] : frozen)
             if (! FreezeRender::freeze (c, ref, f)) warnings.add (f.getFileName() + ": frozen render not found, the track plays live");
         c.deck.transport.loopOn = false;

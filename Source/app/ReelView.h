@@ -187,6 +187,11 @@ public:
         const int top = visibleArea().getY();
         if (e.y < top + kLoopBar && e.x >= visibleArea().getX() + kNames) { loopMouseDown (e); return; }
         if (e.y < top + kRuler) { scrubbing = true; deck.locate (sampleAt ((float) e.x)); repaint(); return; }
+        if (e.x < visibleArea().getX() + kNames)
+        {
+            const int lane = laneAt (e.position.y);
+            if (lane >= 0 && lane < lanes() && e.mods.isPopupMenu()) { nameMenu (lane); return; }
+        }
 
         if (laneAt (e.position.y) >= tapeLanes() && e.position.x >= (float) (visibleArea().getX() + kNames))
         {
@@ -280,6 +285,11 @@ public:
         {
             auto& t = deck.transport;
             if (t.hasArea()) { t.loopOn = ! t.loopOn.load(); if (onLoopChanged) onLoopChanged(); repaint(); }
+            return;
+        }
+        if (e.x < visibleArea().getX() + kNames)
+        {
+            if (const int lane = laneAt (e.position.y); lane >= 0 && lane < lanes()) editName (lane);
             return;
         }
         if (const auto ch = findClip (e.position); ch.clip != nullptr)
@@ -415,6 +425,54 @@ private:
     Take* selected = nullptr;
     TapeTrack* selectedTrack = nullptr;
     Drag drag;
+
+    // ---- track names: double-click a name (or right-click > Rename) to type a new one ----
+    std::unique_ptr<juce::TextEditor> nameBox;
+
+    juce::String laneName (int lane) const
+    {
+        if (lane < tapeLanes()) return deck.trackList()[(size_t) lane].name;
+        return deck.midiList()[(size_t) (lane - tapeLanes())].name;
+    }
+
+    void editName (int lane)
+    {
+        nameBox = std::make_unique<juce::TextEditor>();
+        auto& b = *nameBox;
+        b.setText (laneName (lane), false);
+        b.selectAll();
+        b.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        b.setBounds (visibleArea().getX() + 3, laneRect (lane).getY() + kLane / 2 - 12, kNames - 6, 22);
+        auto finish = [this, lane] (bool keep)
+        {
+            if (nameBox == nullptr) return;
+            const auto text = nameBox->getText().trim().toStdString();
+            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<ReelContent> (this)] { if (sp != nullptr) sp->nameBox.reset(); });
+            nameBox->setVisible (false);
+            if (keep && lane < lanes() && text != laneName (lane).toStdString()) rename (lane, text);
+            grabKeyboardFocus();
+        };
+        b.onReturnKey = [finish] { finish (true); };
+        b.onFocusLost = [finish] { finish (true); };
+        b.onEscapeKey = [finish] { finish (false); };
+        addAndMakeVisible (b);
+        b.grabKeyboardFocus();
+    }
+
+    void rename (int lane, const std::string& name)
+    {
+        if (lane < tapeLanes()) deck.rename (false, lane, name);
+        else deck.rename (true, lane - tapeLanes(), name);
+        repaint();
+    }
+
+    void nameMenu (int lane)
+    {
+        juce::PopupMenu m;
+        m.addItem ("Rename (double-click the name)", [this, lane] { editName (lane); });
+        m.addItem (lane < tapeLanes() ? "Back to its console name" : "Back to its numbered name", [this, lane] { rename (lane, {}); });
+        m.showMenuAsync (juce::PopupMenu::Options());
+    }
 
     // ---- the loop / render bar ----
     struct LoopDrag { bool active = false; enum Mode { create, move, left, right } mode = create; int64_t down = 0, start = 0, end = 0; };
@@ -804,16 +862,147 @@ private:
     }
 };
 
+// The bar under the reel: the whole tape from left to right, with the part on screen as a blue thumb. Drag the thumb to
+// scroll, drag either end of it to zoom in or out (the other end stays put), double-click the bar to see the whole
+// tape, click outside the thumb to jump there. The white line is the playhead and the green band the loop area.
+class ReelZoomBar final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    static constexpr int kHeight = 16, kGrip = 7;
+
+    ReelZoomBar (ReelContent& c, juce::Viewport& v, TapeDeck& d) : content (c), viewport (v), deck (d) {}
+
+    // seconds of tape the bar spans, and the part on screen
+    double total() const { return std::max (1.0, (double) (content.getWidth() - ReelContent::kNames) / content.pps); }
+    double viewW() const { return std::max (1.0, (double) (viewport.getMaximumVisibleWidth() - ReelContent::kNames)); }
+    double leftSec() const { return (double) viewport.getViewPositionX() / content.pps; }
+    double rightSec() const { return leftSec() + viewW() / content.pps; }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (juce::Colour (0xff111214)); g.fillRect (r);
+        const double T = dragging ? dragTotal : total();
+        auto xOf = [&] (double s) { return (float) (s / T) * r.getWidth(); };
+        auto& t = deck.transport;
+        if (t.hasArea())
+        {
+            const double sr = std::max (1.0, t.sampleRate.load());
+            g.setColour (juce::Colour (t.loopOn.load() ? 0x664fbf6a : 0x334fbf6a));
+            g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xOf ((double) t.loopStart.load() / sr), 0, xOf ((double) t.loopEnd.load() / sr), r.getHeight()));
+        }
+        auto thumb = thumbRect();
+        g.setColour (juce::Colour (0xff3a7bd5).withAlpha (hover ? 0.95f : 0.8f));
+        g.fillRoundedRectangle (thumb, 4.0f);
+        g.setColour (juce::Colour (0xffcfe0f7));
+        for (auto x : { thumb.getX() + 3.0f, thumb.getRight() - 4.0f })   // the zoom grips
+            g.fillRect (juce::Rectangle<float> (x, thumb.getY() + 4, 1.5f, thumb.getHeight() - 8));
+        const float ph = xOf ((double) t.position.load() / std::max (1.0, t.sampleRate.load()));
+        g.setColour (deck.isRecording() ? juce::Colour (0xffff5b4f) : juce::Colour (0xffe8ebef));
+        g.fillRect (ph - 0.75f, 0.0f, 1.5f, r.getHeight());
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const auto z = zoneAt (e.position.x);
+        setMouseCursor (z == Zone::left || z == Zone::right ? juce::MouseCursor::LeftRightResizeCursor
+                        : z == Zone::thumb ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::PointingHandCursor);
+        const bool h = z != Zone::outside;
+        if (h != hover) { hover = h; repaint(); }
+    }
+    void mouseExit (const juce::MouseEvent&) override { hover = false; repaint(); }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        zone = zoneAt (e.position.x);
+        dragging = true; dragTotal = total(); a0 = leftSec(); b0 = rightSec();
+        if (zone == Zone::outside)   // centre the view on the click, then drag on from there
+        {
+            const double len = b0 - a0, at = secAt (e.position.x);
+            show (at - len / 2, at + len / 2);
+            a0 = leftSec(); b0 = rightSec(); zone = Zone::thumb;
+        }
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        const double d = (double) e.getDistanceFromDragStartX() / std::max (1, getWidth()) * dragTotal;
+        const double minLen = viewW() / 2000.0;   // the reel's closest zoom
+        switch (zone)
+        {
+            case Zone::thumb: show (a0 + d, b0 + d); break;
+            case Zone::left:  show (std::min (a0 + d, b0 - minLen), b0); break;
+            case Zone::right: show (a0, std::max (b0 + d, a0 + minLen)); break;
+            case Zone::outside: break;
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent&) override { dragging = false; repaint(); }
+
+    void mouseDoubleClick (const juce::MouseEvent&) override
+    {
+        // the whole tape: everything recorded plus a little room
+        const double sr = std::max (1.0, deck.transport.sampleRate.load());
+        const double end = std::max ({ 30.0, (double) deck.lastSample() / sr * 1.05, deck.seconds() * 1.05 });
+        dragging = false;
+        show (0.0, end);
+    }
+
+    // shows seconds a..b across the reel: the zoom follows from the length, the scroll from a
+    void show (double a, double b)
+    {
+        a = std::max (0.0, a);
+        if (b <= a) return;
+        const double pps = std::clamp (viewW() / (b - a), 2.0, 2000.0);
+        if (std::abs (pps - content.pps) > 1e-9) content.pps = pps;
+        content.updateSize (viewport.getMaximumVisibleWidth(), viewport.getMaximumVisibleHeight());
+        viewport.setViewPosition ((int) std::lround (a * content.pps), viewport.getViewPositionY());
+        content.repaint();
+        repaint();
+    }
+
+private:
+    enum class Zone { outside, thumb, left, right };
+    ReelContent& content;
+    juce::Viewport& viewport;
+    TapeDeck& deck;
+    Zone zone = Zone::outside;
+    bool hover = false, dragging = false;
+    double dragTotal = 1, a0 = 0, b0 = 1;
+
+    double secAt (float x) const { return (double) x / std::max (1, getWidth()) * (dragging ? dragTotal : total()); }
+
+    juce::Rectangle<float> thumbRect() const
+    {
+        const double T = dragging ? dragTotal : total();
+        const float w = (float) getWidth();
+        float x0 = (float) (leftSec() / T) * w, x1 = (float) (rightSec() / T) * w;
+        if (x1 - x0 < 18.0f) { const float c = (x0 + x1) / 2; x0 = c - 9; x1 = c + 9; }
+        return juce::Rectangle<float>::leftTopRightBottom (std::max (0.0f, x0), 2.0f, std::min (w, x1), (float) getHeight() - 2.0f);
+    }
+
+    Zone zoneAt (float x) const
+    {
+        const auto t = thumbRect();
+        if (x < t.getX() - 2 || x > t.getRight() + 2) return Zone::outside;
+        if (x <= t.getX() + kGrip) return Zone::left;
+        if (x >= t.getRight() - kGrip) return Zone::right;
+        return Zone::thumb;
+    }
+};
+
 class ReelView final : public juce::Component, private juce::Timer
 {
 public:
-    explicit ReelView (TapeDeck& d) : deck (d), content (d)
+    explicit ReelView (TapeDeck& d) : deck (d), content (d), zoomBar (content, viewport, d)
     {
         viewport.setViewedComponent (&content, false);
-        viewport.setScrollBarsShown (true, true);
+        viewport.setScrollBarsShown (true, false, false, true);   // the zoom bar below does the horizontal scrolling
         addAndMakeVisible (viewport);
+        zoomBar.setTooltip ("Drag the blue bar to scroll, drag its ends to zoom, double-click to see the whole tape, click elsewhere to jump");
+        addAndMakeVisible (zoomBar);
         hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click: bring to top.  "
-                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel zooms.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
+                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel or the blue bar's ends zoom.  Double-click a track name to rename it.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
                       "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.  "
                       "Top bar: drag to set the loop / render area, double-click it to loop, right-click to bounce.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));
@@ -829,6 +1018,7 @@ public:
     {
         auto r = getLocalBounds();
         hint.setBounds (r.removeFromBottom (22).reduced (8, 0));
+        zoomBar.setBounds (r.removeFromBottom (ReelZoomBar::kHeight).withTrimmedLeft (ReelContent::kNames).withTrimmedRight (viewport.getScrollBarThickness()));
         viewport.setBounds (r);
         content.updateSize (viewport.getMaximumVisibleWidth(), viewport.getMaximumVisibleHeight());
     }
@@ -839,6 +1029,7 @@ private:
     TapeDeck& deck;
     ReelContent content;
     juce::Viewport viewport;
+    ReelZoomBar zoomBar;
     juce::Label hint;
 
     void timerCallback() override
@@ -854,5 +1045,6 @@ private:
                 viewport.setViewPosition (std::max (0, x - ReelContent::kNames - 40), view.getY());
         }
         content.repaint();
+        zoomBar.repaint();
     }
 };

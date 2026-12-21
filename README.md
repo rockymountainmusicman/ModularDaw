@@ -95,7 +95,15 @@ and Ctrl +, Ctrl 0 to reset) zoom the whole window from 70% to 200%; the console
 Click or drag the ruler to move the tape. Drag a take to move it, also up or down onto another track; drag its left or
 right edge to trim; drag the small square at a top corner to set that fade. Double-click a take to bring it to the top
 of its stack. Right-click for split at the playhead, mute, remove and show the file. Keys: S split, M mute, Delete
-remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop. Ctrl + wheel zooms. Edits never change the WAV files.
+remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop. Edits never change the WAV files.
+
+**Track names.** Double-click a track's name at the left of the reel and type a new one (Enter keeps it, Esc leaves
+it); right-click the name to rename it or give it back its console name. Names are saved with the session.
+
+**Zoom bar.** The blue bar under the reel shows the whole tape, with the part on screen as the thumb, the playhead as a
+white line and the loop / render area in green. Drag the thumb to scroll, drag either end of it to zoom (the other end
+stays put), click elsewhere on the bar to jump there, double-click it to see everything recorded. Ctrl + wheel on the
+reel also zooms, around the mouse.
 
 ### Loop and bounce
 
@@ -168,8 +176,30 @@ tempo.
   note sets its velocity, Ctrl + wheel zooms, and **Snap** / **Quantize** set and apply the grid. Notes you draw are
   heard on the track's instrument. The lit part is the clip's window on the reel; notes outside it are kept but do not
   play.
+- **Selecting notes:** Ctrl + click adds a note to the selection (or takes it out), Shift + drag on an empty spot selects
+  a box (Ctrl + drag adds a box), Ctrl A selects all, Esc none. Selected notes move, resize and delete together. The
+  tools below work on the selected notes, or on every note when none are selected.
+- **Lane under the notes:** pick **Velocity**, **Volume (CC 7)**, **Expression (CC 11)**, **Mod wheel (CC 1)** or
+  **Sustain (CC 64)**. Drag across it to draw; Alt + drag draws a straight line from where you pressed (a ramp). With
+  notes selected, velocity drawing changes only those. Controller drawing replaces what was there under the stroke, a
+  point per snap step; right-click the lane to clear that controller from the clip.
+- **Velocity menu:** set to a value, scale (50 to 150%), compress (even out toward the average) or widen, ramp
+  (crescendo, decrescendo, fade in), and humanize (small random changes to velocity, and timing if you like).
+- **Select menu, finders:** each one selects what it finds, so you can look before pressing Delete.
+  - **Doubled notes:** the same pitch hit again within a hair (same start, 1/128, 1/64 or 1/32): double triggers,
+    flams from a pad, pasted copies. The loudest of each group stays unselected.
+  - **Thin dense notes:** where one pitch repeats faster than 1/32, 1/16, 1/8 or 1/4 (a busy hi-hat roll, a part
+    converted from audio), keeps the loudest notes that far apart and selects the rest.
+  - **Quiet notes:** everything below a velocity (ghost notes, stray hits).
+- **Quantize menu:** to the snap grid (all the way, 75% or 50%), or **Smart quantize**: it first works out what the
+  notes were played on (1/4 to 1/32, straight or triplet) and whether the off-beats swing and by how much, then moves
+  them 100, 80, 60 or 40% of the way onto that groove. Chords and flams move as one, so their spread stays. **Straighten
+  the swing** quantizes to the same grid without the swing, and **only tell me the groove** reports what it found
+  (for example "Played on 1/8 with 58% swing, off by 6.2 ms on average"). This is an analysis of the timing, not a
+  trained AI model.
 
-Clips are saved in the session (`Source/app/MidiTrack.h`, `Source/app/MidiEditor.h`).
+Clips, with their controller drawing, are saved in the session (`Source/app/MidiTrack.h`, `Source/app/MidiEditor.h`,
+`Source/app/MidiTools.h`).
 
 **Tempo.** The transport row shows the session tempo (**120.0 BPM**) and time signature (**4/4**); double-click either to
 type a new one. Every plugin sees the tape through it: tempo, time signature, play / record state and position. A
@@ -178,7 +208,7 @@ tempo-synced delays follow it. Both are saved with the session.
 
 ## Outboard rack
 
-**Edit** on a VST3 unit opens the plugin's window full size inside the rack window; **Back to the rack** (or closing
+**Edit** on a VST3 unit, or a click anywhere on its faceplate away from the knobs and buttons, opens the plugin's window full size inside the rack window (a click on an empty space opens Load); **Back to the rack** (or closing
 the window) puts the rack back at its own size.
 
 **Float** (next to Rec) moves the transport buttons and clock into a small window that always stays on top; **Dock**

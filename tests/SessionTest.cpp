@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include "app/Session.h"
 #include "app/TrackClipboard.h"
+#include "app/MidiTools.h"
 #include <cstdio>
 
 static int fails = 0;
@@ -503,6 +504,93 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
     }
 }
 
+// reel names saved with the session, and the piano roll's note tools
+static void namesAndNoteTools (const juce::File& dir)
+{
+    {
+        Console c;
+        c.addInstrument ("");
+        c.deck.rename (false, 2, "Kick In");
+        c.deck.rename (true, 0, "Keys");
+        CHECK (c.deck.trackList()[2].name == "Kick In", "tape track renamed: %s", c.deck.trackList()[2].name.c_str());
+        CHECK (c.deck.trackList()[3].name == "Tracks 4", "others keep their names");
+        CHECK (c.deck.midiList()[0].name == "Keys" && c.instruments[0].name == "Keys", "instrument renamed");
+        InsertHost host;
+        juce::String err;
+        const auto f = dir.getChildFile ("names").getChildFile ("Session.mdaw");
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+        Console d; juce::StringArray warnings;
+        CHECK (session::load (d, host, f, err, warnings), "load: %s", err.toRawUTF8());
+        CHECK (d.deck.trackList()[2].name == "Kick In", "name back from the session: %s", d.deck.trackList()[2].name.c_str());
+        CHECK (d.deck.midiList().size() == 1 && d.deck.midiList()[0].name == "Keys", "instrument name back");
+        d.deck.rename (false, 2, "");
+        CHECK (d.deck.trackList()[2].name == "Tracks 3", "empty name gives the console name back");
+    }
+
+    using namespace miditools;
+    auto note = [] (double b, int n, float v) { MidiNote x; x.beat = b; x.note = n; x.velocity = v; x.length = 0.1; return x; };
+
+    // doubled notes: two hits of 36 a hair apart (keep the loudest), one exact copy of 38, a separate 36 later
+    std::vector<MidiNote> d { note (0, 36, 0.5f), note (0.01, 36, 0.9f), note (1, 38, 0.7f), note (1, 38, 0.7f), note (2, 36, 0.6f) };
+    auto found = findDoubles (d, {}, 1.0 / 32);
+    CHECK (count (found) == 2 && found[0] && ! found[1] && (found[2] != found[3]) && ! found[4], "doubles found: %d", count (found));
+    removeSelected (d, found);
+    CHECK (d.size() == 3, "doubles removed: %d left", (int) d.size());
+
+    // thinning a 1/32 hi-hat roll to 1/8: the loudest of each 1/8 stays
+    std::vector<MidiNote> roll;
+    for (int i = 0; i < 16; ++i) roll.push_back (note (i * 0.125, 42, i % 4 == 0 ? 0.9f : 0.4f));
+    auto thin = findThinning (roll, {}, 0.5);
+    CHECK (count (thin) == 12, "thinned: %d of 16 found", count (thin));
+    for (int i = 0; i < 16; i += 4) CHECK (! thin[(size_t) i], "accent %d kept", i);
+    CHECK (count (findQuiet (roll, {}, 0.5f)) == 12, "quiet notes");
+
+    // velocity tools on a selection only
+    std::vector<MidiNote> v { note (0, 60, 0.2f), note (1, 60, 1.0f), note (2, 60, 0.6f) };
+    Selection s { 1, 1, 0 };
+    compressVelocity (v, s, 1.0f);
+    CHECK (std::abs (v[0].velocity - 0.6f) < 1e-5f && std::abs (v[1].velocity - 0.6f) < 1e-5f && std::abs (v[2].velocity - 0.6f) < 1e-5f, "compressed to the mean");
+    rampVelocity (v, {}, 0.2f, 1.0f);
+    CHECK (std::abs (v[1].velocity - 0.6f) < 1e-5f && std::abs (v[2].velocity - 1.0f) < 1e-5f, "ramp");
+    scaleVelocity (v, Selection { 0, 0, 1 }, 0.5f);
+    CHECK (std::abs (v[2].velocity - 0.5f) < 1e-5f && std::abs (v[0].velocity - 0.2f) < 1e-5f, "scale only the selected");
+
+    // smart quantize: sloppy 16ths are found as 1/16 and pulled in
+    std::vector<MidiNote> q;
+    const double jitter[] = { 0.02, -0.015, 0.01, -0.02, 0.015, 0.0, -0.01, 0.02 };
+    for (int i = 0; i < 8; ++i) q.push_back (note (i * 0.25 + jitter[i], 40 + i, 0.8f));
+    auto g = smartQuantize (q, {}, 0.0, 1.0);
+    CHECK (std::abs (g.grid - 0.25) < 1e-9 && g.swing == 0, "grid found: %f swing %f", g.grid, g.swing);
+    for (int i = 0; i < 8; ++i) CHECK (std::abs (q[(size_t) i].beat - i * 0.25) < 1e-9, "note %d on the grid: %f", i, q[(size_t) i].beat);
+
+    // swung 8ths (off-beats at 0.58 of the beat) are kept swung, and a chord moves as one
+    std::vector<MidiNote> sw;
+    for (int i = 0; i < 4; ++i) { sw.push_back (note (i + 0.01, 60, 0.8f)); sw.push_back (note (i + 0.58 - 0.01, 62, 0.8f)); }
+    sw.push_back (note (0.02, 64, 0.8f));   // part of the first chord, a little late
+    miditools::Selection none;
+    sortWith (sw, none);
+    g = smartQuantize (sw, {}, 0.0, 1.0);
+    CHECK (std::abs (g.grid - 0.5) < 1e-9 && std::abs (g.swing - 0.16) < 0.03, "swing found: grid %f swing %f", g.grid, g.swing);
+    bool kept = false;
+    for (auto& n : sw) if (n.note == 64) kept = std::abs (n.beat - 0.01) < 1e-6;   // moved by the chord's -0.01
+    CHECK (kept, "chord moved together");
+    for (auto& n : sw) if (n.note == 62) CHECK (std::abs (n.beat - std::floor (n.beat) - 0.58) < 0.02, "off-beat stays swung: %f", n.beat);
+
+    // triplets are found as triplets
+    std::vector<MidiNote> t;
+    for (int i = 0; i < 9; ++i) t.push_back (note (i / 3.0 + (i % 2 ? 0.01 : -0.01) + 0.02, 50, 0.8f));
+    g = detect (t, {}, 0.0);
+    CHECK (g.triplet() && std::abs (g.grid - 1.0 / 3) < 1e-9, "triplets: %f", g.grid);
+
+    // controller lane: a volume stroke replaces what was there in its range
+    std::vector<MidiEvent> ev { ccEvent (0, 7, 100), ccEvent (2, 7, 90), ccEvent (1, 64, 127) };
+    writeCC (ev, 7, 0, 1, { { 0, 20 }, { 0.5, 40 }, { 1, 60 } });
+    int vol = 0; for (auto& e : ev) if (isCC (e, 7)) ++vol;
+    CHECK (vol == 4 && ev.size() == 5, "cc written: %d", vol);
+    clearCC (ev, 7);
+    CHECK (ev.size() == 1 && isCC (ev[0], 64), "cc cleared");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -578,6 +666,7 @@ int main()
     outboard (dir);
     instruments (dir);
     midiClips (dir);
+    namesAndNoteTools (dir);
     dir.deleteRecursively();
     routing();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

@@ -54,7 +54,7 @@ public:
         addAndMakeVisible (title);
         auto kindText = [] (const InsertUnit* u) -> juce::String
         {
-            if (u == nullptr) return "click Load to fill this space";
+            if (u == nullptr) return "click here or Load to fill this space";
             const auto k = u->kind();
             return k == "VST3" ? "VST3 plugin" : k == "NAM" ? "NAM capture" : k == "IR" ? "Impulse response" : "Utility";
         };
@@ -70,6 +70,7 @@ public:
         remove.setTooltip ("Take this unit out of the rack (its cords come out too)");
         remove.onClick = [this] { if (onRemove) onRemove (index); };
         for (auto* b : { &load, &up, &down, &remove }) addAndMakeVisible (*b);
+        for (auto* l : { &number, &title, &kind }) l->setInterceptsMouseClicks (false, false);   // a click on the plate opens the unit
 
         if (unit != nullptr)
         {
@@ -80,7 +81,7 @@ public:
             addAndMakeVisible (bypass);
             if (unit->kind() == "VST3")
             {
-                edit.setTooltip ("Open the plugin's own window");
+                edit.setTooltip ("Open the plugin's own window (or click anywhere on its faceplate)");
                 edit.onClick = [this] { if (onEdit) onEdit (unit); else host.openWindow (unit); };
                 addAndMakeVisible (edit);
             }
@@ -109,6 +110,17 @@ public:
     ~RackUnitView() override { setLookAndFeel (nullptr); }
 
     int units() const { return rackui::heightOf (unit.get()); }
+
+    // a click anywhere on the faceplate (not on a knob or button) opens a plugin's own window, or the Load menu in an
+    // empty space
+    bool opensOnClick() const { return unit == nullptr || unit->kind() == "VST3"; }
+    void mouseMove (const juce::MouseEvent&) override { setMouseCursor (opensOnClick() ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu() || e.mouseWasDraggedSinceMouseDown() || ! opensOnClick()) return;
+        if (unit == nullptr) { host.showMenu (*out.rack, 0, load); return; }
+        if (onEdit) onEdit (unit); else host.openWindow (unit);
+    }
 
     void paint (juce::Graphics& g) override
     {

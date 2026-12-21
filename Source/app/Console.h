@@ -32,6 +32,7 @@ struct Console
         std::shared_ptr<TapeTrack> tape;
         std::shared_ptr<mdaw::SendNode> sends;       // aux sends 1-4, to aux buses 1-4
         std::shared_ptr<FreezePlayer> freeze;         // plays the track's render in place of its strip and inserts when frozen
+        std::string label;                            // the name given on the reel; empty = "<section> n"
         int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, sendNode = -1, freezeNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
     };
 
@@ -110,6 +111,38 @@ struct Console
         insertPair = bay.addPair ({ "Mix ins", { busCompNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
         for (int m = 0; m < mults; ++m) bay.addMult (std::make_shared<mdaw::MultNode>());
         addSection ("Tracks", 8);
+        deck.onRename = [this] (bool midi, int index, const std::string& name) { renameTrack (midi, index, name); };
+    }
+
+    // a name typed on the reel: tape track `index` counts across all sections, or instrument track `index`.
+    // An empty name gives a tape track back its "<section> n" name.
+    void renameTrack (bool midi, int index, const std::string& name)
+    {
+        if (index < 0) return;
+        if (midi)
+        {
+            if (index >= (int) instruments.size()) return;
+            instruments[(size_t) index].name = name.empty() ? "Inst " + std::to_string (index + 1) : name;
+        }
+        else
+        {
+            auto* ch = channelAt (index);
+            if (ch == nullptr) return;
+            ch->label = name;
+        }
+        renumber();
+    }
+
+    void refreshNames() { renumber(); }   // after labels are set directly (session load)
+
+    Channel* channelAt (int index)
+    {
+        for (auto& s : sections)
+        {
+            if (index < (int) s.channels.size()) return &s.channels[(size_t) index];
+            index -= (int) s.channels.size();
+        }
+        return nullptr;
     }
 
     int totalChannels() const
@@ -503,7 +536,7 @@ private:
                 bay.pair (s.channels[k].tapePair).label = "Tape " + std::to_string (n + 1);
                 bay.pair (s.channels[k].insPair).label = "Ins " + std::to_string (n + 1);
                 bay.pair (s.channels[k].outPair).label = shortName (s.name) + " " + std::to_string (k + 1);
-                refs.push_back ({ s.channels[k].tape.get(), s.name + " " + std::to_string (k + 1) });
+                refs.push_back ({ s.channels[k].tape.get(), s.channels[k].label.empty() ? s.name + " " + std::to_string (k + 1) : s.channels[k].label });
             }
         deck.setTracks (refs);
         std::vector<TapeDeck::MidiRef> midiRefs;

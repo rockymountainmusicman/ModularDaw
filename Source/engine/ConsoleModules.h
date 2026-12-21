@@ -45,7 +45,10 @@ namespace mdaw
     {
     public:
         std::atomic<float> faderDb { 0.0f };
-        std::atomic<float> meterL { 0.0f }, meterR { 0.0f };
+        std::atomic<float> meterL { 0.0f }, meterR { 0.0f };   // peak of the last block, after the fader
+        // for the main-out LED meters: the loudest peak since the meter last read it (it takes it with exchange), so a
+        // short transient between two repaints is never missed
+        std::atomic<float> holdL { 0.0f }, holdR { 0.0f };
 
         void process (const StereoBuf* in, StereoBuf* out, int n) override
         {
@@ -59,10 +62,16 @@ namespace mdaw
             }
             gain = t;
             meterL.store (pl); meterR.store (pr);
+            raise (holdL, pl); raise (holdR, pr);
         }
 
     private:
         float gain = 1.0f;
+        static void raise (std::atomic<float>& a, float v)
+        {
+            float cur = a.load();
+            while (v > cur && ! a.compare_exchange_weak (cur, v)) {}
+        }
     };
 
     // A channel's aux sends. Input 0 is the signal before the fader, input 1 after it; each send picks one, applies its
