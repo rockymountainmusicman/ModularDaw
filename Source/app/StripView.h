@@ -159,6 +159,28 @@ namespace graphite
             g.setColour (juce::Colour (0xff6d6c68)); g.drawRoundedRectangle (cap, 3.0f, 0.8f);
         }
 
+        // console keys (buttons with the "key" property): a light grey cap in a black bezel, lit in its colour when on
+        void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& bg, bool over, bool down) override
+        {
+            if (! (bool) b.getProperties().getWithDefault ("key", false))
+            {
+                juce::LookAndFeel_V4::drawButtonBackground (g, b, bg, over, down);
+                return;
+            }
+            auto r = b.getLocalBounds().toFloat();
+            g.setColour (juce::Colour (0xff070708)); g.fillRoundedRectangle (r, 2.5f);           // the bezel
+            auto cap = r.reduced (2.0f).withTrimmedBottom (down ? 0.0f : 1.0f).translated (0, down ? 1.0f : 0.0f);
+            const bool on = b.getToggleState();
+            const auto lit = b.findColour (juce::TextButton::buttonOnColourId);
+            const auto c0 = on ? lit.brighter (0.35f) : juce::Colour (0xffe6e6e2), c1 = on ? lit.darker (0.25f) : juce::Colour (0xffa9a9a4);
+            g.setGradientFill (juce::ColourGradient (c0, cap.getX(), cap.getY(), c1, cap.getX(), cap.getBottom(), false));
+            g.fillRoundedRectangle (cap, 2.0f);
+            if (on) { g.setColour (lit.withAlpha (0.35f)); g.drawRoundedRectangle (r.reduced (0.5f), 2.5f, 1.0f); }   // glow at the bezel
+            g.setColour (juce::Colour (0x80ffffff)); g.drawLine (cap.getX() + 2, cap.getY() + 0.8f, cap.getRight() - 2, cap.getY() + 0.8f, 0.8f);
+            g.setColour (juce::Colour (0x50000000)); g.drawLine (cap.getX() + 1, cap.getBottom() - 0.5f, cap.getRight() - 1, cap.getBottom() - 0.5f, 1.0f);
+            if (over && ! on) { g.setColour (juce::Colour (0x18ffffff)); g.fillRoundedRectangle (cap, 2.0f); }
+        }
+
         // text uses the whole button (the default leaves wide margins, too wide for the strip's small switches)
         void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
         {
@@ -291,7 +313,7 @@ class StripView final : public juce::Component
 public:
     static constexpr int kWidth = 80, kIdealHeight = 860, kMinRow = 24, kMinFader = 120;
     // the shortest a channel strip (with sends) can be before its fader gets squeezed; the console scrolls below this
-    static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + kMinFader + 15 * kMinRow;
+    static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + 22 + kMinFader + 15 * kMinRow;
     std::function<void (InsertRack&, int slot, juce::Component& anchor)> onInsert;
     // an instrument track records MIDI onto the reel: its R arms that
     void setArm (std::atomic<bool>& flag, const juce::String& tip)
@@ -414,19 +436,26 @@ public:
         arm.setClickingTogglesState (true);
         armFlag = tp != nullptr ? &tp->armed : nullptr;
         arm.setToggleState (tp != nullptr && tp->armed.load(), juce::dontSendNotification);
-        arm.setColour (juce::TextButton::buttonOnColourId, red);
+        // REC, SOLO and CUT are console keys: light grey caps in a black bezel, lit when on
+        for (auto* k : { &arm, &solo, &mute }) k->getProperties().set ("key", true);
+        arm.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffe0473a));
+        arm.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff9a2a22));
+        arm.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
         arm.setTooltip ("Record-arm this track");
         arm.onClick = [this] { if (armFlag != nullptr) *armFlag = arm.getToggleState(); };
         if (tp != nullptr) addAndMakeVisible (arm);
         mute.setClickingTogglesState (true);
         mute.setToggleState (ch.mute.load(), juce::dontSendNotification);
-        mute.setColour (juce::TextButton::buttonOnColourId, red);
-        mute.setTooltip ("Mute");
+        mute.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd8402f));
+        mute.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffb3261a));
+        mute.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        mute.setTooltip ("Cut (mute)");
         mute.onClick = [this] { channel.mute = mute.getToggleState(); };
         addAndMakeVisible (mute);
         solo.setClickingTogglesState (true);
         solo.setToggleState (ch.solo.load(), juce::dontSendNotification);
-        solo.setColour (juce::TextButton::buttonOnColourId, yellow);
+        solo.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff2cf4a));
+        solo.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff1c1c1e));
         solo.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         solo.setTooltip (juce::String (juce::CharPointer_UTF8 ("Solo: hear only what is soloed. A soloed track keeps the aux buses it sends to (its reverb stays); a soloed aux bus keeps the tracks that feed it. Phase invert is the \xc3\x98 button at the top.")));
         solo.onClick = [this] { channel.setSolo (solo.getToggleState()); };
@@ -611,12 +640,11 @@ public:
             switchRow (4);
         }
         {
-            // R  S  M on one line, the pan knob under them
-            auto buttons = r.removeFromTop (20).reduced (1, 1);
-            const int bw = buttons.getWidth() / 3;
-            arm.setBounds (buttons.removeFromLeft (bw).reduced (1, 0));
-            mute.setBounds (buttons.removeFromRight (bw).reduced (1, 0));
-            solo.setBounds (buttons.reduced (1, 0));
+            // SOLO over CUT in a black bezel block (REC beside them on tape tracks), the pan knob under them
+            auto keys = r.removeFromTop (42).reduced (2, 1);
+            if (arm.isVisible()) { arm.setBounds (keys.removeFromLeft (std::max (28, keys.getWidth() / 3))); keys.removeFromLeft (2); }
+            solo.setBounds (keys.removeFromTop (keys.getHeight() / 2).withTrimmedBottom (1));
+            mute.setBounds (keys.withTrimmedTop (1));
             auto line = r.removeFromTop (row).reduced (1, 0);
             panKnob->setBounds (line.withTrimmedBottom (lab).withSizeKeepingCentre (row - lab, row - lab));
         }
@@ -693,7 +721,7 @@ private:
     std::vector<std::unique_ptr<graphite::Switch>> switches;
     graphite::Knob* panKnob = nullptr;
     std::array<juce::TextButton, InsertRack::kSlots> slotButtons;
-    juce::TextButton arm { "R" }, mute { "M" }, solo { "S" };
+    juce::TextButton arm { "REC" }, mute { "CUT" }, solo { "SOLO" };
     juce::Slider fader;
     juce::Rectangle<int> meterArea, grArea;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, rowLabels;

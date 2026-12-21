@@ -124,8 +124,9 @@ master fader: meant for The Workshop, and it takes any VST3, NAM capture or IR. 
 picks it. **Expand** shows its editor full size over the console, **Minimise** puts it back as the small plate, and
 **Byp** bypasses it. It is saved with the session. On the patchbay, **Mix ins** comes after it.
 
-**Solo and phase.** Every track, instrument and aux bus strip has **R S M** above its pan knob: record arm, solo and
-mute. Solo works the same on every strip: while anything is soloed, whatever is not soloed falls silent, sends
+**Solo and phase.** Every track, instrument and aux bus strip has console keys above its pan knob: **SOLO** over
+**CUT** (mute), with **REC** (record arm) beside them on tape tracks. A key lights up when it is on: yellow for solo,
+red for cut and record. Solo works the same on every strip: while anything is soloed, whatever is not soloed falls silent, sends
 included. Two exceptions keep a solo sounding as it does in the mix: a soloed track keeps the aux buses it sends to (or
 is patched into), so it still has its reverb, and a soloed aux bus keeps the tracks that feed it, so you hear the bus
 with its sources (their own direct sound included). Solos are saved with the session. Phase
