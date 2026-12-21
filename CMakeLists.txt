@@ -69,6 +69,27 @@ else()
     target_compile_options(nam_core PRIVATE -O2 -w)
 endif()
 
+# Shine, an MP3 encoder (LGPL 2), for bouncing to MP3. Pinned to 3.1.1, the plain C one; only its library is built.
+FetchContent_Declare(shine
+    GIT_REPOSITORY https://github.com/toots/shine.git
+    GIT_TAG 97f188efc3dc90315b79a2af1f477c0c18d85e82)
+FetchContent_GetProperties(shine)
+if(NOT shine_POPULATED)
+    FetchContent_Populate(shine)
+endif()
+add_library(shine_mp3 STATIC
+    ${shine_SOURCE_DIR}/src/lib/bitstream.c ${shine_SOURCE_DIR}/src/lib/huffman.c ${shine_SOURCE_DIR}/src/lib/l3bitstream.c
+    ${shine_SOURCE_DIR}/src/lib/l3loop.c ${shine_SOURCE_DIR}/src/lib/l3mdct.c ${shine_SOURCE_DIR}/src/lib/l3subband.c
+    ${shine_SOURCE_DIR}/src/lib/layer3.c ${shine_SOURCE_DIR}/src/lib/reservoir.c ${shine_SOURCE_DIR}/src/lib/tables.c)
+target_include_directories(shine_mp3 SYSTEM PUBLIC ${shine_SOURCE_DIR}/src/lib)
+if(MSVC)
+    target_compile_options(shine_mp3 PRIVATE /O2 /W0)
+    target_compile_definitions(shine_mp3 PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(shine_mp3 PRIVATE -O2 -w)
+    target_link_libraries(shine_mp3 PRIVATE m)
+endif()
+
 # the splash screens' pictures, built into the programs
 juce_add_binary_data(MdawAssets
     HEADER_NAME MdawAssets.h
@@ -90,6 +111,7 @@ set(MDAW_APP_SOURCES
     Source/app/TrackClipboard.h
     Source/app/Freeze.h
     Source/app/Render.h
+    Source/app/Mp3.h
     Source/app/RackView.h
     Source/app/Utilities.h
     Source/app/Instrument.h
@@ -149,6 +171,7 @@ function(mdaw_add_app target product bundle edition icon_dir)
     target_link_libraries(${target} PRIVATE
         MdawAssets
         nam_core
+        shine_mp3
         juce::juce_audio_utils
         juce::juce_audio_processors
         juce::juce_dsp
@@ -201,9 +224,9 @@ add_test(NAME InsertTest COMMAND InsertTest)
 juce_add_console_app(SessionTest PRODUCT_NAME "SessionTest")
 target_sources(SessionTest PRIVATE tests/SessionTest.cpp)
 target_include_directories(SessionTest PRIVATE Source)
-target_compile_definitions(SessionTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
+target_compile_definitions(SessionTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_USE_MP3AUDIOFORMAT=1)   # to read MP3 bounces back
 juce_generate_juce_header(SessionTest)
-target_link_libraries(SessionTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
+target_link_libraries(SessionTest PRIVATE nam_core shine_mp3 juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME SessionTest COMMAND SessionTest)
 

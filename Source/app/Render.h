@@ -7,6 +7,7 @@
 //   MixBounce      renders the mix (what the master puts out) over the loop / render area, or the whole song, to a WAV
 //   message thread: start()   then   render thread (or the same thread): run()   then   message thread: finish()
 #include "Console.h"
+#include "Mp3.h"
 
 class RenderPass
 {
@@ -148,11 +149,25 @@ public:
 
 // the mix from `from` to `to` (samples on the reel) plus a tail, as a 24-bit stereo WAV. The output is taken after the
 // engine's latency, so the file starts exactly at `from`.
+// what a bounce is written as
+struct BounceFormat
+{
+    enum Kind { wav24, wav16, aiff24, flac24, mp3 };
+    int kind = wav24;
+    int mp3Kbps = 320;
+    static const char* name (int k)
+    {
+        switch (k) { case wav16: return "WAV 16-bit (dithered)"; case aiff24: return "AIFF 24-bit"; case flac24: return "FLAC 24-bit (lossless, smaller)";
+                     case mp3: return "MP3 320 kbps"; default: return "WAV 24-bit"; }
+    }
+    static const char* extension (int k) { return k == aiff24 ? ".aif" : k == flac24 ? ".flac" : k == mp3 ? ".mp3" : ".wav"; }
+};
+
 class MixBounce final : public RenderPass
 {
 public:
-    MixBounce (Console& c, int64_t from, int64_t to, double tailSeconds, juce::File f)
-        : console (c), start0 (from), end0 (to), tail (tailSeconds), file (std::move (f)) {}
+    MixBounce (Console& c, int64_t from, int64_t to, double tailSeconds, juce::File f, BounceFormat fmt = {})
+        : console (c), start0 (from), end0 (to), tail (tailSeconds), file (std::move (f)), format (fmt) {}
 
     bool start (juce::String& err)
     {
@@ -162,10 +177,25 @@ public:
         block = std::min (console.engine.blockSize(), mdaw::kMaxBlock);
         file.getParentDirectory().createDirectory();
         file.deleteFile();
-        auto stream = file.createOutputStream();
-        juce::WavAudioFormat wav;
-        if (stream != nullptr) writer.reset (wav.createWriterFor (stream.get(), sr, 2, 24, {}, 0));
-        if (writer == nullptr) { err = "Could not write " + file.getFullPathName(); return false; }
+        // MP3 is made from a full-quality WAV afterwards (in finish)
+        target = format.kind == BounceFormat::mp3 ? file.getSiblingFile (file.getFileNameWithoutExtension() + " (for mp3).wav") : file;
+        target.deleteFile();
+        auto stream = target.createOutputStream();
+        if (stream != nullptr)
+        {
+            juce::WavAudioFormat wav; juce::AiffAudioFormat aiff; juce::FlacAudioFormat flac;
+            switch (format.kind)
+            {
+                case BounceFormat::wav16:  writer.reset (wav.createWriterFor (stream.get(), sr, 2, 16, {}, 0)); dither = true; break;
+                case BounceFormat::aiff24: writer.reset (aiff.createWriterFor (stream.get(), sr, 2, 24, {}, 0)); break;
+                case BounceFormat::flac24:
+                    if (sr <= 655350.0) writer.reset (flac.createWriterFor (stream.get(), sr, 2, 24, {}, 5));
+                    break;
+                case BounceFormat::mp3:    writer.reset (wav.createWriterFor (stream.get(), sr, 2, 32, {}, 0)); break;
+                default:                   writer.reset (wav.createWriterFor (stream.get(), sr, 2, 24, {}, 0)); break;
+            }
+        }
+        if (writer == nullptr) { err = "Could not write " + target.getFullPathName(); return false; }
         stream.release();
 
         savedPosition = console.deck.transport.position.load();
@@ -197,6 +227,13 @@ public:
             skip -= s;
             if (n > s)
             {
+                if (dither)   // 16-bit: TPDF dither, a little noise instead of distortion in quiet tails
+                    for (int i = s; i < n; ++i)
+                    {
+                        const float lsb = 1.0f / 32768.0f;
+                        outL[(size_t) i] += (rnd.nextFloat() - rnd.nextFloat()) * lsb;
+                        outR[(size_t) i] += (rnd.nextFloat() - rnd.nextFloat()) * lsb;
+                    }
                 const float* w[] = { outL.data() + s, outR.data() + s };
                 writer->writeFromFloatArrays (w, 2, n - s);
                 for (int i = s; i < n; ++i) peak = std::max ({ peak, std::abs (outL[(size_t) i]), std::abs (outR[(size_t) i]) });
@@ -214,8 +251,14 @@ public:
         renderutil::setTimeouts (console, 0);
         writer.reset();
         console.commit();
-        if (cancelled) { file.deleteFile(); return false; }
-        if (! file.existsAsFile()) { err = "Could not write " + file.getFullPathName(); return false; }
+        if (cancelled) { target.deleteFile(); return false; }
+        if (! target.existsAsFile()) { err = "Could not write " + target.getFullPathName(); return false; }
+        if (format.kind == BounceFormat::mp3)
+        {
+            const bool ok = mp3::encode (target, file, format.mp3Kbps, err);
+            target.deleteFile();
+            if (! ok) { file.deleteFile(); return false; }
+        }
         return true;
     }
 
@@ -226,7 +269,10 @@ private:
     Console& console;
     int64_t start0, end0;
     double tail, sr = 48000.0;
-    juce::File file;
+    juce::File file, target;
+    BounceFormat format;
+    bool dither = false;
+    juce::Random rnd { 1234 };
     int block = 512, latency = 0;
     int64_t length = 0, savedPosition = 0;
     bool savedLoop = false, cancelled = false;

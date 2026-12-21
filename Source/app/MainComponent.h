@@ -428,7 +428,7 @@ public:
         loopB.setTooltip ("Loop: play the loop / render area over and over (set it in the reel's top bar; L)");
         loopB.onClick = [this] { setLoop (loopB.getToggleState()); };
         addAndMakeVisible (loopB);
-        bounceB.setTooltip ("Bounce the mix to a WAV: the loop / render area or the whole song");
+        bounceB.setTooltip ("Bounce the mix to WAV, AIFF, FLAC or MP3: the loop / render area or the whole song");
         bounceB.onClick = [this] { bounceMenu(); };
         addAndMakeVisible (bounceB);
         folderB.setTooltip ("Open the session's folders: the recorded takes, the bounced mixes, or the whole session");
@@ -1986,6 +1986,13 @@ private:
         {
             waveWindow = std::make_unique<WaveWindow> (console.deck);
             waveWindow->editor.onKey = [this] (const juce::KeyPress& k) { return undoKey (k) || keyPressed (k); };
+            auto channelOf = [this] (TapeTrack* tr) -> decltype (console.sections[0].channels[0].dsp.get())
+            {
+                for (auto& sec : console.sections) for (auto& ch : sec.channels) if (ch.tape.get() == tr) return ch.dsp.get();
+                return nullptr;
+            };
+            waveWindow->editor.onSolo = [channelOf] (TapeTrack* tr) { if (auto* d = channelOf (tr)) d->setSolo (! d->solo.load()); };
+            waveWindow->editor.isSoloed = [channelOf] (TapeTrack* tr) { auto* d = channelOf (tr); return d != nullptr && d->solo.load(); };
             auto area = getScreenBounds();
             waveWindow->setBounds (juce::Rectangle<int> (std::min (1400, area.getWidth() - 80), 420).withCentre (area.getCentre()));
         }
@@ -2265,15 +2272,25 @@ private:
 
     // ---- bouncing the mix ----
     bool bounceTail = true;
+    // the bounce format, remembered between runs
+    BounceFormat bounceFormat { loadBounceFormat() };
+    static juce::File bounceFormatFile() { return stateFile().getSiblingFile ("bounce-format.txt"); }
+    static BounceFormat loadBounceFormat() { BounceFormat f; f.kind = juce::jlimit (0, (int) BounceFormat::mp3, bounceFormatFile().loadFileAsString().trim().getIntValue()); return f; }
+    void saveBounceFormat() { bounceFormatFile().getParentDirectory().createDirectory(); bounceFormatFile().replaceWithText (juce::String (bounceFormat.kind)); }
+
     void bounceMenu()
     {
         auto& t = console.deck.transport;
         juce::PopupMenu m;
-        m.addSectionHeader ("Bounce the mix to a WAV (24-bit stereo)");
+        m.addSectionHeader (juce::String ("Bounce the mix to ") + BounceFormat::name (bounceFormat.kind));
         m.addItem ("The loop / render area", t.hasArea(), false, [this] { bounce (true); });
         m.addItem ("The whole song (from the start to the end of the last take or clip)", console.deck.lastSample() > 0, false, [this] { bounce (false); });
         m.addSeparator();
         m.addItem ("Add 3 seconds after the end (reverb and delay tails)", true, bounceTail, [this] { bounceTail = ! bounceTail; });
+        juce::PopupMenu formats;
+        for (int k : { BounceFormat::wav24, BounceFormat::wav16, BounceFormat::aiff24, BounceFormat::flac24, BounceFormat::mp3 })
+            formats.addItem (BounceFormat::name (k), true, bounceFormat.kind == k, [this, k] { bounceFormat.kind = k; saveBounceFormat(); });
+        m.addSubMenu (juce::String ("Format: ") + BounceFormat::name (bounceFormat.kind), formats);
         m.addItem ("Open the bounces folder", [this] { auto f = bounceFolder(); f.createDirectory(); f.revealToUser(); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bounceB));
     }
@@ -2611,9 +2628,9 @@ private:
         const auto folder = bounceFolder();
         const auto base = juce::File::createLegalFileName (folder.getParentDirectory().getFileName()) + (area ? " area " : " mix ");
         juce::File f;
-        for (int k = 1;; ++k) { f = folder.getChildFile (base + juce::String (k) + ".wav"); if (! f.exists()) break; }
+        for (int k = 1;; ++k) { f = folder.getChildFile (base + juce::String (k) + BounceFormat::extension (bounceFormat.kind)); if (! f.exists()) break; }
         deviceManager.removeAudioCallback (this);
-        auto pass = std::make_unique<MixBounce> (console, from, to, bounceTail ? 3.0 : 0.0, f);
+        auto pass = std::make_unique<MixBounce> (console, from, to, bounceTail ? 3.0 : 0.0, f, bounceFormat);
         auto* mb = pass.get();
         juce::String err;
         if (! mb->start (err))

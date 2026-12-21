@@ -45,6 +45,16 @@ public:
         button (rangeB, "Make the selection the render range (for loop and bounce)", [this] { selectionToRange(); });
         button (playB, "Play from the start of the selection (or the cursor)", [this] { playSelection(); });
         button (fitB, "See the whole take", [this] { zoomToTake(); });
+        button (loopB, "Loop the selection (or the render range): it plays over and over until you press Loop again", [this] { toggleLoop(); });
+        button (soloB, "Hear only this track (the console's SOLO for it)", [this] { if (track != nullptr && onSolo) onSolo (track); repaint(); });
+        button (zoomOutB, "Zoom out  (-)", [this] { zoomBy (1.6); });
+        button (zoomInB, "Zoom in  (+), all the way down to single samples", [this] { zoomBy (1.0 / 1.6); });
+        button (samplesB, "Zoom right in on the cursor: every sample a dot", [this] { zoomToSamples(); });
+        loopB.setClickingTogglesState (false);
+        soloB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff2cf4a));
+        soloB.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        loopB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3fb8d9));
+        loopB.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         button (zoomSelB, "Zoom in on the selection", [this] { zoomToSelection(); });
         gain.setSliderStyle (juce::Slider::LinearHorizontal);
         gain.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 20);
@@ -161,7 +171,7 @@ public:
 
     void resized() override
     {
-        auto bar = getLocalBounds().removeFromTop (kBar).reduced (6, 5);
+        auto bar = getLocalBounds().removeFromTop (kBar / 2 + 2).reduced (6, 3);
         auto put = [&bar] (juce::Component& c, int wd) { c.setBounds (bar.removeFromLeft (wd)); bar.removeFromLeft (4); };
         put (splitB, 56); put (trimB, 60); put (cutB, 48); put (silenceB, 64);
         bar.removeFromLeft (8);
@@ -171,9 +181,14 @@ public:
         bar.removeFromLeft (8);
         put (reverseB, 66); put (findB, 80); put (repairB, 96); put (smoothB, 62);
         bar.removeFromLeft (8);
-        put (rangeB, 108); put (playB, 46);
-        zoomSelB.setBounds (bar.removeFromRight (110)); bar.removeFromRight (4);
-        fitB.setBounds (bar.removeFromRight (90));
+        // second row: listening and the view
+        bar = getLocalBounds().removeFromTop (kBar).withTrimmedTop (kBar / 2 - 2).reduced (6, 3);
+        put (playB, 56); put (loopB, 56); put (soloB, 56);
+        bar.removeFromLeft (8);
+        put (rangeB, 108);
+        bar.removeFromLeft (8);
+        put (fitB, 90); put (zoomSelB, 110);
+        put (zoomOutB, 30); put (zoomInB, 30); put (samplesB, 76);
         dirty = true;
     }
 
@@ -232,7 +247,7 @@ public:
         }
         const double f = w.deltaY > 0 ? 0.8 : 1.25;
         const int64_t at = sampleAt ((float) e.x);
-        const double span = std::clamp ((double) (v1 - v0) * f, 16.0, rate() * 3600.0);
+        const double span = std::clamp ((double) (v1 - v0) * f, 8.0, rate() * 3600.0);
         const double k = (double) (at - v0) / (double) std::max<int64_t> (1, v1 - v0);
         setView ((int64_t) std::llround ((double) at - span * k), (int64_t) std::llround ((double) at + span * (1.0 - k)));
     }
@@ -249,11 +264,16 @@ public:
             if (c == 's' || c == 'S') { split(); return true; }
             if (c == 'f' || c == 'F') { zoomToTake(); return true; }
             if (c == 'z' || c == 'Z') { zoomToSelection(); return true; }
+            if (c == '+' || c == '=') { zoomBy (1.0 / 1.6); return true; }
+            if (c == '-' || c == '_') { zoomBy (1.6); return true; }
+            if (c == 'l' || c == 'L') { toggleLoop(); return true; }
         }
         if (k == juce::KeyPress::spaceKey) { if (deck.isRolling()) deck.stop(); else deck.play(); return true; }
         return onKey != nullptr && onKey (k);
     }
     std::function<bool (const juce::KeyPress&)> onKey;   // undo and the app's keys
+    std::function<void (TapeTrack*)> onSolo;             // the console solos the take's track
+    std::function<bool (TapeTrack*)> isSoloed;
 
     // tests and the window
     const Take* current() const { return valid() ? take : nullptr; }
@@ -361,7 +381,7 @@ public:
     }
 
 private:
-    static constexpr int kBar = 34, kRuler = 18;
+    static constexpr int kBar = 62, kRuler = 18;   // two rows of buttons: editing on top, listening and view below
     TapeDeck& deck;
     TapeTrack* track = nullptr;
     const Take* take = nullptr;
@@ -392,7 +412,8 @@ private:
     juce::TextButton splitB { "Split" }, trimB { "Trim" }, cutB { "Cut" }, silenceB { "Silence" }, fadeInB { "Fade in" },
                      fadeOutB { "Fade out" }, normB { "Normalize" }, rangeB { "Set render range" }, playB { "Play" },
                      fitB { "Whole take" }, zoomSelB { "Zoom selection" }, reverseB { "Reverse" }, findB { "Find clicks" },
-                     repairB { "Repair clicks" }, smoothB { "Smooth" };
+                     repairB { "Repair clicks" }, smoothB { "Smooth" }, loopB { "Loop" }, soloB { "Solo" }, zoomOutB { "-" },
+                     zoomInB { "+" }, samplesB { "Samples" };
     std::vector<int64_t> clicks;   // found by Find clicks, on the tape's timeline
     juce::String note;             // what the last tool did
     juce::Slider gain;
@@ -603,6 +624,33 @@ private:
         deck.play();
     }
 
+    void toggleLoop()
+    {
+        auto& t = deck.transport;
+        if (t.loopOn.load() && deck.isRolling()) { t.loopOn = false; deck.stop(); repaint(); return; }
+        if (hasSel()) { t.loopStart = selA; t.loopEnd = selB; }
+        if (! t.hasArea()) return;
+        t.loopOn = true;
+        deck.locate (t.loopStart.load());
+        deck.play();
+        repaint();
+    }
+    void zoomBy (double f)
+    {
+        const int64_t at = deck.transport.position.load();
+        const bool cursorInView = at >= v0 && at <= v1;
+        const double span = std::clamp ((double) (v1 - v0) * f, 8.0, rate() * 3600.0);
+        const double centre = cursorInView ? (double) at : (double) (v0 + v1) * 0.5;
+        const double k = cursorInView ? (double) (at - v0) / (double) std::max<int64_t> (1, v1 - v0) : 0.5;
+        setView ((int64_t) std::llround (centre - span * k), (int64_t) std::llround (centre + span * (1.0 - k)));
+    }
+    void zoomToSamples()
+    {
+        const int64_t at = hasSel() ? selA : deck.transport.position.load();
+        const int64_t span = std::max<int64_t> (8, waveArea().getWidth() / 14);   // about 14 pixels per sample
+        setView (at - span / 2, at + span / 2);
+    }
+
     void zoomToTake()
     {
         if (take == nullptr) return;
@@ -613,7 +661,7 @@ private:
     void scrollBy (double samples) { setView (v0 + (int64_t) samples, v1 + (int64_t) samples); }
     void setView (int64_t a, int64_t b)
     {
-        if (b - a < 16) b = a + 16;
+        if (b - a < 8) b = a + 8;
         if (a < 0) { b -= a; a = 0; }
         v0 = a; v1 = b;
         dirty = true;
@@ -746,5 +794,9 @@ private:
         for (auto& [path, src] : sources)
             if (src.thumb != nullptr && ! src.thumb->isFullyLoaded()) { dirty = true; repaint(); break; }
         if (deck.isRolling()) repaint();
+        const bool looping = deck.transport.loopOn.load() && deck.isRolling();
+        if (loopB.getToggleState() != looping) loopB.setToggleState (looping, juce::dontSendNotification);
+        const bool soloed = track != nullptr && isSoloed && isSoloed (track);
+        if (soloB.getToggleState() != soloed) soloB.setToggleState (soloed, juce::dontSendNotification);
     }
 };

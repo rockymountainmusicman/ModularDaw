@@ -869,7 +869,7 @@ private:
         auto& t = deck.transport;
         juce::PopupMenu m;
         m.addItem ("Loop on", t.hasArea(), t.loopOn.load(), [this] { deck.transport.loopOn = ! deck.transport.loopOn.load(); if (onLoopChanged) onLoopChanged(); repaint(); });
-        m.addItem ("Bounce the render range to a WAV...", t.hasArea() && ! deck.isRolling(), false, [this] { if (onBounceArea) onBounceArea(); });
+        m.addItem ("Bounce the render range...", t.hasArea() && ! deck.isRolling(), false, [this] { if (onBounceArea) onBounceArea(); });
         m.addSeparator();
         m.addItem ("Start here, at the playhead  (I)", [this] { setRangeEdge (true); });
         m.addItem ("End here, at the playhead  (O)", [this] { setRangeEdge (false); });

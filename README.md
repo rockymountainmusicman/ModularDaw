@@ -153,6 +153,11 @@ there to the end), **GAIN** for the take's own gain (-24 to +12 dB), **Normalize
 from the selection, **Play**, **Whole take** and **Zoom selection** (keys S, F, Z and Space too). Every edit is one
 Ctrl Z, and the editor follows the reel: select another take there and the editor shows it.
 
+The second row is for listening and the view: **Play**, **Loop** (L: the selection, or the render range, over and
+over until you press it again), **Solo** (the console's SOLO for this track, lit while it is on), **Set render range**,
+**Whole take**, **Zoom selection**, **-** and **+** (or the - and + keys, and the wheel) all the way down to single
+samples, and **Samples**, which jumps straight in on the cursor with every sample drawn as a dot.
+
 Ctrl A selects the whole take and Ctrl N normalizes (the selection only, when there is one, as its own piece).
 **Reverse** plays the selection (or the whole take) backwards. **Find clicks** marks pops and clicks in red;
 **Repair clicks** redraws each one as a smooth curve joining the sound on either side, and **Smooth** is a more
@@ -214,12 +219,14 @@ The **RENDER** bar at the very top of the reel is the **loop / render range**. D
 to the beat; hold Alt for no snap). The range has a gold start flag and end flag with their times, and stays shaded
 across every track with dashed lines at its ends. Drag a flag to move that end, drag the middle to move the whole range,
 or press I and O to put the start and end at the playhead (also on its right-click menu, with "Range over everything
-recorded" and "Bounce the render range to a WAV..."). Double-click it to turn the loop on or off, and right-click it to bounce it or clear it. **Loop** in the transport (or L) plays the area over and over: the
+recorded" and "Bounce the render range..."). Double-click it to turn the loop on or off, and right-click it to bounce it or clear it. **Loop** in the transport (or L) plays the area over and over: the
 jump back is on the exact sample and the tape, frozen tracks and MIDI play straight on (the first seconds after the
 loop start are held in memory). The loop is ignored while recording. The area and the loop are saved with the session.
 
-**Bounce** in the transport row writes the mix (what the master puts out, bus compressor included) to a 24-bit stereo
-WAV in the session's *Bounces* folder: the loop / render area, or the whole song from the start to the end of the last
+**Bounce** in the transport row writes the mix (what the master puts out, bus compressor included) in the session's
+*Bounces* folder as WAV 24-bit, WAV 16-bit (dithered), AIFF 24-bit, FLAC 24-bit or MP3 320 kbps (Format on the Bounce
+menu; the choice is remembered). MP3s are made with the Shine encoder (LGPL 2.0, fetched and built by CMake; a session
+at 88.2 or 96 kHz is resampled to 44.1 or 48 kHz for it). It bounces the loop / render area, or the whole song from the start to the end of the last
 take or clip, with 3 seconds after the end for reverb and delay tails (untick that on the menu). It runs faster than
 real time with a progress bar, and the status line says if the bounce clipped.
 

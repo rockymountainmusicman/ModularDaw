@@ -558,6 +558,29 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
                    "bounce is the area, stereo 24-bit (%lld samples, peak %g)", rd != nullptr ? (long long) rd->lengthInSamples : -1LL, mb.peakLevel());
         }
         CHECK (t.loopOn.load() && t.state.load() == Transport::stopped, "the bounce leaves the loop and transport as they were");
+        // the other formats: AIFF, FLAC, 16-bit WAV and MP3
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            for (int k : { BounceFormat::wav16, BounceFormat::aiff24, BounceFormat::flac24, BounceFormat::mp3 })
+            {
+                BounceFormat bf; bf.kind = k;
+                MixBounce fb (c, 24000, 72000, 0.0, dir.getChildFile (juce::String ("Bounces/area") + BounceFormat::extension (k)), bf);
+                juce::String e;
+                CHECK (fb.start (e) && fb.run() && fb.finish (e), "%s bounce: %s", BounceFormat::name (k), e.toRawUTF8());
+                std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (fb.output()));
+                const auto len = rd != nullptr ? rd->lengthInSamples : -1;
+                juce::AudioBuffer<float> buf (2, 4800);
+                float level = 0;
+                if (rd != nullptr) { rd->read (&buf, 0, 4800, 24000, true, true); level = buf.getRMSLevel (0, 0, 4800); }
+                const bool lengthOk = k == BounceFormat::mp3 ? std::abs (len - 48000) < 3000 : len == 48000;
+                CHECK (rd != nullptr && lengthOk && rd->numChannels == 2 && level > 0.02f, "%s: reads back, %lld samples, level %g", BounceFormat::name (k), (long long) len, level);
+                if (k == BounceFormat::mp3)
+                {
+                    const auto bytes = fb.output().getSize();
+                    CHECK (bytes > 30000 && bytes < 90000 && ! fb.output().getSiblingFile ("area (for mp3).wav").exists(), "MP3 at about 320 kbps (%lld bytes), the WAV it came from cleared away", (long long) bytes);
+                }
+            }
+        }
 
         // Ctrl D: a copy right after the take, then taken away again
         {
