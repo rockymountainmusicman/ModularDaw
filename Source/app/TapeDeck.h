@@ -243,6 +243,17 @@ public:
 
     void removeTake (TapeTrack& tr, const Take* t) { replaceTake (tr, t, {}); }
 
+    // a copy of the take right after it on the same track, on top (it gets its own reader); returns the copy
+    Take* duplicate (TapeTrack& tr, const Take* t)
+    {
+        auto c = copyOf (*t, true);
+        c->start = t->end();
+        auto list = std::make_shared<TakeList> (*tr.takes);
+        list->takes.push_back (c);
+        tr.publish (list);
+        return c.get();
+    }
+
     // splits at tape position at; the right half gets its own reader
     void split (TapeTrack& tr, const Take* t, int64_t at)
     {

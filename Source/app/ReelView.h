@@ -324,8 +324,10 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::spaceKey) { if (onTogglePlay) onTogglePlay(); return true; }
+        const bool dup = k.getModifiers().isCommandDown() && (k.getKeyCode() == 'D' || k.getKeyCode() == 'd');
         if (selectedClip != nullptr && selectedMidi != nullptr && ! deck.isRecording())
         {
+            if (dup) { selectedClip = duplicateClip (*selectedMidi, *selectedClip); repaint(); return true; }
             const auto ch = k.getTextCharacter();
             if (ch == 's' || ch == 'S') { selectedMidi->split (selectedClip, (double) deck.transport.position.load() * deck.beatsPerSample()); selectedClip = nullptr; repaint(); return true; }
             if (ch == 'm' || ch == 'M') { selectedClip->muted = ! selectedClip->muted.load(); repaint(); return true; }
@@ -334,6 +336,7 @@ public:
             return false;
         }
         if (selected == nullptr || selectedTrack == nullptr || deck.isRecording()) return false;
+        if (dup) { selected = deck.duplicate (*selectedTrack, selected); repaint(); return true; }
         if (k.getTextCharacter() == 's' || k.getTextCharacter() == 'S') { deck.split (*selectedTrack, selected, deck.transport.position.load()); selected = nullptr; repaint(); return true; }
         if (k.getTextCharacter() == 'm' || k.getTextCharacter() == 'M') { deck.toggleMute (*selected); repaint(); return true; }
         if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) { deck.removeTake (*selectedTrack, selected); selected = nullptr; repaint(); return true; }
@@ -579,11 +582,7 @@ private:
             m.addSectionHeader (c->name);
             m.addItem ("Edit notes  (double-click)", [this, tr, id = c->id] { if (onEditClip) onEditClip (*tr, id); });
             m.addItem ("Split at playhead  (S)", ! rec, false, [this, c, tr] { tr->split (c, (double) deck.transport.position.load() * deck.beatsPerSample()); selectedClip = nullptr; repaint(); });
-            m.addItem ("Duplicate after it", ! rec, false, [this, c, tr]
-            {
-                auto d = c->copy(); d->id = MidiClip::nextId(); d->start = c->end();
-                tr->add (d); repaint();
-            });
+            m.addItem ("Duplicate after it  (Ctrl D)", ! rec, false, [this, c, tr] { selectedClip = duplicateClip (*tr, *c); selectedMidi = tr; repaint(); });
             m.addItem (c->muted.load() ? "Unmute  (M)" : "Mute  (M)", [this, c] { c->muted = ! c->muted.load(); repaint(); });
             m.addItem ("Remove  (Delete)", ! rec, false, [this, c, tr] { tr->remove (c); selectedClip = nullptr; repaint(); });
             m.addSeparator();
@@ -620,6 +619,13 @@ private:
             });
         }
         m.showMenuAsync (juce::PopupMenu::Options());
+    }
+
+    MidiClip* duplicateClip (MidiTrack& tr, const MidiClip& c)
+    {
+        auto d = c.copy(); d->id = MidiClip::nextId(); d->start = c.end();
+        tr.add (d);
+        return d.get();
     }
 
     void addEmpty (MidiTrack& track, double at, double len)
@@ -789,6 +795,7 @@ private:
         m.addSectionHeader (t->file.getFileNameWithoutExtension());
         m.addItem ("Split at playhead  (S)", ! rec, false, [this, t, tr] { deck.split (*tr, t, deck.transport.position.load()); selected = nullptr; repaint(); });
         m.addItem ("Bring to top  (double-click)", ! rec, false, [this, t, tr] { deck.bringToTop (*tr, t); repaint(); });
+        m.addItem ("Duplicate after it  (Ctrl D)", ! rec, false, [this, t, tr] { selected = deck.duplicate (*tr, t); selectedTrack = tr; repaint(); });
         m.addItem (t->muted.load() ? "Unmute  (M)" : "Mute  (M)", true, false, [this, t] { deck.toggleMute (*t); repaint(); });
         m.addItem ("Remove from the reel  (Delete)", ! rec, false, [this, t, tr] { deck.removeTake (*tr, t); selected = nullptr; repaint(); });
         m.addSeparator();
@@ -806,7 +813,7 @@ public:
         viewport.setScrollBarsShown (true, true);
         addAndMakeVisible (viewport);
         hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click: bring to top.  "
-                      "S split, M mute, Delete remove.  Ctrl + wheel zooms.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
+                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel zooms.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
                       "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.  "
                       "Top bar: drag to set the loop / render area, double-click it to loop, right-click to bounce.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));

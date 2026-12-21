@@ -95,7 +95,7 @@ and Ctrl +, Ctrl 0 to reset) zoom the whole window from 70% to 200%; the console
 Click or drag the ruler to move the tape. Drag a take to move it, also up or down onto another track; drag its left or
 right edge to trim; drag the small square at a top corner to set that fade. Double-click a take to bring it to the top
 of its stack. Right-click for split at the playhead, mute, remove and show the file. Keys: S split, M mute, Delete
-remove, Space play / stop. Ctrl + wheel zooms. Edits never change the WAV files.
+remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop. Ctrl + wheel zooms. Edits never change the WAV files.
 
 ### Loop and bounce
 
@@ -161,7 +161,7 @@ tempo.
 - **New clip:** right-click an empty spot on the lane for a 1 or 4 bar clip, or **Import a MIDI file here...**. You can
   also drop `.mid` files onto a lane (several files fill the lanes below).
 - **On the reel:** drag a clip to move it (to another instrument lane too), drag an edge to trim it; both snap to the
-  beat, hold Alt for no snap. S splits at the playhead, M mutes, Delete removes. Right-click for duplicate and
+  beat, hold Alt for no snap. S splits at the playhead, M mutes, Delete removes, Ctrl D duplicates. Right-click for duplicate and
   **Save as MIDI file...**.
 - **Piano roll:** double-click a clip (or select it and press Enter). Click to add a note and drag right to set its
   length, drag a note to move it, drag its right end to resize, double-click (or Delete) to remove it. Alt + wheel on a
@@ -219,6 +219,11 @@ turns the wall off or on (remembered).
 and IR files are copied into the session's *Assets* folder), the bus compressor and master, the aux sends and buses,
 the patchbay cords, and every take with its edits. **Open** (Ctrl O) rebuilds the console from a session and records new takes into its reel.
 A missing plugin or file is listed when the session opens; the rest still loads.
+
+**Save as** (Ctrl Shift S) asks for a name and saves the session into a new folder of that name, with copies of its
+takes, frozen renders, bounces and assets, so the new folder stands on its own; you carry on in the new session and the
+old one stays as it was last saved. The first **Save** of a new session asks for a name the same way (until then, auto
+save keeps it in a dated folder, which is left in place afterwards).
 
 **Auto save** (next to Save) saves the session on its own every 1, 2, 5, 10, 15 or 30 minutes, or never (*Off*); the
 choice is remembered (5 minutes to start with). It never saves in the middle of a take: if the time comes while you

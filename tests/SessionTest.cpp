@@ -454,6 +454,18 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
         }
         CHECK (t.loopOn.load() && t.state.load() == Transport::stopped, "the bounce leaves the loop and transport as they were");
 
+        // Ctrl D: a copy right after the take, then taken away again
+        {
+            auto* d = c.deck.duplicate (*ch.tape, tk.get());
+            CHECK (ch.tape->takes->takes.size() == 2 && d->start == tk->end() && d->length == tk->length && d->reader != tk->reader, "duplicate a take");
+            c.deck.removeTake (*ch.tape, d);
+            auto clipTrack = std::make_unique<MidiTrack> (t, HostPlayHead::get().bpm);
+            auto clip = std::make_shared<MidiClip>(); clip->start = 2; clip->length = 4; clipTrack->add (clip);
+            auto dc = clip->copy(); dc->id = MidiClip::nextId(); dc->start = clip->end(); clipTrack->add (dc);
+            CHECK (clipTrack->list().clips.size() == 2 && clipTrack->list().clips[1]->start == 6.0, "duplicate a clip");
+        }
+        for (int k = 0; k < 20; ++k) { ch.tape->collect(); playFromTop (c, 1); }
+
         // freeze the channel
         t.loopOn = false;
         const auto live = playFromTop (c, 200);
@@ -467,6 +479,18 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
         CHECK (peak > 0.05f && diff < 1e-5f, "frozen channel plays like the live channel (peak %g, difference %g)", peak, diff);
         t.loopOn = true;
         CHECK (session::save (c, host, file, err), "save loop and freeze: %s", err.toRawUTF8());
+        // Save As: a new folder with its own copies; the session opens from there
+        const auto asDir = dir.getSiblingFile ("mdaw-save-as-test");
+        asDir.deleteRecursively();
+        CHECK (session::saveAs (c, host, asDir.getChildFile (session::kFileName), err), "save as: %s", err.toRawUTF8());
+        CHECK (asDir.getChildFile ("Reel 1").isDirectory() && asDir.getChildFile (session::kFileName).existsAsFile(), "save as copied the reel");
+        InsertHost host2; Console c2;
+        c2.engine.prepare (48000.0, 256);
+        juce::StringArray warnings;
+        CHECK (session::load (c2, host2, asDir.getChildFile (session::kFileName), err, warnings) && warnings.isEmpty(), "open the copy: %s %s", err.toRawUTF8(), warnings.joinIntoString ("; ").toRawUTF8());
+        auto& takes = c2.sections[0].channels[0].tape->takes->takes;
+        CHECK (! takes.empty() && takes[0]->file.isAChildOf (asDir) && c2.sections[0].channels[0].freeze->file.isAChildOf (asDir),
+               "the copy plays its own files (%s)", takes.empty() ? "no takes" : takes[0]->file.getFullPathName().toRawUTF8());
     }
     {
         InsertHost host; Console c;
