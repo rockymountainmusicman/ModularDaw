@@ -3291,31 +3291,36 @@ private:
         return console.deck.reelFolder().getParentDirectory().getChildFile ("Bounces");
     }
 
-    // asks for the bounce's name first (the next free "<session> mix n" is filled in), then bounces
-    std::unique_ptr<juce::AlertWindow> nameWindow;
+    // asks where and under what name first: a Save dialog that opens where the last bounce went (the session's Bounces
+    // folder the first time), with the next free "<session> mix n" filled in. A name already there gets a number added
+    // unless you agree to replace it in the dialog.
+    std::unique_ptr<juce::FileChooser> bounceChooser;
+    static juce::File lastBounceDirFile() { return stateFile().getSiblingFile ("bounce-folder.txt"); }
     void bounce (bool area)
     {
-        if (render != nullptr || nameWindow != nullptr) return;
+        if (render != nullptr || bounceChooser != nullptr) return;
         if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
         const auto folder = bounceFolder();
+        folder.createDirectory();
+        const juce::File remembered (lastBounceDirFile().loadFileAsString().trim());
+        const auto dir = remembered.isDirectory() ? remembered : folder;
+        const auto ext = juce::String (BounceFormat::extension (bounceFormat.kind));
         const auto base = juce::File::createLegalFileName (folder.getParentDirectory().getFileName()) + (area ? " area " : " mix ");
         juce::String suggested;
-        for (int k = 1;; ++k) { suggested = base + juce::String (k); if (! folder.getChildFile (suggested + BounceFormat::extension (bounceFormat.kind)).exists()) break; }
-        nameWindow = std::make_unique<juce::AlertWindow> ("Bounce", "Name the bounce (it goes in the session's Bounces folder as "
-                                                          + juce::String (BounceFormat::name (bounceFormat.kind)) + "):", juce::MessageBoxIconType::NoIcon, this);
-        nameWindow->addTextEditor ("name", suggested);
-        nameWindow->addButton ("Bounce", 1, juce::KeyPress (juce::KeyPress::returnKey));
-        nameWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        nameWindow->enterModalState (true, juce::ModalCallbackFunction::create ([this, area, folder, suggested] (int r)
-        {
-            auto name = nameWindow != nullptr ? nameWindow->getTextEditorContents ("name").trim() : juce::String();
-            juce::MessageManager::callAsync ([this] { nameWindow.reset(); });
-            if (r != 1) return;
-            name = juce::File::createLegalFileName (name.isEmpty() ? suggested : name);
-            auto f = folder.getChildFile (name + BounceFormat::extension (bounceFormat.kind));
-            if (f.exists()) f = folder.getNonexistentChildFile (name, BounceFormat::extension (bounceFormat.kind), true);   // never over an old bounce
-            bounceTo (area, f);
-        }), false);
+        for (int k = 1;; ++k) { suggested = base + juce::String (k); if (! dir.getChildFile (suggested + ext).exists()) break; }
+        bounceChooser = std::make_unique<juce::FileChooser> ("Bounce: name it and choose where it goes (" + juce::String (BounceFormat::name (bounceFormat.kind)) + ")",
+                                                             dir.getChildFile (suggested + ext), "*" + ext);
+        bounceChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+            [this, area, ext] (const juce::FileChooser& fc)
+            {
+                auto f = fc.getResult();
+                juce::MessageManager::callAsync ([this] { bounceChooser.reset(); });
+                if (f == juce::File()) return;
+                if (! f.hasFileExtension (ext)) f = f.withFileExtension (ext);
+                lastBounceDirFile().getParentDirectory().createDirectory();
+                lastBounceDirFile().replaceWithText (f.getParentDirectory().getFullPathName());
+                bounceTo (area, f);
+            });
     }
 
     void bounceTo (bool area, const juce::File& f)
@@ -3324,7 +3329,7 @@ private:
         auto& t = console.deck.transport;
         if (console.deck.isRolling()) return;
         const int64_t from = area ? t.loopStart.load() : 0, to = area ? t.loopEnd.load() : console.deck.lastSample();
-        bounceFolder().createDirectory();
+        f.getParentDirectory().createDirectory();
         deviceManager.removeAudioCallback (this);
         auto pass = std::make_unique<MixBounce> (console, from, to, bounceTail ? 3.0 : 0.0, f, bounceFormat);
         auto* mb = pass.get();
