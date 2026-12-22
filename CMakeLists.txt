@@ -105,6 +105,7 @@ set(MDAW_APP_SOURCES
     Source/app/TapeDeck.h
     Source/app/InsertRack.h
     Source/app/StripView.h
+    Source/app/KnobArt.h
     Source/app/ReelView.h
     Source/app/WaveEditor.h
     Source/app/Session.h
@@ -243,6 +244,16 @@ juce_generate_juce_header(SessionTest)
 target_link_libraries(SessionTest PRIVATE nam_core shine_mp3 juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME SessionTest COMMAND SessionTest)
+
+# The strips on screen: nothing overlaps on any desk at any height, and the knob pictures are shared
+juce_add_console_app(StripViewTest PRODUCT_NAME "StripViewTest")
+target_sources(StripViewTest PRIVATE tests/StripViewTest.cpp)
+target_include_directories(StripViewTest PRIVATE Source)
+target_compile_definitions(StripViewTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
+juce_generate_juce_header(StripViewTest)
+target_link_libraries(StripViewTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
+    PUBLIC juce::juce_recommended_config_flags)
+add_test(NAME StripViewTest COMMAND StripViewTest)
 
 # a tiny VST3 instrument, so SessionTest can check instrument tracks end to end
 juce_add_plugin(TestSynth IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE FORMATS VST3 PRODUCT_NAME "TestSynth"

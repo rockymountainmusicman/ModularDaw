@@ -111,11 +111,12 @@ Every channel has a tape track between its input and the strip: *In n > Tape n >
 
 ## Graphite E strip
 
-From the top: **IN** (input gain) and **Ø** (phase), **FILTERS** (HPF and LPF, out at the ends of their travel), **DYNAMICS**
-(**DYN** in, **FST** fast attack, **PRE** puts dynamics before the EQ; RATIO, THRESH and REL for the compressor, with a
-gain-reduction meter beside REL; GATE, RANGE and G REL for the gate, **EXP** makes it a 2:1 expander), **EQ** (**EQ** in,
-**SOFT / HARD** voicing, **BEL** turns HF or LF into a bell in Hard), **INSERTS**, then R (arm), PAN, M (mute) and the fader.
-Hover over any knob for its name; drag to see its value; double-click to reset it.
+From the top: **IN** (input gain) and **Ø** (phase), the filters (HPF and LPF, out at the ends of their travel), **DYNAMICS**
+(**DYN** in, **FST** fast attack, **PRE** puts dynamics before the EQ; RATIO, THR and REL for the compressor, with a
+gain-reduction meter above them; GATE, RNG and REL for the gate, **EXP** makes it a 2:1 expander), **EQ** (**EQ** in,
+**SOFT / HARD** voicing, **BEL** beside HF and LF turns that band into a bell in Hard), **INSERTS**, then R (arm), PAN, M (mute) and the fader.
+Hover over any knob for its name; drag to see its value; double-click to reset it. Each desk has its own
+knobs, and they grow with the window: the taller it is, the larger they get, up to the width of the strip.
 
 The **bus compressor** sits above the master fader: IN, threshold, ratio (2, 4, 10), attack (0.1 to 30 ms), release
 (0.1 to 1.2 s or Auto), makeup, **MIX** (dry to wet, for parallel compression), and a VU-style meter of gain reduction (0 to 20 dB), on a brushed black panel with
