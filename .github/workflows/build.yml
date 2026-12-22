@@ -56,6 +56,8 @@ jobs:
           b=$(find build -type f \( -name ConsoleBench -o -name ConsoleBench.exe \) | head -1)
           cp "$b" dist/
           cp -r build/SystemCheck_artefacts/Release/. dist/
+          mkdir -p dist-ridgeline
+          cp -r build/Ridgeline16_artefacts/Release/. dist-ridgeline/
 
       - name: Linux package
         if: runner.os == 'Linux'
@@ -75,12 +77,20 @@ jobs:
           $defs = @("/DMyVersion=$version", "/DDist=$PWD\dist")
           & $iscc @defs installer\ModularDAW.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $iscc "/DMyVersion=$version" "/DDist=$PWD\dist-ridgeline" installer\Ridgeline16.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v6
         if: runner.os == 'Windows'
         with:
           name: ModularDAW-Windows
-          path: installer/Output/*.exe
+          path: installer/Output/ModularDAW-Setup-*.exe
+
+      - uses: actions/upload-artifact@v6
+        if: runner.os == 'Windows'
+        with:
+          name: Ridgeline16-Windows
+          path: installer/Output/Ridgeline16-Setup-*.exe
 
       - uses: actions/upload-artifact@v6
         with:

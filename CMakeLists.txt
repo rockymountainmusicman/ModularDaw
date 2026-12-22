@@ -199,7 +199,7 @@ juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAM
     VERSION ${PROJECT_VERSION} ${MDAW_ICON_ARGS})
 
 # JUCE has just made an .ico or .icns from the PNGs. Use the hand-drawn ones instead: they have a simpler drawing for the
-# smallest sizes. (Ridgeline 16 keeps its own icon.)
+# smallest sizes. Ridgeline 16 has its own, in Resources/ridgeline.
 foreach(app ModularDAW SystemCheck)
     get_target_property(APP_ICON_FILE ${app} JUCE_ICON_FILE)
     if(APP_ICON_FILE)
@@ -207,6 +207,13 @@ foreach(app ModularDAW SystemCheck)
         configure_file("${CMAKE_CURRENT_SOURCE_DIR}/icons/icon${APP_ICON_EXT}" "${APP_ICON_FILE}" COPYONLY)
     endif()
 endforeach()
+get_target_property(RIDGE_ICON_FILE Ridgeline16 JUCE_ICON_FILE)
+if(RIDGE_ICON_FILE)
+    get_filename_component(RIDGE_ICON_EXT "${RIDGE_ICON_FILE}" EXT)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/ridgeline/icon${RIDGE_ICON_EXT}")
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/Resources/ridgeline/icon${RIDGE_ICON_EXT}" "${RIDGE_ICON_FILE}" COPYONLY)
+    endif()
+endif()
 target_sources(SystemCheck PRIVATE Source/check/SystemCheck.cpp Source/check/Probe.h Source/check/Tweaks.h bench/BenchCore.h)
 target_include_directories(SystemCheck PRIVATE Source)
 target_compile_definitions(SystemCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 MDAW_VERSION="${PROJECT_VERSION}"
