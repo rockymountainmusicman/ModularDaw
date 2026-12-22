@@ -7,6 +7,7 @@
 #include "TapeDeck.h"
 #include "InsertRack.h"
 #include "Edition.h"
+#include "KnobArt.h"
 
 namespace graphite
 {
@@ -31,34 +32,9 @@ namespace graphite
             const float d = (float) std::min (w, h) - 2.0f, cx = (float) x + (float) w * 0.5f, cy = (float) y + (float) h * 0.5f, rad = d * 0.5f;
             const int style = (int) s.getProperties().getWithDefault ("knob", 0);
             const float a = a0 + pos * (a1 - a0);
-            if (style == 1)   // chicken-head: a black bakelite pointer knob with a white line, on a round base
+            if (knobart::isSolid (style))   // the console's own knobs: lit solid objects, one design for each desk
             {
-                g.setColour (juce::Colour (0xff15161a)); g.fillEllipse (cx - rad * 0.8f, cy - rad * 0.8f, rad * 1.6f, rad * 1.6f);
-                juce::Path p;
-                p.startNewSubPath (0, -rad); p.lineTo (rad * 0.32f, rad * 0.2f); p.lineTo (0, rad * 0.55f); p.lineTo (-rad * 0.32f, rad * 0.2f); p.closeSubPath();
-                const auto t = juce::AffineTransform::rotation (a).translated (cx, cy);
-                g.setGradientFill (juce::ColourGradient (juce::Colour (0xff3a3c42), cx, cy - rad, juce::Colour (0xff0b0b0d), cx, cy + rad, false));
-                g.fillPath (p, t);
-                g.setColour (cap.withAlpha (0.95f));
-                juce::Path line; line.addRectangle (-0.8f, -rad * 0.9f, 1.6f, rad * 0.65f);
-                g.fillPath (line, t);
-                return;
-            }
-            if (style == 2)   // a big knob with a coloured cap and a grey skirt marked with a scale (class-A module style)
-            {
-                g.setColour (juce::Colour (0xff6f7378)); g.fillEllipse (cx - rad, cy - rad, d, d);
-                g.setColour (juce::Colour (0xff2a2c30));
-                for (int k = 0; k <= 10; ++k)
-                {
-                    const float ta = a0 + (float) k / 10.0f * (a1 - a0);
-                    g.drawLine (cx + std::sin (ta) * rad * 0.82f, cy - std::cos (ta) * rad * 0.82f, cx + std::sin (ta) * rad, cy - std::cos (ta) * rad, 0.8f);
-                }
-                const float cr = rad * 0.6f;
-                g.setGradientFill (juce::ColourGradient (cap.brighter (0.3f), cx, cy - cr, cap.darker (0.5f), cx, cy + cr, false));
-                g.fillEllipse (cx - cr, cy - cr, cr * 2, cr * 2);
-                juce::Path p; p.addRoundedRectangle (-1.1f, -rad, 2.2f, rad * 0.5f, 1.0f);
-                g.setColour (juce::Colours::white.withAlpha (0.9f));
-                g.fillPath (p, juce::AffineTransform::rotation (a).translated (cx, cy));
+                knobart::draw (g, juce::Rectangle<float> (d + 2.0f, d + 2.0f).withCentre ({ cx, cy }), style, cap, a);
                 return;
             }
             if (style == 3)   // the bus compressor's knobs: a black knurled skirt and a big turquoise cap with a white line
@@ -230,6 +206,14 @@ namespace graphite
             if (textFn) return textFn (v);
             return juce::Slider::getTextFromValue (v);
         }
+        // a round knob answers only on the knob itself, so a small one can sit in the corner between two large ones
+        bool hitTest (int x, int y) override
+        {
+            if (! round) return juce::Slider::hitTest (x, y);
+            const float r = (float) getWidth() * 0.5f;
+            return juce::Point<float> ((float) x + 0.5f, (float) y + 0.5f).getDistanceFrom ({ r, r }) <= r;
+        }
+        bool round = false;
         std::function<juce::String (double)> textFn;
         std::atomic<float>& value;
     };
@@ -255,27 +239,27 @@ namespace graphite
     {
         juce::String name;
         juce::Colour panelTop, panelBottom, edge, ink, header, inputCap, filterCap, dynCap, gateCap, hfCap, hmfCap, lmfCap, lfCap, auxCap, panCap;
-        int knobStyle = 0;      // 0 Graphite, 1 chicken-head, 2 big class-A
+        int knobStyle = knobart::eSeries;   // each desk has a knob of its own (KnobArt.h)
         float wear = 0.25f;     // scratches and rubbing, 0 .. 1
     };
     inline const Theme& theme (int model)
     {
         static const std::array<Theme, 5> t { {
             { "Graphite E", juce::Colour (0xff2e3135), juce::Colour (0xff26292c), juce::Colour (0xff151618), juce::Colour (0xffa9b0b8), juce::Colour (0xff1f2124),
-              red, white, grey, green, red, green, blue, brown, yellow, blue, 0, 0.25f },
+              red, white, grey, green, red, green, blue, brown, yellow, blue, knobart::eSeries, 0.25f },
             { "Albion A", juce::Colour (0xff8a7356), juce::Colour (0xff6e5a42), juce::Colour (0xff3a2d20), juce::Colour (0xfff1e6cf), juce::Colour (0xff4a3a2a),
               juce::Colour (0xffb8432f), juce::Colour (0xffd9d2c0), grey, green, juce::Colour (0xffb8432f), juce::Colour (0xff2f6aa8), juce::Colour (0xff2f6aa8),
-              juce::Colour (0xff2a2a2a), juce::Colour (0xffe0b040), juce::Colour (0xffd9d2c0), 0, 0.75f },
+              juce::Colour (0xff2a2a2a), juce::Colour (0xffe0b040), juce::Colour (0xffd9d2c0), knobart::albion, 0.75f },
             { "Northgate 12", juce::Colour (0xff7b8288), juce::Colour (0xff626970), juce::Colour (0xff2b2f33), juce::Colour (0xfff2f0e8), juce::Colour (0xff3d4348),
               juce::Colour (0xfff2f0e8), juce::Colour (0xfff2f0e8), juce::Colour (0xffe8c050), green, juce::Colour (0xfff2f0e8), juce::Colour (0xffe8c050),
-              juce::Colour (0xfff2f0e8), juce::Colour (0xfff2f0e8), juce::Colour (0xffe8c050), juce::Colour (0xfff2f0e8), 1, 0.8f },
+              juce::Colour (0xfff2f0e8), juce::Colour (0xfff2f0e8), juce::Colour (0xffe8c050), juce::Colour (0xfff2f0e8), knobart::northgate, 0.8f },
             { "Marlow 73", juce::Colour (0xff4f6275), juce::Colour (0xff3e4f60), juce::Colour (0xff1c242c), juce::Colour (0xffe9edf0), juce::Colour (0xff2c3946),
               juce::Colour (0xffb02a2a), juce::Colour (0xff7a7f86), grey, green, juce::Colour (0xff3a3d42), juce::Colour (0xff3a3d42), juce::Colour (0xff3a63a8),
-              juce::Colour (0xffb02a2a), juce::Colour (0xff3a3d42), juce::Colour (0xff7a7f86), 2, 0.6f },
+              juce::Colour (0xffb02a2a), juce::Colour (0xff3a3d42), juce::Colour (0xff7a7f86), knobart::marlow, 0.6f },
             // Ridgeline 16: slate-grey panel, white ink, coloured caps by band (orange gain, blue HF, grey-green mid, black LF)
             { "Ridgeline 16", juce::Colour (0xff5b6168), juce::Colour (0xff474c52), juce::Colour (0xff22262a), juce::Colour (0xfff4f4ef), juce::Colour (0xff2e3236),
               juce::Colour (0xffd8752f), juce::Colour (0xffc9ccd0), grey, green, juce::Colour (0xff3d78c2), juce::Colour (0xff6f8a6a), juce::Colour (0xff6f8a6a),
-              juce::Colour (0xff1e1f21), juce::Colour (0xffe6c14a), juce::Colour (0xffc9ccd0), 0, 0.35f },
+              juce::Colour (0xff1e1f21), juce::Colour (0xffe6c14a), juce::Colour (0xffc9ccd0), knobart::ridgeline, 0.35f },
         } };
         return t[(size_t) juce::jlimit (0, (int) t.size() - 1, model)];
     }
@@ -420,10 +404,10 @@ private:
 class StripView final : public juce::Component
 {
 public:
-    static constexpr int kWidth = 80, kIdealHeight = 860, kMinRow = 24, kMinFader = 120;
+    static constexpr int kWidth = 80, kIdealHeight = 860, kMinFader = 120;
     // the shortest a channel strip (with sends) can be before its fader gets squeezed; the console scrolls below this
     static constexpr int kTape = 22;   // the masking-tape name strip at the bottom
-    static constexpr int kMinHeight = 18 + 6 * 13 + 7 * 18 + 2 * 18 + 8 + 22 + kMinFader + 15 * kMinRow + kTape + 18;
+    static constexpr int kMinHeight = 860;
     std::function<void (InsertRack&, int slot, juce::Component& anchor)> onInsert;
     // an instrument track records MIDI onto the reel: its R arms that
     void setArm (std::atomic<bool>& flag, const juce::String& tip)
@@ -607,7 +591,7 @@ public:
             return std::abs (v) < 0.005 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String ((int) std::round (std::abs (v) * 100)); });
         panKnob = knobs.back().get();
 
-        knobLabels = { "IN", "HPF", "LPF", "RATIO", "THRESH", "REL", "GATE", "RANGE", "G REL",
+        knobLabels = { "IN", "HPF", "LPF", "RATIO", "THR", "REL", "GATE", "RNG", "REL",
                        "HF", "FREQ", "HMF", "FREQ", "Q", "LMF", "FREQ", "Q", "LF", "FREQ" };
         if (sn != nullptr) knobLabels.addArray (juce::StringArray { "AUX 1", "AUX 2", "AUX 3", "AUX 4" });
         knobLabels.add ("PAN");
@@ -681,6 +665,7 @@ public:
             bg.fillRoundedRectangle (b, 3);
             bg.reduceClipRegion (b.toNearestInt());
             paintWear (bg, b, th.wear, title.getText().hashCode64() + model * 7919);
+            for (const auto& k : dials) knobart::dropShadow (bg, k);
             bg.setColour (th.edge); bg.drawRoundedRectangle (b, 3, 1);
         }
         g.drawImageAt (backdrop, 0, 0);
@@ -691,15 +676,14 @@ public:
             g.setColour (th.header.withAlpha (0.85f)); g.fillRect (r);
             g.setColour (th.ink); g.drawText (label, r, juce::Justification::centred);
         }
-        for (auto& [r, label] : rowLabels) { g.setColour (th.ink); g.drawText (label, r, juce::Justification::centred); }
+        // the legend round each knob, drawn as shapes so it stays sharp at any zoom (and skipped when only a meter moves)
+        const float a0 = juce::MathConstants<float>::pi * 1.2f, a1 = juce::MathConstants<float>::pi * 2.8f;   // JUCE's rotary range
+        for (const auto& k : dials)
+            if (g.clipRegionIntersects (k.expanded (4.0f).getSmallestIntegerContainer())) knobart::scaleMarks (g, k, th.ink, a0, a1, k.getWidth() > (float) smallKnob (knobPx));
+        g.setColour (th.ink.withAlpha (0.92f));
         g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
-        g.setColour (th.ink.withAlpha (0.85f));
-        for (int i = 0; i < (int) knobs.size() && i < knobLabels.size(); ++i)
-        {
-            if (! shownK ((size_t) i)) continue;
-            auto kb = knobs[(size_t) i]->getBounds();
-            g.drawText (knobLabels[i], kb.getX() - 8, kb.getBottom(), kb.getWidth() + 16, 10, juce::Justification::centred);
-        }
+        for (const auto& [r, label] : knobText)
+            if (g.clipRegionIntersects (r)) g.drawFittedText (label, r, juce::Justification::centred, 1, 0.8f);
 
         // gain reduction: comp (yellow) and gate (green), 0 to 20 dB down
         if (! grArea.isEmpty()) {
@@ -719,114 +703,200 @@ public:
         g.fillRect (lit);
     }
 
-    // bus strips (no sends) use the channel row height too, so their knobs line up and their fader is longer
-    static constexpr int knobRows() { return 15; }
-    static constexpr int fixedHeight() { return kMinHeight - knobRows() * kMinRow; }
+    // The knobs take the room there is: the largest size at which everything on the strip fits. The fader always keeps
+    // kMinFader, and gets a share of any height beyond that. Bus strips are sized as if they had sends too, so their
+    // knobs match the channels' and their fader is longer.
+    static constexpr int kMinKnob = 18, kMaxKnob = 35;
+    static constexpr int faderFor (int size) { return kMinFader + 4 * std::max (0, size - 26); }
+    int knobSize() const { return knobPx; }
+    // where things ended up, for the layout test
+    const std::vector<juce::Rectangle<float>>& knobSquares() const { return dials; }
+    const std::vector<std::pair<juce::Rectangle<int>, juce::String>>& knobLegends() const { return knobText; }
+    const std::vector<std::pair<juce::Rectangle<int>, juce::String>>& sectionHeaders() const { return headers; }
 
     void resized() override
     {
-        headers.clear(); rowLabels.clear();
+        knobPx = kMaxKnob;
+        while (knobPx > kMinKnob && layOut (knobPx, false) < faderFor (knobPx)) --knobPx;
+        layOut (knobPx, true);
+        backdrop = {};   // the knobs' shadows are part of it
+    }
+
+private:
+    // Lays the strip out with knobs of about `size` across, and returns the height left for the fader. With place false
+    // it only measures.
+    int layOut (int size, bool place)
+    {
+        const int lab = 10, top = 2;                                       // a label's height, and room for the scale above a knob
+        const int mid = juce::roundToInt ((float) size * 0.88f), small = smallKnob (size);
+        if (place) { headers.clear(); knobText.clear(); dials.clear(); grArea = {}; }
         auto r = getLocalBounds().reduced (4, 3);
-        title.setBounds (r.removeFromTop (18));
-        vuArea = {};
-        if (model == mdaw::GraphiteStrip::ridgeline16) { vuArea = r.removeFromTop (30).reduced (2, 0); r.removeFromTop (3); }
-
-        // knob rows shrink on short screens, and the fader always keeps at least kMinFader
-        // the vintage desks have fewer controls, so their knobs get the room and come out bigger
-        const int rowsUsed = model == mdaw::GraphiteStrip::albionA ? 10 : model == mdaw::GraphiteStrip::northgate12 ? 11
-                           : model == mdaw::GraphiteStrip::marlow73 ? 9 : model == mdaw::GraphiteStrip::ridgeline16 ? 10 : knobRows();
-        const int row = std::clamp ((getHeight() - fixedHeight()) / rowsUsed, kMinRow, model == mdaw::GraphiteStrip::graphiteE ? 40 : 52);
-        const int lab = 10;                                                // room for the label under each knob
-        int ki = 0, si = 0;
-        auto header = [&] (const juce::String& s) { headers.push_back ({ r.removeFromTop (12), s }); r.removeFromTop (1); };
-        // a row of knobs (or switches); the ones this console lacks are skipped, and a row with none takes no room
-        auto knobRow = [&] (int count, const juce::String& label = {})
+        auto take = [&] (int h) { return r.removeFromTop (std::min (h, r.getHeight())); };
+        int used = 0;                                                      // counted apart from r, which stops at nothing
+        auto row = [&] (int h) { used += h; return take (h); };
+        auto put = [&] (juce::Component& c, juce::Rectangle<int> b) { if (place) c.setBounds (b); };
+        auto header = [&] (const juce::String& s) { auto h = row (12); if (place) headers.push_back ({ h, s }); row (1); };
+        // a knob d across, centred on (cx, cy)
+        auto dial = [&] (size_t k, int d, int cx, int cy)
         {
-            std::vector<size_t> on;
-            for (int c = 0; c < count; ++c) { const auto k = (size_t) ki++; if (shownK (k)) on.push_back (k); else knobs[k]->setBounds ({}); }
-            if (on.empty()) return juce::Rectangle<int>();
-            auto line = r.removeFromTop (row);
-            if (label.isNotEmpty()) rowLabels.push_back ({ line.removeFromLeft (14).toNearestInt(), label });
-            const int w = line.getWidth() / 2;
-            for (auto k : on) knobs[k]->setBounds (line.removeFromLeft (w).withTrimmedBottom (lab).reduced (1));
-            return line;
+            if (! place) return;
+            const juce::Rectangle<int> b (cx - d / 2, cy - d / 2, d, d);
+            knobs[k]->setBounds (b);
+            dials.push_back (b.toFloat());
         };
-        auto switchRow = [&] (int count)
+        auto text = [&] (size_t k, juce::Rectangle<int> b) { if (place) knobText.push_back ({ b, knobLabels[(int) k] }); };
+        // the ones this console has; the rest are put away
+        auto have = [&] (std::initializer_list<size_t> ks)
         {
             std::vector<size_t> on;
-            for (int c = 0; c < count; ++c) { const auto k = (size_t) si++; if (shownS (k)) on.push_back (k); else switches[k]->setBounds ({}); }
+            for (auto k : ks) { if (shownK (k)) on.push_back (k); else put (*knobs[k], {}); }
+            return on;
+        };
+        // a row of knobs side by side, each with its label under it. One on its own gets to be larger.
+        auto knobRow = [&] (std::initializer_list<size_t> ks, int d)
+        {
+            const auto on = have (ks);
             if (on.empty()) return;
-            auto line = r.removeFromTop (16);
-            const int w = line.getWidth() / (int) on.size();
-            for (auto k : on) switches[k]->setBounds (line.removeFromLeft (w).reduced (1, 0));
-            r.removeFromTop (2);
+            const int n = (int) on.size(), w = r.getWidth() / n;
+            d = n == 1 ? juce::roundToInt ((float) d * 1.25f) : std::min (d, w - 1);
+            auto line = row (top + d + lab);
+            for (int i = 0; i < n; ++i)
+            {
+                const int cx = line.getX() + w * i + w / 2;
+                dial (on[(size_t) i], d, cx, line.getY() + top + d / 2);
+                // the outer labels may use the strip's margin
+                auto b = juce::Rectangle<int> (line.getX() + w * i, line.getY() + top + d, w, lab);
+                if (n > 2 && i == 0) b.setLeft (b.getX() - 3);
+                if (n > 2 && i == n - 1) b.setRight (b.getRight() + 3);
+                text (on[(size_t) i], b);
+            }
         };
-        auto knobAndSwitch = [&] (int width)
+        // an EQ band: gain and frequency side by side, with the Q knob (or the bell key) in the corner between them
+        auto band = [&] (size_t gain, size_t freq, int q, int bell)
         {
-            const auto k = (size_t) ki++, w = (size_t) si++;
-            if (! shownK (k) && ! shownS (w)) { knobs[k]->setBounds ({}); switches[w]->setBounds ({}); return; }
-            auto line = r.removeFromTop (row);
-            knobs[k]->setBounds (line.removeFromLeft (line.getWidth() / 2).withTrimmedBottom (lab).reduced (1));
-            switches[w]->setBounds (line.withTrimmedBottom (lab).withSizeKeepingCentre (width, 16));
+            const bool key = bell >= 0 && shownS ((size_t) bell), third = q >= 0 && shownK ((size_t) q);
+            if (bell >= 0 && ! key) put (*switches[(size_t) bell], {});
+            if (q >= 0 && ! third) put (*knobs[(size_t) q], {});
+            if ((! key && ! third) || ! shownK (gain) || ! shownK (freq))
+            {
+                knobRow ({ gain, freq }, size);
+                if (! key) return;
+                put (*switches[(size_t) bell], row (13).withSizeKeepingCentre (24, 12));
+                return;
+            }
+            const float dx = (float) r.getWidth() * 0.25f, reach = (float) (size + small) * 0.5f;
+            const int down = third ? std::max (size / 3, juce::roundToInt (std::sqrt (std::max (0.0f, reach * reach - dx * dx)))) : 0;
+            const int high = third ? size / 2 + down + small / 2 + lab : size + lab + 1;
+            auto line = row (top + high);
+            const int cx = line.getCentreX(), cy = line.getY() + top + size / 2, side = (line.getWidth() - (third ? small : 22)) / 2;
+            dial (gain, size, line.getX() + line.getWidth() / 4, cy);
+            dial (freq, size, line.getX() + line.getWidth() * 3 / 4, cy);
+            const int ly = line.getY() + top + size;
+            text (gain, { line.getX() - 1, ly, side + 1, lab });
+            text (freq, { line.getRight() - side, ly, side + 1, lab });
+            if (third)
+            {
+                dial ((size_t) q, small, cx, cy + down);
+                text ((size_t) q, { cx - 12, cy + down + small / 2, 24, lab });
+            }
+            else put (*switches[(size_t) bell], { cx - 11, ly - 1, 22, 12 });
+        };
+        auto switchRow = [&] (std::initializer_list<size_t> ks)
+        {
+            std::vector<size_t> on;
+            for (auto k : ks) { if (shownS (k)) on.push_back (k); else put (*switches[k], {}); }
+            if (on.empty()) return;
+            auto line = row (16);
+            const int w = line.getWidth() / (int) on.size();
+            for (auto k : on) put (*switches[k], line.removeFromLeft (w).reduced (1, 0));
+            row (2);
         };
 
-        knobAndSwitch (26);                            // input: gain knob + phase switch
-        if (weightSw != nullptr) { weightSw->setBounds (r.removeFromTop (16).reduced (8, 0)); r.removeFromTop (2); }
-        header (shownK (2) ? "FILTERS" : "FILTER");
-        knobRow (2);
-        grArea = {};
+        put (title, row (18));
+        if (place) vuArea = {};
+        if (model == mdaw::GraphiteStrip::ridgeline16) { auto v = row (30).reduced (2, 0); if (place) vuArea = v; row (3); }
+
+        {
+            // the input gain, the strip's largest knob, with the phase key beside it
+            const int d = juce::roundToInt ((float) size * 1.2f);
+            auto line = row (top + d + lab);
+            dial (0, d, line.getX() + d / 2 + 1, line.getY() + top + d / 2);
+            text (0, { line.getX(), line.getY() + top + d, d + 2, lab });
+            put (*switches[0], line.withLeft (line.getX() + d + 4).withSizeKeepingCentre (24, 16));
+        }
+        if (weightSw != nullptr) { put (*weightSw, row (16).reduced (8, 0)); row (2); }
+        knobRow ({ 1, 2 }, mid);                       // filters
+
         if (shownS (1)) header (dynHeader);
-        switchRow (3);
-        knobRow (2);                                   // ratio, threshold
-        knobRow (1);                                   // release ...
-        if (shownK (5))                                // ... and the gain-reduction meter beside it
-            grArea = juce::Rectangle<int> (knobs[5]->getRight() + 4, knobs[5]->getBounds().getCentreY() - 6, 30, 12);
-        knobRow (2);                                   // gate threshold, range
-        knobAndSwitch (30);                            // gate release, expander
+        switchRow ({ 1, 2, 3 });
+        if (shownK (5))                                // gain reduction, with the expander key beside it
+        {
+            auto line = row (13);
+            if (shownS (4)) put (*switches[4], line.removeFromRight (28).withTrimmedLeft (3)); else put (*switches[4], {});
+            if (place) grArea = line.reduced (1, 2);
+        }
+        else put (*switches[4], {});
+        if (shownK (6)) knobRow ({ 3, 4, 5 }, mid);    // ratio, threshold, release
+        else { knobRow ({ 3, 4 }, mid); knobRow ({ 5 }, mid); }   // Northgate has no gate, so its limiter spreads out
+        knobRow ({ 6, 7, 8 }, mid);                    // gate threshold, range, release
+
         header (eqHeader);
-        switchRow (2);                                 // EQ in, voicing
-        switchRow (2);                                 // HF bell, LF bell
-        knobRow (2);                                   // HF
-        knobRow (2);                                   // HMF
-        knobRow (1);                                   // HMF Q
-        knobRow (2);                                   // LMF
-        knobRow (1);                                   // LMF Q
-        knobRow (2);                                   // LF
+        switchRow ({ 5, 6 });                          // EQ in, voicing
+        band (9, 10, -1, 7);                           // HF
+        band (11, 12, 13, -1);                         // HMF
+        band (14, 15, 16, -1);                         // LMF
+        band (17, 18, -1, 8);                          // LF
 
         header (insertsHeader);
-        for (auto& b : slotButtons) { b.setBounds (r.removeFromTop (16).reduced (1, 0)); r.removeFromTop (2); }
+        for (auto& b : slotButtons) { put (b, row (16).reduced (1, 0)); row (2); }
         if (sends != nullptr)
         {
             header ("SENDS");
-            knobRow (2);
-            knobRow (2);
-            switchRow (4);
-            sendsOnly.setBounds (r.removeFromTop (16).reduced (2, 0)); r.removeFromTop (2);
+            knobRow ({ 19, 20 }, mid);
+            knobRow ({ 21, 22 }, mid);
+            switchRow ({ 9, 10, 11, 12 });
+            put (sendsOnly, row (16).reduced (2, 0)); row (2);
         }
+        else if (! place) used += 13 + 2 * (top + mid + lab) + 2 * 18;     // as tall as if it had them
         {
             // SOLO over CUT in a black bezel block (REC beside them on tape tracks), the pan knob under them
-            auto keys = r.removeFromTop (42).reduced (2, 1);
+            auto keys = row (42).reduced (2, 1);
             if (arm.isVisible())
             {
                 auto col = keys.removeFromLeft (std::max (28, keys.getWidth() / 3));
                 keys.removeFromLeft (2);
                 if (dir.isVisible())
                 {
-                    arm.setBounds (col.removeFromTop (col.getHeight() / 2).withTrimmedBottom (1));
-                    dir.setBounds (col.withTrimmedTop (1));
+                    put (arm, col.removeFromTop (col.getHeight() / 2).withTrimmedBottom (1));
+                    put (dir, col.withTrimmedTop (1));
                 }
-                else arm.setBounds (col);
+                else put (arm, col);
             }
-            solo.setBounds (keys.removeFromTop (keys.getHeight() / 2).withTrimmedBottom (1));
-            mute.setBounds (keys.withTrimmedTop (1));
-            auto line = r.removeFromTop (row).reduced (1, 0);
-            panKnob->setBounds (line.withTrimmedBottom (lab).withSizeKeepingCentre (row - lab, row - lab));
+            put (solo, keys.removeFromTop (keys.getHeight() / 2).withTrimmedBottom (1));
+            put (mute, keys.withTrimmedTop (1));
+            const auto pan = knobs.size() - 1;
+            auto line = row (top + mid + lab);
+            dial (pan, mid, line.getCentreX(), line.getY() + top + mid / 2);
+            text (pan, line.removeFromBottom (lab));
         }
-        r.removeFromTop (2);
+        row (2);
+        const int left = getHeight() - 6 - used - (hasTape || ! place ? kTape + 2 : 0);
+        if (! place) return left;
         if (hasTape) { scribble.setBounds (r.removeFromBottom (kTape)); r.removeFromBottom (2); }
         meterArea = r.removeFromRight (6).withTrimmedBottom (20);
         fader.setBounds (r);
+        if (fader.isRotary())                          // Northgate's rotary fader is a knob too
+        {
+            const auto f = graphite::look().getSliderLayout (fader).sliderBounds.toFloat().translated ((float) r.getX(), (float) r.getY());
+            const float d = std::min (f.getWidth(), f.getHeight());
+            dials.push_back (juce::Rectangle<float> (d, d).withCentre (f.getCentre()));
+        }
+        return left;
     }
+    int knobPx = kMaxKnob;
+    static int smallKnob (int size) { return juce::roundToInt ((float) size * 0.72f); }   // the Q knobs
+
+public:
 
 private:
     mdaw::GraphiteStrip& strip;
@@ -847,7 +917,7 @@ private:
         // 13 hmf Q, 14 lmf, 15 lmf Hz, 16 lmf Q, 17 lf, 18 lf Hz. Switches: 0 phase, 1 dyn, 2 fast, 3 pre, 4 exp, 5 eq,
         // 6 voicing, 7 hf bell, 8 lf bell
         const auto& th = graphite::theme (model);
-        for (auto& k : knobs) k->getProperties().set ("knob", th.knobStyle);
+        for (auto& k : knobs) { k->getProperties().set ("knob", th.knobStyle); k->round = true; }
         if (model == M::albionA)
         {
             hideK ({ 3, 4, 5, 6, 7, 8, 13, 16 }); hideS ({ 1, 2, 3, 4, 6, 7, 8 });
@@ -875,8 +945,8 @@ private:
         {
             hideK ({ 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 16 }); hideS ({ 1, 2, 3, 4, 6 });
             label (0, "GAIN"); label (9, "HF"); label (10, "kHz"); label (14, "MID"); label (15, "kHz"); label (17, "LF"); label (18, "Hz");
-            switches[7]->setButtonText ("HF PK"); switches[7]->setTooltip ("HF band: peak (on) or shelf");
-            switches[8]->setButtonText ("LF PK"); switches[8]->setTooltip ("LF band: peak (on) or shelf");
+            switches[7]->setButtonText ("PK"); switches[7]->setTooltip ("HF band: peak (on) or shelf");
+            switches[8]->setButtonText ("PK"); switches[8]->setTooltip ("LF band: peak (on) or shelf");
             auto stepDb = [] (double v) { float best = 0; for (auto x : M::kRidgeGainDb) if (std::abs (x - v) < std::abs (best - v)) best = x; return graphite::db (best); };
             for (int k : { 9, 14, 17 }) knobs[(size_t) k]->textFn = stepDb;
             knobs[10]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kRidgeHfHz, (float) v)); };
@@ -890,7 +960,7 @@ private:
         if (model == M::northgate12)   // its chunky rotary channel fader
         {
             fader.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-            fader.getProperties().set ("knob", 1);
+            fader.getProperties().set ("knob", knobart::northgate);
             fader.setColour (juce::Slider::rotarySliderFillColourId, th.ink);
         }
         for (auto& b : switches)
@@ -918,7 +988,8 @@ private:
     juce::TextButton arm { "REC" }, dir { "DIR" }, mute { "CUT" }, solo { "SOLO" }, sendsOnly { "SENDS ONLY" };
     juce::Slider fader;
     juce::Rectangle<int> meterArea, grArea, vuArea;
-    std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, rowLabels;
+    std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, knobText;
+    std::vector<juce::Rectangle<float>> dials;   // the squares the knobs are drawn in, for their shadows and scales
     juce::StringArray knobLabels;
     float level = 0, compGr = 0, gateGr = 0, vuDb = -40.0f;
     std::unique_ptr<graphite::Switch> weightSw;   // Ridgeline only
