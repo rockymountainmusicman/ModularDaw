@@ -180,12 +180,13 @@ static void songClock()
     if (juce::SystemStats::getEnvironmentVariable ("MDAW_CLOCK_PNG", {}).isNotEmpty())   // a look at both faces
     {
         std::vector<SongClock::Mark> marks { { 32.0, 1 }, { 64.0, 2 }, { 96.0, 3 } };
-        for (int big = 0; big < 2; ++big)
+        for (int big = 0; big < 4; ++big)
         {
-            SongClock c (big == 1);
-            c.setSize (big ? 980 : 232, big ? 300 : 38);
+            SongClock c ((big & 1) == 1);
+            c.setTimeLarge (big >= 2);
+            c.setSize ((big & 1) ? 980 : 232, (big & 1) ? 300 : 38);
             c.update ((int64_t) (48000.0 * 0.5 * (4 * 20 + 2.25)), 48000.0, 120.0, 4, 4, 48000 * 60, false, {});
-            c.setMarks (marks, juce::Time::getMillisecondCounter() + (big ? 8000u : 0u));
+            c.setMarks (marks, juce::Time::getMillisecondCounter() + ((big & 1) ? 8000u : 0u));
             auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
             juce::File ("/tmp/clock" + juce::String (big) + ".png").deleteFile();
             juce::FileOutputStream os (juce::File ("/tmp/clock" + juce::String (big) + ".png"));

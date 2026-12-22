@@ -581,8 +581,10 @@ public:
         clock.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         clock.setJustificationType (juce::Justification::centred);
         addChildComponent (clock);   // the floating transport copies its text; the song clock shows it here
-        songClock.setTooltip ("Song clock: bar, beat and tick, the time and the song's length. Click for the big clock.");
+        songClock.setTooltip ("Song clock: bar, beat and tick, the time and the song's length. Click the small reading on the right to swap which one is large; click the rest for the big clock.");
         songClock.onClick = [this] { showBigClock(); };
+        songClock.onSwap = [this] (bool t) { setClockTimeLarge (t); };
+        songClock.setTimeLarge (loadClockTimeLarge());
         addAndMakeVisible (songClock);
         setWantsKeyboardFocus (true);
 
@@ -1207,6 +1209,17 @@ private:
     };
     std::unique_ptr<BigClockWindow> bigClock;
 
+    // which reading the clocks show large: bars (the default) or time; remembered on this computer
+    static juce::File clockFile() { return edition::dataFolder().getChildFile ("clock.txt"); }
+    static bool loadClockTimeLarge() { return clockFile().loadFileAsString().trim() == "time"; }
+    void setClockTimeLarge (bool t)
+    {
+        songClock.setTimeLarge (t);
+        if (bigClock != nullptr) bigClock->face.setTimeLarge (t);
+        clockFile().getParentDirectory().createDirectory();
+        clockFile().replaceWithText (t ? "time" : "bars");
+    }
+
     void showBigClock()
     {
         if (bigClock == nullptr)
@@ -1214,6 +1227,8 @@ private:
             bigClock = std::make_unique<BigClockWindow>();
             bigClock->face.onLocate = [this] (int64_t at) { tapeLocate (at); };
             bigClock->face.onClear = [this] { clockMarks.clear(); pushClockMarks(); };
+            bigClock->face.onSwap = [this] (bool t) { setClockTimeLarge (t); };
+            bigClock->face.setTimeLarge (songClock.isTimeLarge());
             pushClockMarks();
         }
         bigClock->setVisible (true);
