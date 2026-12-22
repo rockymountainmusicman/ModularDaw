@@ -206,8 +206,15 @@ public:
         console.commit();
         latency = std::max (0, console.engine.latency());
         length = (end0 - start0) + (int64_t) (tail * sr);
-        console.deck.transport.position = start0;
-        console.deck.transport.state = Transport::playing;
+        // pre-roll, so the bounce starts the way playback sounds instead of with a pop: prepare() has just put every
+        // plugin, filter, smoothed gain, compressor and auto gain back to silence, and starting there right on the music
+        // (a song that starts on a hit, or an area in the middle of a wave) is a jump. So first a second of silence with
+        // the tape stopped, for plugins that settle after a reset, then the tape plays from up to 2 s before the start,
+        // and nothing of either is written.
+        warmup = (int64_t) sr;
+        preroll = std::min<int64_t> (start0, (int64_t) (2.0 * sr));
+        console.deck.transport.position = start0 - preroll;
+        console.deck.transport.state = Transport::stopped;
         return true;
     }
 
@@ -216,8 +223,15 @@ public:
         std::vector<float> zeros ((size_t) block, 0.0f), outL ((size_t) block), outR ((size_t) block);
         std::vector<const float*> ins ((size_t) Console::kDeviceInputs, zeros.data());
         float* outs[] = { outL.data(), outR.data() };
-        const int64_t total = length + latency;
-        int64_t skip = latency;   // the first samples out are from before the start
+        for (int64_t pos = 0; pos < warmup; pos += block)
+        {
+            const int n = (int) std::min<int64_t> (block, warmup - pos);
+            console.engine.process (ins.data(), (int) ins.size(), outs, 2, n);
+            console.deck.transport.advance (n);
+        }
+        console.deck.transport.state = Transport::playing;
+        const int64_t total = preroll + length + latency;
+        int64_t skip = preroll + latency;   // the first samples out are from before the start
         for (int64_t pos = 0; pos < total; pos += block)
         {
             const int n = (int) std::min<int64_t> (block, total - pos);
@@ -274,7 +288,7 @@ private:
     bool dither = false;
     juce::Random rnd { 1234 };
     int block = 512, latency = 0;
-    int64_t length = 0, savedPosition = 0;
+    int64_t length = 0, savedPosition = 0, warmup = 0, preroll = 0;
     bool savedLoop = false, cancelled = false;
     float peak = 0.0f;
     std::unique_ptr<juce::AudioFormatWriter> writer;

@@ -861,6 +861,26 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
                    "bounce is the area, stereo 24-bit (%lld samples, peak %g)", rd != nullptr ? (long long) rd->lengthInSamples : -1LL, mb.peakLevel());
         }
         CHECK (t.loopOn.load() && t.state.load() == Transport::stopped, "the bounce leaves the loop and transport as they were");
+        // no pop at the top: the area, which starts in the middle of the wave, starts exactly as the same place in a
+        // bounce of the whole start (the pre-roll has settled every filter, smoothed gain and plugin)
+        {
+            MixBounce whole (c, 0, 36000, 0.0, dir.getChildFile ("Bounces/whole.wav"));
+            juce::String e;
+            CHECK (whole.start (e) && whole.run() && whole.finish (e), "whole bounce: %s", e.toRawUTF8());
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> ra (wav.createReaderFor (mb.output().createInputStream().release(), true));
+            std::unique_ptr<juce::AudioFormatReader> rw (wav.createReaderFor (whole.output().createInputStream().release(), true));
+            juce::AudioBuffer<float> ba (2, 256), bw (2, 256);
+            float worst = 1.0f, level = 0.0f;
+            if (ra != nullptr && rw != nullptr)
+            {
+                ra->read (&ba, 0, 256, 0, true, true); rw->read (&bw, 0, 256, 24000, true, true);
+                worst = 0.0f;
+                for (int i = 0; i < 256; ++i) worst = std::max (worst, std::abs (ba.getSample (0, i) - bw.getSample (0, i)));
+                level = bw.getMagnitude (0, 0, 256);
+            }
+            CHECK (level > 0.05f && worst < 0.01f * level + 1.0e-4f, "the area's first samples match playback through that spot (off by %g of %g)", worst, level);
+        }
         // the other formats: AIFF, FLAC, 16-bit WAV and MP3
         {
             juce::AudioFormatManager fm; fm.registerBasicFormats();
