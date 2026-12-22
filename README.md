@@ -785,5 +785,7 @@ The Workshop (uFx's effect rack, with every effect in it) is part of the app, no
 
 A dropped file lands on the song start when let go near it, else on the playhead when near that, else on the nearest beat (Alt: exactly where it was let go); the highlight shows the spot.
 
+Plugins that moved (an installer put them in a uFx Audio folder, say) are found again by themselves: when you load one, and in the background every ten minutes while the tape is stopped (never at startup). Every slot menu has Rescan plugins, which does it at once and then opens the picker. A plugin that is gone says so and how to fix it. An old session or list entry with The Workshop as a VST3 now opens the built-in one, settings and all.
+
 ### Mono check
 MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit yellow while on. The bar beside it shows how alike the two sides are: +1 the same, 0 unrelated, below 0 parts that cancel in mono. It is for listening only: bounces stay stereo.

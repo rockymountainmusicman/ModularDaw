@@ -67,7 +67,111 @@ public:
         if (auto xml = juce::XmlDocument::parse (knownFile())) known.recreateFromXml (*xml);
     }
 
-    ~InsertHost() { windows.clear(); }
+    ~InsertHost() { checker.removeAllJobs (true, 4000); windows.clear(); }
+
+    // ---- the plugin list kept fresh, never at startup and never as a full scan: every so often at a quiet moment (the app
+    // calls checkKnownSoon when the tape is stopped and nothing renders), in the background at low priority, the plugins whose file has
+    // gone are looked for by file name in the VST3 folders (an installer moved them, say into a uFx Audio folder);
+    // the few found are then read again here and the list is saved. New plugins need nothing: the VST3 picker lists
+    // the folders themselves.
+    juce::ThreadPool checker { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withDesiredThreadPriority (juce::Thread::Priority::background) };
+    std::function<bool()> isQuiet;   // the app: stopped, not recording, not rendering
+    void checkKnownSoon()
+    {
+        auto types = known.getTypes();
+        if (types.isEmpty() || checker.getNumJobs() > 0) return;
+        checker.addJob ([this, types, alive = std::weak_ptr<int> (aliveFlag)]
+        {
+            std::vector<std::pair<juce::PluginDescription, juce::String>> moved;   // the old entry, the file of the same name
+            juce::StringArray installed;
+            bool listed = false;
+            for (auto& d : types)
+            {
+                if (alive.expired()) return;
+                if (vst3find::isThere (d)) continue;
+                if (! listed) { juce::VST3PluginFormat vst3; installed = vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false); listed = true; }
+                const auto wanted = vst3find::fileNameOf (d.fileOrIdentifier);
+                for (auto& path : installed) if (vst3find::fileNameOf (path).equalsIgnoreCase (wanted)) { moved.push_back ({ d, path }); break; }
+            }
+            if (moved.empty()) return;
+            juce::MessageManager::callAsync ([this, moved, alive]
+            {
+                if (alive.expired() || (isQuiet && ! isQuiet())) return;   // not now: the next quiet check finds them again
+                for (auto& [old, path] : moved) relocate (old, path);
+            });
+        });
+    }
+    std::shared_ptr<int> aliveFlag = std::make_shared<int> (0);
+
+    // Rescan plugins, from any slot's menu: the moved and missing ones are looked for now (new ones the picker lists by
+    // itself, from the VST3 folders), then the slot's picker opens with the fresh list
+    void rescanThen (std::function<void()> then)
+    {
+        auto types = known.getTypes();
+        checker.addJob ([this, types, then, alive = std::weak_ptr<int> (aliveFlag)]
+        {
+            std::vector<std::pair<juce::PluginDescription, juce::String>> moved;
+            juce::VST3PluginFormat vst3;
+            const auto installed = vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false);
+            int missing = 0;
+            for (auto& d : types)
+            {
+                if (vst3find::isThere (d)) continue;
+                ++missing;
+                const auto wanted = vst3find::fileNameOf (d.fileOrIdentifier);
+                for (auto& path : installed) if (vst3find::fileNameOf (path).equalsIgnoreCase (wanted)) { moved.push_back ({ d, path }); break; }
+            }
+            juce::MessageManager::callAsync ([this, moved, missing, then, n = installed.size(), alive]
+            {
+                if (alive.expired()) return;
+                for (auto& [old, path] : moved) relocate (old, path);
+                for (auto& t : known.getTypes())   // gone for good: off the list, so the picker doesn't offer them
+                    if (! vst3find::isThere (t) && ! isWorkshopVst3 (t)) known.removeType (t);
+                if (auto xml = known.createXml()) { dataFolder().createDirectory(); xml->writeTo (knownFile()); }
+                rescanNote = juce::String (n) + " VST3 plugins in the folders"
+                           + (missing > 0 ? ", " + juce::String ((int) moved.size()) + " of " + juce::String (missing) + " moved ones found again" : juce::String());
+                if (then) then();
+            });
+        });
+    }
+    juce::String rescanNote;   // what the last rescan found (the picker's caller can show it)
+
+    void relocate (const juce::PluginDescription& old, const juce::String& path)
+    {
+        juce::OwnedArray<juce::PluginDescription> found;
+        juce::VST3PluginFormat().findAllTypesForFile (found, path);
+        for (auto* f : found)
+            if (vst3find::samePlugin (old, *f))
+            {
+                known.removeType (old);
+                known.addType (*f);
+                dataFolder().createDirectory();
+                if (auto xml = known.createXml()) xml->writeTo (knownFile());
+                return;
+            }
+    }
+
+    // the plugin's file as it is on this computer now (moved, or picked from an old list), and why not if it isn't
+    juce::PluginDescription findHere (const juce::PluginDescription& d)
+    {
+        if (vst3find::isThere (d)) return d;
+        juce::VST3PluginFormat vst3;
+        auto r = vst3find::resolve (d, known.getTypes(), vst3, [&] { return vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false); });
+        if (vst3find::isThere (r) && r.fileOrIdentifier != d.fileOrIdentifier)
+        {
+            known.removeType (d); known.addType (r);
+            dataFolder().createDirectory();
+            if (auto xml = known.createXml()) xml->writeTo (knownFile());
+        }
+        return r;
+    }
+    static juce::String missingText (const juce::PluginDescription& d)
+    {
+        return d.name + " is no longer at " + d.fileOrIdentifier + ", and no file of that name is in the VST3 folders. "
+               "Reinstall it, or pick its .vst3 file again with VST3 plugin... (Browse).";
+    }
+    // The Workshop as a VST3 (from an old list or session): the built-in one is the same thing, so that is used instead
+    static bool isWorkshopVst3 (const juce::PluginDescription& d) { return d.name.equalsIgnoreCase ("The Workshop"); }
 
     // puts a unit in a slot (or empties it), closing the old one's editor first
     void setUnit (InsertRack& rack, int slot, std::shared_ptr<InsertUnit> u) { replace (rack, slot, std::move (u)); }
@@ -106,13 +210,14 @@ public:
             m.addSectionHeader ("Replace with");
         }
         if (unit == nullptr || unit->kind() != "Workshop")
-            m.addItem ("The Workshop (28 effects in lanes, built in)", [this, &rack, slot]
+            m.addItem ("The Workshop (built in: all its effects, in lanes)", [this, &rack, slot]
             {
                 auto u = makeUtility ("Workshop");
                 replace (rack, slot, u);
                 openWindow (u);
             });
         m.addItem ("VST3 plugin...", [this, &rack, slot] { chooseVst3 (rack, slot); });
+        m.addItem ("Rescan plugins (new, moved, missing), then pick one", [this, &rack, slot] { rescanThen ([this, &rack, slot] { chooseVst3 (rack, slot); }); });
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent VST3 plugins", recent);
         m.addItem ("NAM capture...", [this, &rack, slot] { chooseFile (rack, slot, "nam"); });
         m.addItem ("Impulse response (IR)...", [this, &rack, slot] { chooseFile (rack, slot, "ir"); });
@@ -168,13 +273,17 @@ public:
             m.addSectionHeader ("Replace with");
         }
         m.addItem ("VST3 instrument...", [this, &node] { chooseVst3File ([this, &node] (const juce::PluginDescription& d) { loadInstrument (node, d); }); });
+        m.addItem ("Rescan plugins (new, moved, missing), then pick one", [this, &node]
+                   { rescanThen ([this, &node] { chooseVst3File ([this, &node] (const juce::PluginDescription& d) { loadInstrument (node, d); }); }); });
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent instruments", recent);
         if (extra) extra (m);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
     }
 
-    void loadInstrument (InstrumentNode& node, const juce::PluginDescription& d)
+    void loadInstrument (InstrumentNode& node, const juce::PluginDescription& picked)
     {
+        const auto d = findHere (picked);
+        if (! vst3find::isThere (d)) { fail ("VST3", missingText (d)); return; }
         juce::String err;
         crashlog::step (d.name + ": creating the instrument (" + d.fileOrIdentifier + ")");
         auto inst = formats.createPluginInstance (d, node.sampleRate(), node.blockSize(), err);
@@ -257,7 +366,17 @@ public:
     {
         const auto kind = x.getStringAttribute ("kind");
         std::shared_ptr<InsertUnit> unit;
-        if (kind == "VST3")
+        const auto* plug = x.getChildByName ("PLUGIN");
+        if (kind == "VST3" && plug != nullptr && plug->getStringAttribute ("name").equalsIgnoreCase ("The Workshop"))
+        {
+            // a session from before The Workshop was built in: the same Workshop, with its settings, without the VST3
+            auto ws = std::make_shared<WorkshopUnit>();
+            ws->prepare (rack.sampleRate(), rack.blockSize());
+            juce::MemoryBlock st;
+            if (st.fromBase64Encoding (x.getStringAttribute ("state"))) ws->setState (st);
+            unit = ws;
+        }
+        else if (kind == "VST3")
         {
             juce::String err;
             unit = makeVst3 (x, rack.sampleRate(), rack.blockSize(), err);
@@ -424,8 +543,9 @@ private:
         });
     }
 
-    void loadPlugin (InsertRack& rack, int slot, const juce::PluginDescription& d)
+    void loadPlugin (InsertRack& rack, int slot, const juce::PluginDescription& picked)
     {
+        const auto d = isWorkshopVst3 (picked) ? picked : findHere (picked);
         if (auto* node = instrumentFor ? instrumentFor (rack) : nullptr; node != nullptr && d.isInstrument)
         {
             loadInstrument (*node, d);   // picked in an instrument track's insert slot: it is meant as the track's instrument
@@ -436,6 +556,14 @@ private:
             fail ("VST3", d.name + " is an instrument. Add an instrument track (+ on the Instruments header), then click the track's name (Inst 1, Inst 2...) to load it.");
             return;
         }
+        if (isWorkshopVst3 (d))
+        {
+            auto u = makeUtility ("Workshop");
+            replace (rack, slot, u);
+            openWindow (u);
+            return;
+        }
+        if (! vst3find::isThere (d)) { fail ("VST3", missingText (d)); return; }
         juce::String err;
         crashlog::step (d.name + ": creating the plugin (" + d.fileOrIdentifier + ")");
         auto inst = formats.createPluginInstance (d, rack.sampleRate(), rack.blockSize(), err);

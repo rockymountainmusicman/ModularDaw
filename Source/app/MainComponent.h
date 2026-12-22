@@ -717,6 +717,8 @@ public:
         mainPanel.addAndMakeVisible (masterInsert->plateView());
         addChildComponent (masterInsert->panelView());
         setupModules();
+        console.ensureWorkshops();   // a new session: The Workshop waits in every slot one and the Master insert
+        console.commit();
         blankSession = session::toXml (console, inserts, juce::File::getSpecialLocation (juce::File::tempDirectory));
         history.onRestored = [this] (bool rebuilt)
         {
@@ -3572,6 +3574,12 @@ private:
         console.collect();
         updateTransport();
         frame->tick();
+        // moved plugins found again in the background: first after two minutes, then every ten, only while all is quiet
+        if (midiScan % (30 * 600) == 30 * 120 && ! deskMode())
+        {
+            inserts.isQuiet = [this] { return ! console.deck.isRolling() && ! console.deck.isRecording() && render == nullptr; };
+            if (inserts.isQuiet()) inserts.checkKnownSoon();
+        }
         if (std::abs (corrMeter.value - correlation.load()) > 0.01f) { corrMeter.value = correlation.load(); corrMeter.repaint(); }
         if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); console.updateMonitoring(); }   // sends and cords decide which buses a solo keeps
         if (deskMode()) linkDeskTick();
