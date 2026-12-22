@@ -468,6 +468,18 @@ To move a module while it is docked, grab its tab or anywhere along its top rail
 
 The Main output stands at the right of the top row. Detach pops it out into its own window at the right edge of the screen, kept inside the screen so its title bar can always be grabbed (every window the app opens is kept that way), and Dock or closing the window puts it back.
 
+## Bypass and Auto gain on plugin windows
+
+Every plugin window has a **Bypass** key and an **Auto gain** key in its top bar. This covers VST3 plugins, NAM, IR,
+the utilities and TheDynamo, whether the window is floating, shown in the rack or open in the master section.
+
+- **Bypass** lets the signal pass straight through, so you can hear the track with and without the plugin while you
+  tweak it. It is the same switch as the rack's Byp key and the slot menu's Bypass, so they all follow each other.
+- **Auto gain** brings the plugin's output back to the loudness of its input, so a plugin that adds or takes away level
+  doesn't upset your gain staging, and Bypass compares at the same loudness. Both sides are measured as a slow RMS
+  (about 1.5 seconds). The correction moves smoothly, stays within +/- 18 dB, and holds still through silence. The key
+  shows the correction it is applying. It is saved with the session.
+
 ## TheDynamo
 
 TheDynamo is uFx Audio's 23-in-one dynamics unit: tube vari-mu, optical, FET, diode-bridge and VCA compressors,

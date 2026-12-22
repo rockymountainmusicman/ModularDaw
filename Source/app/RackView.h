@@ -30,7 +30,7 @@ namespace rackui
     inline juce::Colour ink (const InsertUnit* u) { return u != nullptr && u->kind() == "NAM" ? juce::Colour (0xff23211c) : juce::Colour (0xffe6e8eb); }
 }
 
-class RackUnitView final : public juce::Component
+class RackUnitView final : public juce::Component, private juce::Timer
 {
 public:
     std::function<void (int index, int dir)> onMove;
@@ -78,8 +78,9 @@ public:
             bypass.setClickingTogglesState (true);
             bypass.setToggleState (unit->bypassed.load(), juce::dontSendNotification);
             bypass.setTooltip ("Bypass: the input passes straight through");
-            bypass.onClick = [this] { unit->bypassed = bypass.getToggleState(); };
+            bypass.onClick = [this] { unit->bypassed = bypass.getToggleState(); repaint(); };
             addAndMakeVisible (bypass);
+            startTimerHz (5);   // the Byp key follows a Bypass pressed in the unit's window
             if (unit->kind() == "VST3" || unit->hasOwnEditor())
             {
                 edit.setTooltip ("Open the plugin's own window (or click anywhere on its faceplate)");
@@ -111,6 +112,11 @@ public:
     ~RackUnitView() override { setLookAndFeel (nullptr); }
 
     int units() const { return rackui::heightOf (unit.get()); }
+    void refreshBypass()
+    {
+        if (unit != nullptr && bypass.getToggleState() != unit->bypassed.load()) { bypass.setToggleState (unit->bypassed.load(), juce::dontSendNotification); repaint(); }
+    }
+    void timerCallback() override { refreshBypass(); }
 
     // a click anywhere on the faceplate (not on a knob or button) opens a plugin's own window, or the Load menu in an
     // empty space
@@ -329,7 +335,8 @@ public:
         closeEditor();
         unit = u.get();
         host.embed (unit, [this] { closeEditor (false); });   // the host closes it first if the unit goes
-        panel = std::make_unique<Panel> (u->kind() + ": " + u->name(), host.makeEditor (*u), [this] { if (onSizeWanted) onSizeWanted(); });
+        panel = std::make_unique<Panel> (u->kind() + ": " + u->name(), host.makeEditor (*u), [this] { if (onSizeWanted) onSizeWanted(); },
+                                         std::weak_ptr<InsertUnit> (u), [] {});
         panel->back.onClick = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<RackModule> (this)] { if (sp != nullptr) sp->closeEditor(); }); };
         editorView.setViewedComponent (panel.get(), false);
         viewport.setVisible (false);
@@ -358,21 +365,28 @@ private:
         juce::TextButton back { "Back to the rack" };
         std::unique_ptr<juce::Component> editor;
         std::function<void()> resizedSelf;
-        Panel (const juce::String& title, std::unique_ptr<juce::Component> ed, std::function<void()> onResize)
-            : editor (std::move (ed)), resizedSelf (std::move (onResize))
+        InsertHost::BypassButton bypass;
+        InsertHost::AutoGainButton autoGain;
+        Panel (const juce::String& title, std::unique_ptr<juce::Component> ed, std::function<void()> onResize, std::weak_ptr<InsertUnit> u, std::function<void()> toggled)
+            : editor (std::move (ed)), resizedSelf (std::move (onResize)), bypass (u, std::move (toggled)), autoGain ([u] { return u.lock(); })
         {
+            addAndMakeVisible (bypass); addAndMakeVisible (autoGain);
             name.setText (title, juce::dontSendNotification);
             name.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
             name.setFont (juce::FontOptions (13.0f, juce::Font::bold));
             addAndMakeVisible (name); addAndMakeVisible (back); addAndMakeVisible (*editor);
             fit();
         }
-        void fit() { setSize (std::max (420, editor->getWidth()), editor->getHeight() + kBar); }
+        void fit() { setSize (std::max (560, editor->getWidth()), editor->getHeight() + kBar); }
         void resized() override
         {
             auto r = getLocalBounds();
             auto bar = r.removeFromTop (kBar).reduced (6, 3);
             back.setBounds (bar.removeFromRight (140));
+            bar.removeFromRight (6);
+            bypass.setBounds (bar.removeFromRight (80));
+            bar.removeFromRight (6);
+            autoGain.setBounds (bar.removeFromRight (140));
             name.setBounds (bar);
             editor->setTopLeftPosition (r.getX() + (r.getWidth() - editor->getWidth()) / 2, r.getY());
         }

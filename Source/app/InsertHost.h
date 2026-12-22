@@ -152,6 +152,7 @@ public:
         auto x = std::make_unique<juce::XmlElement> ("Insert");
         x->setAttribute ("kind", u.kind());
         x->setAttribute ("bypassed", u.bypassed.load());
+        x->setAttribute ("autoGain", u.autoGain.load());
         x->setAttribute ("inDb", u.inDb.load()); x->setAttribute ("outDb", u.outDb.load()); x->setAttribute ("mix", u.mix.load());
         if (auto* v = dynamic_cast<const Vst3Unit*> (&u))
         {
@@ -218,6 +219,7 @@ public:
             }
         }
         unit->bypassed = x.getBoolAttribute ("bypassed");
+        unit->autoGain = x.getBoolAttribute ("autoGain");
         unit->inDb = (float) x.getDoubleAttribute ("inDb"); unit->outDb = (float) x.getDoubleAttribute ("outDb");
         unit->mix = (float) x.getDoubleAttribute ("mix", 1.0);
         rack.set (slot, unit);
@@ -384,6 +386,103 @@ private:
         std::function<void()> onClose;
     };
 
+public:
+    // a Bypass key for a unit's window: lit amber while the unit is bypassed, so you can hear the track with and
+    // without it while the window is open. It follows the rack's Byp key and the slot menu too.
+    struct BypassButton final : juce::TextButton, private juce::Timer
+    {
+        BypassButton (std::weak_ptr<InsertUnit> u, std::function<void()> toggled) : juce::TextButton ("Bypass"), unit (std::move (u)), onToggled (std::move (toggled))
+        {
+            setClickingTogglesState (true);
+            setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd18a2c));
+            setColour (juce::TextButton::textColourOnId, juce::Colour (0xff1b1d20));
+            setTooltip ("Bypass this plugin: the signal passes straight through, so you can compare with and without it");
+            onClick = [this] { if (auto p = unit.lock()) { p->bypassed = getToggleState(); if (auto* parent = getParentComponent()) parent->repaint(); if (onToggled) onToggled(); } };
+            sync();
+            startTimerHz (10);
+        }
+        void sync()
+        {
+            if (auto p = unit.lock())
+                if (p->bypassed.load() != getToggleState())
+                {
+                    setToggleState (p->bypassed.load(), juce::dontSendNotification);
+                    if (auto* parent = getParentComponent()) parent->repaint();
+                }
+        }
+        void timerCallback() override { sync(); }
+        std::weak_ptr<InsertUnit> unit;
+        std::function<void()> onToggled;
+    };
+
+    // the Auto gain key for a unit's window: on, the unit's output is held at the loudness of its input (InsertUnit::run);
+    // its caption shows the correction being applied
+    struct AutoGainButton final : juce::TextButton, private juce::Timer
+    {
+        explicit AutoGainButton (std::function<std::shared_ptr<InsertUnit>()> u) : juce::TextButton ("Auto gain"), unit (std::move (u))
+        {
+            setClickingTogglesState (true);
+            setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3d8fd1));
+            setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0f1012));
+            setTooltip ("Auto gain: matches the plugin's output level to its input, so it keeps your gain staging where it was "
+                        "and Bypass compares at the same loudness");
+            onClick = [this] { if (auto p = unit()) p->autoGain = getToggleState(); sync(); };
+            sync();
+            startTimerHz (8);
+        }
+        void sync()
+        {
+            auto p = unit();
+            const bool on = p != nullptr && p->autoGain.load();
+            if (on != getToggleState()) setToggleState (on, juce::dontSendNotification);
+            juce::String t ("Auto gain");
+            if (on && ! p->bypassed.load())
+            {
+                const float db = p->autoGainDb.load();
+                t << "  " << (db >= 0 ? "+" : "") << juce::String (db, 1) << " dB";
+            }
+            if (t != getButtonText()) setButtonText (t);
+        }
+        void timerCallback() override { sync(); }
+        std::function<std::shared_ptr<InsertUnit>()> unit;
+    };
+
+    // a floating unit window's content: a bar with the Bypass and Auto gain keys above the unit's own editor
+    struct WithBypass final : juce::Component
+    {
+        static constexpr int kBar = 28;
+        WithBypass (std::unique_ptr<juce::Component> ed, std::weak_ptr<InsertUnit> u, std::function<void()> toggled)
+            : editor (std::move (ed)), bypass (u, std::move (toggled)), autoGain ([u] { return u.lock(); })
+        {
+            addAndMakeVisible (bypass); addAndMakeVisible (autoGain); addAndMakeVisible (*editor);
+            fit();
+        }
+        void fit() { setSize (std::max (420, editor->getWidth()), editor->getHeight() + kBar); }
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            auto bar = r.removeFromTop (kBar).reduced (5, 3);
+            bypass.setBounds (bar.removeFromLeft (90));
+            autoGain.setBounds (bar.removeFromRight (150));
+            editor->setTopLeftPosition (r.getX() + (r.getWidth() - editor->getWidth()) / 2, r.getY());
+        }
+        void childBoundsChanged (juce::Component* c) override { if (c == editor.get()) fit(); }   // a plugin that resizes itself
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (juce::Colour (0xff1b1d20));
+            if (bypass.getToggleState())
+            {
+                g.setColour (juce::Colour (0xffd18a2c));
+                g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                g.drawText ("BYPASSED", getLocalBounds().removeFromTop (kBar).withTrimmedLeft (104).withTrimmedRight (160), juce::Justification::centredLeft);
+            }
+        }
+        std::unique_ptr<juce::Component> editor;
+        BypassButton bypass;
+        AutoGainButton autoGain;
+    };
+
+private:
     // the settings of a unit with no editor of its own (NAM, IR, utilities): its params() as knobs and switches
     struct Settings final : juce::Component
     {
@@ -469,7 +568,11 @@ public:
         if (auto it = windows.find (key); it != windows.end()) { it->second->toFront (true); return; }
         if (auto it = embedded.find (key); it != embedded.end()) dropEditors (key);   // one editor at a time
 
-        auto content = makeEditor (*key);
+        auto content = std::make_unique<WithBypass> (makeEditor (*key), std::weak_ptr<InsertUnit> (unit), [this]
+        {
+            changed();   // the latency and the strips' plugin names follow
+            for (auto& [k, win] : windows) if (win != nullptr) win->repaint();
+        });
 
         auto w = std::make_unique<Window> (unit->kind() + ": " + unit->name(), [this, key] { dropEditors (key); });
         w->setContentOwned (content.release(), true);

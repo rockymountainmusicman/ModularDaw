@@ -89,6 +89,46 @@ struct InsertUnit
 
     std::atomic<bool> bypassed { false };
     std::atomic<float> inDb { 0.0f }, outDb { 0.0f }, mix { 1.0f };   // what each kind uses is listed in its settings
+
+    // Auto gain (the switch on the unit's window): the unit's output is brought back to the loudness of its input,
+    // so a plugin that adds or takes away level doesn't upset the gain staging, and Bypass compares like for like.
+    // Both sides are measured as a slow RMS (about 1.5 s); the correction moves smoothly, stays within +/- 18 dB, and
+    // holds still through silence (below -60 dBFS) so a fade or a gap doesn't swing it.
+    std::atomic<bool> autoGain { false };
+    std::atomic<float> autoGainDb { 0.0f };   // the correction now, for the window's readout
+
+    // the rack calls this instead of process(): the unit, then its auto gain
+    void run (float* l, float* r, int n, double sampleRate)
+    {
+        if (! autoGain.load())
+        {
+            process (l, r, n);
+            agGain = 1.0f; agIn = agOut = 0.0; autoGainDb = 0.0f;
+            return;
+        }
+        auto power = [] (const float* a, const float* b, int m) { double e = 0; for (int i = 0; i < m; ++i) e += (double) a[i] * a[i] + (double) b[i] * b[i]; return e / (2.0 * std::max (1, m)); };
+        const double before = power (l, r, n);
+        process (l, r, n);
+        const double after = power (l, r, n);
+        const double k = 1.0 - std::exp (-(double) n / (1.5 * sampleRate));
+        constexpr double kQuiet = 1.0e-6;   // -60 dBFS
+        if (before > kQuiet)
+        {
+            agIn += (before - agIn) * k;
+            agOut += (after - agOut) * k;
+        }
+        float target = agGain;
+        if (agIn > kQuiet && agOut > 1.0e-12)
+            target = (float) std::clamp (std::sqrt (agIn / agOut), 0.125, 8.0);   // +/- 18 dB
+        const float step = (target - agGain) / (float) std::max (1, n);
+        for (int i = 0; i < n; ++i) { agGain += step; l[i] *= agGain; r[i] *= agGain; }
+        agGain = target;
+        autoGainDb = 20.0f * std::log10 (std::max (1.0e-6f, agGain));
+    }
+
+private:
+    float agGain = 1.0f;
+    double agIn = 0.0, agOut = 0.0;
 };
 
 // ---------------------------------------------------------------------------------------------------------------- VST3
@@ -394,7 +434,7 @@ public:
         std::memcpy (out[0].r, in[0].r, sizeof (float) * (size_t) n);
         if (auto* u = slots.current())
             for (auto& unit : *u)
-                if (unit != nullptr && ! unit->bypassed.load()) unit->process (out[0].l, out[0].r, n);
+                if (unit != nullptr && ! unit->bypassed.load()) unit->run (out[0].l, out[0].r, n, sr);
     }
 
     bool empty() const

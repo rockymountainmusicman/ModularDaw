@@ -50,6 +50,7 @@ namespace session
                     ix->setAttribute ("ref", (int) live->units.size());
                     live->units.push_back (u);
                     ix->setAttribute ("bypassed", u->bypassed.load());
+                    ix->setAttribute ("autoGain", u->autoGain.load());
                     ix->setAttribute ("inDb", u->inDb.load()); ix->setAttribute ("outDb", u->outDb.load()); ix->setAttribute ("mix", u->mix.load());
                     for (auto& p : u->params()) ix->setAttribute ("p_" + p.key, p.value->load());
                 }
@@ -75,6 +76,7 @@ namespace session
                 const auto& u = live->units[(size_t) ref];
                 if (rack.units()[(size_t) slot] != u) rack.set (slot, u);   // a unit already in place is left running
                 u->bypassed = ix->getBoolAttribute ("bypassed");
+                u->autoGain = ix->getBoolAttribute ("autoGain");
                 u->inDb = (float) ix->getDoubleAttribute ("inDb"); u->outDb = (float) ix->getDoubleAttribute ("outDb");
                 u->mix = (float) ix->getDoubleAttribute ("mix", 1.0);
                 for (auto& p : u->params())

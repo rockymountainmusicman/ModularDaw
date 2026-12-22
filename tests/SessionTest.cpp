@@ -1073,6 +1073,54 @@ static void masterInsert (const juce::File& dir)
     CHECK (d.masterRack->units()[0] != nullptr && d.masterRack->units()[0]->bypassed.load(), "master plugin back from the session");
 }
 
+// Auto gain on a unit's window: a plugin that adds 12 dB comes back to the input's loudness, it doesn't move through
+// silence, it is off by default, and it comes back with the session
+static void autoGain (const juce::File& dir)
+{
+    struct Loud final : InsertUnit
+    {
+        juce::String kind() const override { return "Test"; }
+        juce::String name() const override { return "Loud"; }
+        void prepare (double, int) override {}
+        void process (float* l, float* r, int n) override { for (int i = 0; i < n; ++i) { l[i] *= 4.0f; r[i] *= 4.0f; } }
+    };
+    Loud u;
+    std::vector<float> l (256), r (256);
+    auto block = [&] (int b, float amp)
+    {
+        for (int i = 0; i < 256; ++i) l[(size_t) i] = r[(size_t) i] = amp * std::sin (2.0f * 3.14159265f * 440.0f * (float) (b * 256 + i) / 48000.0f);
+        u.run (l.data(), r.data(), 256, 48000.0);
+        float p = 0; for (float x : l) p = juce::jmax (p, std::abs (x));
+        return p;
+    };
+    CHECK (std::abs (block (0, 0.1f) - 0.4f) < 0.01f, "auto gain is off by default (+12 dB passes)");
+    u.autoGain = true;
+    float p = 0;
+    for (int b = 0; b < 48000 * 8 / 256; ++b) p = block (b, 0.1f);
+    CHECK (std::abs (p - 0.1f) < 0.005f && std::abs (u.autoGainDb.load() + 12.04f) < 0.3f, "auto gain brings +12 dB back to the input level (%.4f, %.2f dB)", p, u.autoGainDb.load());
+    const float held = u.autoGainDb.load();
+    for (int b = 0; b < 48000 * 3 / 256; ++b) block (b, 0.0f);
+    CHECK (std::abs (u.autoGainDb.load() - held) < 0.01f, "auto gain holds still through silence (%.2f dB)", u.autoGainDb.load());
+    u.autoGain = false;
+    CHECK (std::abs (block (0, 0.1f) - 0.4f) < 0.01f, "auto gain off again: the plugin's own level");
+
+    // it is saved with the unit
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("autogain").getChildFile ("Session.mdaw");
+    {
+        Console c;
+        auto a = makeUtility ("Align");
+        a->autoGain = true;
+        c.sections[0].channels[0].rack->set (0, a);
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console c; juce::StringArray warnings;
+    CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    auto a = c.sections[0].channels[0].rack->units()[0];
+    CHECK (a != nullptr && a->autoGain.load(), "auto gain back with the session");
+}
+
 // TheDynamo as an insert: it compresses, its style and every control come back with the session, and the faceplate
 // in the rack shows only In, Thr, Out and Mix
 static void dynamoInsert (const juce::File& dir)
@@ -1694,6 +1742,7 @@ int main()
     rackLoop();
     joinClips();
     dynamoInsert (dir);
+    autoGain (dir);
     clickTrack();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

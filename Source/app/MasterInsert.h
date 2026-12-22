@@ -103,6 +103,7 @@ private:
         MasterInsert& owner;
         juce::Label name;
         juce::TextButton bypass { "Bypass" }, minimise { "Minimise" };
+        InsertHost::AutoGainButton autoGain { [this] { return owner.unit(); } };
         juce::Viewport view;
         std::unique_ptr<juce::Component> editor;
         juce::Component holder;   // the editor sits in this, so the viewport can scroll it
@@ -116,7 +117,7 @@ private:
             minimise.setTooltip ("Put the plugin back in the master section");
             minimise.onClick = [this] { juce::MessageManager::callAsync ([&o = owner] { o.setExpanded (false); }); };
             view.setViewedComponent (&holder, false);
-            for (auto* c : std::initializer_list<juce::Component*> { &name, &bypass, &minimise, &view }) addAndMakeVisible (*c);
+            for (auto* c : std::initializer_list<juce::Component*> { &name, &bypass, &autoGain, &minimise, &view }) addAndMakeVisible (*c);
         }
         void paint (juce::Graphics& g) override
         {
@@ -130,6 +131,7 @@ private:
             auto bar = r.removeFromTop (kBar - 4);
             minimise.setBounds (bar.removeFromRight (90).reduced (2));
             bypass.setBounds (bar.removeFromRight (80).reduced (2));
+            autoGain.setBounds (bar.removeFromRight (140).reduced (2));
             name.setBounds (bar);
             r.removeFromTop (4);
             view.setBounds (r);
