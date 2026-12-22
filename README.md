@@ -519,6 +519,15 @@ the utilities and TheDynamo, whether the window is floating, shown in the rack o
   (about 1.5 seconds). The correction moves smoothly, stays within +/- 18 dB, and holds still through silence. The key
   shows the correction it is applying. It is saved with the session.
 
+## UltimateFX
+
+UltimateFX is uFx Audio's 13-in-one effects unit: digital reverbs and a gold-foil plate, delays with sweep and hold, a
+two-voice harmonizer, a four-depth spatial chorus and a sonic enhancer. Load it in any insert slot, the rack or the
+master insert from the Load menu ("UltimateFX"). Its window is the full rack face, with the machine list, the program
+keys, a green display that shows the last control you moved, and the knobs that machine has. In the rack it shows the
+machine, the program and the mix, with Edit to open the window. Every control is saved with the session. It is the
+same engine as the UltimateFX VST3 plugin and The Workshop's UltimateFX.
+
 ## RaQ
 
 RaQ is uFx Audio's outboard EQ rack: four slots, each holding one of twelve EQs. Load it in any insert slot, the rack

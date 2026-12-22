@@ -1140,6 +1140,43 @@ static void autoGain (const juce::File& dir)
     CHECK (a != nullptr && a->autoGain.load(), "auto gain back with the session");
 }
 
+// UltimateFX as an insert: a hall reverb leaves a tail, its machine, program and controls come back with the session
+static void ultimateInsert (const juce::File& dir)
+{
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("ultimatefx").getChildFile ("Session.mdaw");
+    {
+        auto u = makeUtility ("UltimateFX");
+        auto* q = dynamic_cast<UltimateUnit*> (u.get());
+        CHECK (q != nullptr && u->hasOwnEditor() && u->panelParams().size() == 3, "UltimateFX unit with its own window and a 3-control faceplate");
+        if (q == nullptr) return;
+        q->pickStyle (ufx::kLumen48);
+        q->values[ufx::pProgram] = 1.0f;   // Random hall
+        q->values[ufx::pDecay] = 3.5f;
+        q->values[ufx::pMix] = 1.0f;
+        u->prepare (48000.0, 256);
+        std::vector<float> l (256), r (256);
+        double tail = 0;
+        for (int b = 0; b < 200; ++b)
+        {
+            std::fill (l.begin(), l.end(), 0.0f); std::fill (r.begin(), r.end(), 0.0f);
+            if (b == 0) l[0] = r[0] = 1.0f;
+            u->process (l.data(), r.data(), 256);
+            if (b > 100) for (float x : l) tail += (double) x * x;
+        }
+        CHECK (tail > 1e-6 && q->engine.program() == 1, "UltimateFX reverb leaves a tail (%.3g)", tail);
+        Console c;
+        c.sections[0].channels[0].rack->set (0, u);
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console c; juce::StringArray warnings;
+    CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    auto* q = dynamic_cast<UltimateUnit*> (c.sections[0].channels[0].rack->units()[0].get());
+    CHECK (q != nullptr && (int) q->values[ufx::pStyle].load() == ufx::kLumen48 && (int) q->values[ufx::pProgram].load() == 1
+             && std::abs (q->values[ufx::pDecay].load() - 3.5f) < 1e-3f, "UltimateFX machine, program and controls back from the session");
+}
+
 // RaQ as an insert: it changes the sound, its slots and controls come back with the session, and the rack's faceplate
 // shows the four slots with In and Out
 static void raqInsert (const juce::File& dir)
@@ -1821,6 +1858,7 @@ int main()
     autoGain (dir);
     punchSettings (dir);
     raqInsert (dir);
+    ultimateInsert (dir);
     clickTrack();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
