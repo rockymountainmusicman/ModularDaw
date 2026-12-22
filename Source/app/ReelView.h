@@ -28,9 +28,10 @@
 class ReelContent final : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr int kLoopBar = 22, kRuler = 48, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
+    static constexpr int kLoopBar = 22, kPunchBar = 14, kRuler = 62, kLane = 56, kNames = 92, kEdge = 6, kHandle = 9;
     std::function<void()> onTogglePlay;
     std::function<void (MidiTrack&, uint64_t clipId)> onEditClip;   // open the piano roll
+    std::function<void()> onPunchMenu;   // the app's punch menu (pre-roll, post-roll, crossfades, keep / discard)
     std::function<void()> onBounceArea, onLoopChanged;               // the loop bar's menu, and any change to the area
     std::function<void (std::vector<std::pair<TapeTrack*, Take*>>)> onAlignTakes;   // line up the selected takes (Latency.h)
     std::function<void (TapeTrack*, Take*)> onEditTake, onSelectTake;            // the waveform editor: open it; follow the selection
@@ -155,6 +156,28 @@ public:
             for (float x : { ax0, ax1 }) g.drawDashedLine ({ x, (float) vis.getY(), x, (float) vis.getBottom() }, dash, 2, 1.0f);
         }
 
+        if (tp.punching())   // the punch points, across every lane
+        {
+            g.setColour (juce::Colour (0x10ff5b4f));
+            const float p0 = xOf (tp.punchIn.load()), p1 = xOf (tp.punchOut.load());
+            g.fillRect (p0, (float) vis.getY(), p1 - p0, (float) vis.getHeight());
+            g.setColour (juce::Colour (0xc0ff5b4f));
+            for (float x : { p0, p1 }) g.drawVerticalLine ((int) x, (float) vis.getY(), (float) vis.getBottom());
+        }
+        // a punch waiting for approval: outlined in red
+        for (auto& pp : deck.pendingPunches())
+            for (int i = 0; i < (int) tracks.size(); ++i)
+                if (tracks[(size_t) i].track == pp.track && TapeDeck::indexOf (*pp.track, pp.take) >= 0)
+                {
+                    auto lr = laneRect (i).toFloat();
+                    auto r = juce::Rectangle<float> (xOf (pp.take->start), lr.getY() + 1, xOf (pp.take->end()) - xOf (pp.take->start), lr.getHeight() - 2);
+                    const float dash[] = { 5.0f, 3.0f };
+                    g.setColour (juce::Colour (pp.take->muted.load() ? 0x90ff8a7e : 0xffff5b4f));
+                    for (auto ln : { juce::Line<float> (r.getTopLeft(), r.getTopRight()), juce::Line<float> (r.getBottomLeft(), r.getBottomRight()),
+                                     juce::Line<float> (r.getTopLeft(), r.getBottomLeft()), juce::Line<float> (r.getTopRight(), r.getBottomRight()) })
+                        g.drawDashedLine (ln, dash, 2, 1.5f);
+                }
+
         // ruler (it stays at the top while the tracks scroll), with the loop bar above the times
         const int top = vis.getY();
         auto ruler = juce::Rectangle<int> (vis.getX(), top, vis.getWidth(), kRuler);
@@ -182,7 +205,7 @@ public:
                 const int m = (int) (secs / 60.0);
                 const auto text = juce::String (m) + ":" + juce::String (secs - m * 60.0, 2).paddedLeft ('0', 5);
                 g.setColour (juce::Colour (0xfff0d878)); g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
-                const int ty = top + kLoopBar + 1;
+                const int ty = top + kLoopBar + kPunchBar + 1;
                 if (start) g.drawText (text, (int) x + 2, ty, 54, 11, juce::Justification::left);
                 else       g.drawText (text, (int) x - 56, ty, 54, 11, juce::Justification::right);
             };
@@ -194,6 +217,31 @@ public:
             g.drawText ("Drag here to set the render range (or press I and O at the playhead)",
                         juce::Rectangle<int> (vis.getX() + kNames + 6, top, vis.getWidth() - kNames - 12, kLoopBar), juce::Justification::centredLeft, true);
         }
+        // the punch bar, under the render bar: the punch-in and punch-out points (red while punch is on)
+        {
+            const int py = top + kLoopBar;
+            g.setColour (juce::Colour (0xff1c1e21)); g.fillRect (vis.getX(), py, vis.getWidth(), kPunchBar);
+            if (tp.hasPunch())
+            {
+                const float p0 = xOf (tp.punchIn.load()), p1 = xOf (tp.punchOut.load());
+                const bool on = tp.punchOn.load();
+                auto band = juce::Rectangle<float> (p0, (float) py + 2, std::max (2.0f, p1 - p0), (float) kPunchBar - 4);
+                g.setColour (on ? juce::Colour (0xffc8443a) : juce::Colour (0xff6e3a36));
+                g.fillRect (band);
+                g.setColour (juce::Colour (0xfff2ece8)); g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
+                g.drawText (deck.punchWaiting() ? "PUNCH: KEEP OR DISCARD?" : on ? "PUNCH IN / OUT" : "PUNCH (OFF)", band.reduced (4, 0).toNearestInt(), juce::Justification::centred, false);
+                for (float x : { p0, p1 })
+                {
+                    g.setColour (juce::Colour (0xffff8a7e)); g.fillRect (x - 1.5f, (float) py, 3.0f, (float) kPunchBar);
+                }
+            }
+            else
+            {
+                g.setColour (juce::Colour (0xff6f767e)); g.setFont (juce::FontOptions (9.5f));
+                g.drawText ("Drag here to set the punch-in and punch-out points (or Shift I and Shift O at the playhead)",
+                            juce::Rectangle<int> (vis.getX() + kNames + 6, py, vis.getWidth() - kNames - 12, kPunchBar), juce::Justification::centredLeft, true);
+            }
+        }
         g.setColour (juce::Colour (0xff8e959d)); g.setFont (juce::FontOptions (11.0f));
         const double step = pps >= 80 ? 1 : pps >= 30 ? 5 : pps >= 10 ? 10 : 30;
         const double s0 = std::floor ((double) sampleAt ((float) vis.getX()) / sr() / step) * step;
@@ -203,7 +251,7 @@ public:
             if (x < (float) kNames) continue;
             g.drawVerticalLine ((int) x, (float) (top + kRuler - 8), (float) (top + kRuler));
             const int m = (int) (s / 60), sec = (int) s % 60;
-            g.drawText (juce::String (m) + ":" + juce::String (sec).paddedLeft ('0', 2), (int) x + 3, top + kLoopBar + 12, 60, 14, juce::Justification::left);
+            g.drawText (juce::String (m) + ":" + juce::String (sec).paddedLeft ('0', 2), (int) x + 3, top + kLoopBar + kPunchBar + 12, 60, 14, juce::Justification::left);
         }
 
         if (box.active)
@@ -239,6 +287,8 @@ public:
         g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
         g.setColour (juce::Colour (0xffd8b23f));
         g.drawText ("RENDER", vis.getX() + 4, top, kNames - 6, kLoopBar, juce::Justification::centredLeft);
+        g.setColour (juce::Colour (0xffe0584d));
+        g.drawText ("PUNCH", vis.getX() + 4, top + kLoopBar, kNames - 6, kPunchBar, juce::Justification::centredLeft);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -246,6 +296,7 @@ public:
         grabKeyboardFocus();
         const int top = visibleArea().getY();
         if (e.y < top + kLoopBar && e.x >= visibleArea().getX() + kNames) { loopMouseDown (e); return; }
+        if (e.y < top + kLoopBar + kPunchBar && e.x >= visibleArea().getX() + kNames) { punchMouseDown (e); return; }
         if (e.y < top + kRuler) { scrubbing = true; deck.locate (sampleAt ((float) e.x)); repaint(); return; }
         if (e.x < visibleArea().getX() + kNames)
         {
@@ -400,6 +451,12 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
+        if (e.y >= visibleArea().getY() + kLoopBar && e.y < visibleArea().getY() + kLoopBar + kPunchBar)
+        {
+            auto& t = deck.transport;
+            if (t.hasPunch()) { t.punchOn = ! t.punchOn.load(); if (onLoopChanged) onLoopChanged(); repaint(); }
+            return;
+        }
         if (e.y < visibleArea().getY() + kLoopBar)
         {
             auto& t = deck.transport;
@@ -453,6 +510,11 @@ public:
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::spaceKey) { if (onTogglePlay) onTogglePlay(); return true; }
+        if (k.getModifiers().isShiftDown() && ! k.getModifiers().isCommandDown())
+        {
+            if (k.getKeyCode() == 'I' || k.getKeyCode() == 'i') { setPunchEdge (true); return true; }
+            if (k.getKeyCode() == 'O' || k.getKeyCode() == 'o') { setPunchEdge (false); return true; }
+        }
         if (! k.getModifiers().isAnyModifierKeyDown())
         {
             const auto c = k.getTextCharacter();
@@ -814,7 +876,7 @@ private:
     }
 
     // ---- the loop / render bar ----
-    struct LoopDrag { bool active = false; enum Mode { create, move, left, right } mode = create; int64_t down = 0, start = 0, end = 0; };
+    struct LoopDrag { bool active = false, punch = false; enum Mode { create, move, left, right } mode = create; int64_t down = 0, start = 0, end = 0; };
     LoopDrag loopDrag;
 
     int64_t beatSamples() const { return (int64_t) std::llround (60.0 / std::clamp (HostPlayHead::get().bpm.load(), 20.0, 400.0) * sr()); }
@@ -866,10 +928,54 @@ private:
             case LoopDrag::left:  a = std::min (snapSample (at, free), loopDrag.end - minLen); break;
             case LoopDrag::right: b = std::max (snapSample (at, free), loopDrag.start + minLen); break;
         }
+        if (loopDrag.punch)
+        {
+            if (deck.isRecording()) return;   // the points stay put while a pass is recording
+            t.punchOut = std::max<int64_t> (a, b);
+            t.punchIn = std::max<int64_t> (0, a);
+            if (loopDrag.mode == LoopDrag::create) t.punchOn = true;   // a new range is ready to use
+            repaint();
+            return;
+        }
         t.loopEnd = std::max<int64_t> (a, b);   // end first: the audio thread never sees an area that runs backwards
         t.loopStart = std::max<int64_t> (0, a);
         repaint();
     }
+
+    // the punch bar: drag to make the range, drag a flag to move one point, drag inside to move both
+    void punchMouseDown (const juce::MouseEvent& e)
+    {
+        auto& t = deck.transport;
+        if (e.mods.isPopupMenu()) { punchMenu(); return; }
+        const float x0 = xOf (t.punchIn.load()), x1 = xOf (t.punchOut.load());
+        const bool area = t.hasPunch();
+        loopDrag = {};
+        loopDrag.active = true; loopDrag.punch = true;
+        loopDrag.down = sampleAt ((float) e.x);
+        loopDrag.start = t.punchIn.load(); loopDrag.end = t.punchOut.load();
+        if (area && std::abs ((float) e.x - x0) <= 6) loopDrag.mode = LoopDrag::left;
+        else if (area && std::abs ((float) e.x - x1) <= 6) loopDrag.mode = LoopDrag::right;
+        else if (area && (float) e.x > x0 && (float) e.x < x1) loopDrag.mode = LoopDrag::move;
+        else loopDrag.mode = LoopDrag::create;
+    }
+
+    // Shift I / Shift O: the punch-in or punch-out point at the playhead
+    void setPunchEdge (bool in)
+    {
+        auto& t = deck.transport;
+        if (deck.isRecording()) return;
+        const int64_t at = t.position.load(), bar = std::max<int64_t> (64, beatSamples() * 4);
+        int64_t a = t.punchIn.load(), b = t.punchOut.load();
+        if (! t.hasPunch()) { a = in ? at : std::max<int64_t> (0, at - bar); b = in ? at + bar : at; }
+        else if (in) { a = at; if (b <= a + 64) b = a + bar; }
+        else { b = at; if (b <= a + 64) a = std::max<int64_t> (0, b - bar); }
+        t.punchOut = std::max (a, b); t.punchIn = std::max<int64_t> (0, std::min (a, b));
+        t.punchOn = true;
+        if (onLoopChanged) onLoopChanged();
+        repaint();
+    }
+
+    void punchMenu() { if (onPunchMenu) onPunchMenu(); }
 
     // I / O: the render range starts or ends at the playhead (the other end stays, or a bar's room is made)
     void setRangeEdge (bool start)

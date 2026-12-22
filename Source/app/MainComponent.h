@@ -445,6 +445,25 @@ public:
         loopB.setTooltip ("Loop: play the loop / render area over and over (set it in the reel's top bar; L)");
         loopB.onClick = [this] { setLoop (loopB.getToggleState()); };
         addAndMakeVisible (loopB);
+
+        // punch in / out: the points are set on the reel's punch bar; a punch waits for Keep or Discard
+        punchB.setClickingTogglesState (true);
+        punchB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffb0392f));
+        punchB.setTooltip ("Punch in / out: Rec records only between the punch points on the reel's punch bar (right-click for pre-roll, post-roll and crossfades)");
+        punchB.onClick = [this] { setPunch (punchB.getToggleState()); };
+        punchB.onMenu = [this] { punchMenu(); };
+        addAndMakeVisible (punchB);
+        keepB.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff3f8f5a));
+        keepB.setTooltip ("Keep the punch: it becomes part of the track (Ctrl Z still takes it back)");
+        keepB.onClick = [this] { console.deck.keepPunch(); flash ("Punch kept"); updateTransport(); resized(); };
+        discardB.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff7a2a24));
+        discardB.setTooltip ("Discard the punch: the track is exactly as it was before it");
+        discardB.onClick = [this] { console.deck.discardPunch(); flash ("Punch discarded: the track is as it was"); updateTransport(); resized(); };
+        compareB.setClickingTogglesState (true);
+        compareB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff9a7f22));
+        compareB.setTooltip ("Compare: hear the old part in place of the punch (press again for the punch)");
+        compareB.onClick = [this] { console.deck.comparePunch (compareB.getToggleState()); updateTransport(); };
+        for (auto* b : { &keepB, &discardB, &compareB }) addChildComponent (*b);
         bounceB.setTooltip ("Bounce the mix to WAV, AIFF, FLAC or MP3: the loop / render area or the whole song");
         bounceB.onClick = [this] { bounceMenu(); };
         addAndMakeVisible (bounceB);
@@ -732,11 +751,11 @@ public:
     void layoutTransport (juce::Rectangle<int> tbar)
     {
         const bool floated = transportFloating();
-        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &clock }) c->setVisible (! floated);
+        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &clock }) c->setVisible (! floated);
         if (floated) { floatB.setBounds (tbar.removeFromLeft (140)); tbar.removeFromLeft (12); }
         else
         {
-            for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
+            for (juce::TextButton* b : std::initializer_list<juce::TextButton*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
             floatB.setBounds (tbar.removeFromLeft (56));
             tbar.removeFromLeft (4);
             clock.setBounds (tbar.removeFromLeft (150));
@@ -746,6 +765,14 @@ public:
         tbar.removeFromLeft (4);
         clickB.setBounds (tbar.removeFromLeft (56));
         tbar.removeFromLeft (8);
+        const bool waiting = console.deck.punchWaiting();
+        for (auto* b : { &keepB, &discardB, &compareB }) b->setVisible (waiting);
+        if (waiting)
+        {
+            keepB.setBounds (tbar.removeFromLeft (86)); tbar.removeFromLeft (4);
+            discardB.setBounds (tbar.removeFromLeft (66)); tbar.removeFromLeft (4);
+            compareB.setBounds (tbar.removeFromLeft (70)); tbar.removeFromLeft (8);
+        }
         tbar.removeFromLeft (8);
         folderB.setBounds (tbar.removeFromLeft (110));
         tbar.removeFromLeft (8);
@@ -783,7 +810,17 @@ private:
     juce::Rectangle<int> deskArea, mainArea;
     juce::Slider masterFader;
     juce::TextButton settings { "Settings" }, latencyB { "Latency" }, addSection { "+ Section" };
-    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, consoleB { "Console" }, keysB { "Keys" }, clickB { "Click" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" }, fileB { "File" };
+    // a button with a right-click menu (the click itself doesn't toggle it)
+    struct MenuButton final : juce::TextButton
+    {
+        using juce::TextButton::TextButton;
+        std::function<void()> onMenu;
+        void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) { if (onMenu) onMenu(); return; } juce::TextButton::mouseDown (e); }
+        void mouseUp (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) return; juce::TextButton::mouseUp (e); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) return; juce::TextButton::mouseDrag (e); }
+    };
+    MenuButton punchB { "Punch" };
+    juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, consoleB { "Console" }, keysB { "Keys" }, clickB { "Click" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, keepB { "Keep punch" }, discardB { "Discard" }, compareB { "Compare" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" }, fileB { "File" };
     juce::File sessionFile;
     bool sessionNamed = false;   // opened, or saved under a name (until then, auto save keeps it in a dated folder)
     std::unique_ptr<juce::FileChooser> sessionChooser;
@@ -1684,6 +1721,7 @@ private:
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         reelView->reel().onBounceArea = [this] { bounce (true); };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
+        reelView->reel().onPunchMenu = [this] { punchMenu(); };
         reelView->onMachineChanged = [this] { console.commit(); };
         reelView->reel().onAlignTakes = [this] (std::vector<std::pair<TapeTrack*, Take*>> g) { alignTakes (std::move (g)); };
         reelView->reel().onDetectTempo = [this] (TapeTrack* tr, Take* t) { detectTempo (tr, t); };
@@ -2332,6 +2370,59 @@ private:
         updateTransport();
     }
 
+    // punch needs its points: without them it opens the reel to set them
+    void setPunch (bool on)
+    {
+        auto& t = console.deck.transport;
+        if (on && ! t.hasPunch())
+        {
+            t.punchOn = false;
+            punchB.setToggleState (false, juce::dontSendNotification);
+            flash ("Drag along the reel's punch bar (under the render bar) to set the punch-in and punch-out points");
+            showReel();
+            return;
+        }
+        t.punchOn = on;
+        updateTransport();
+        if (reelView != nullptr) reelView->repaint();
+    }
+
+    void punchMenu()
+    {
+        auto& d = console.deck;
+        auto& t = d.transport;
+        juce::PopupMenu m;
+        m.addItem ("Punch on", t.hasPunch(), t.punchOn.load(), [this] { setPunch (! console.deck.transport.punchOn.load()); });
+        m.addItem ("Punch points from the render range", t.hasArea() && ! d.isRecording(), false, [this]
+        {
+            auto& tt = console.deck.transport;
+            tt.punchOut = tt.loopEnd.load(); tt.punchIn = tt.loopStart.load(); tt.punchOn = true;
+            updateTransport(); if (reelView != nullptr) reelView->repaint();
+        });
+        m.addItem ("Clear the punch points", t.hasPunch() && ! d.isRecording(), false, [this]
+        {
+            auto& tt = console.deck.transport;
+            tt.punchOn = false; tt.punchIn = 0; tt.punchOut = 0;
+            updateTransport(); if (reelView != nullptr) reelView->repaint();
+        });
+        m.addSeparator();
+        juce::PopupMenu pre, post, fade;
+        for (int b : { 0, 1, 2, 4, 8 })
+            pre.addItem (b == 0 ? juce::String ("None: start at the punch-in point") : juce::String (b) + (b == 1 ? " bar" : " bars"), true, d.preRollBars.load() == b, [this, b] { console.deck.preRollBars = b; });
+        for (int b : { -1, 0, 1, 2, 4 })
+            post.addItem (b < 0 ? juce::String ("Keep rolling until I stop") : b == 0 ? juce::String ("Stop at the punch-out point") : juce::String (b) + (b == 1 ? " bar, then stop" : " bars, then stop"),
+                          true, d.postRollBars.load() == b, [this, b] { console.deck.postRollBars = b; });
+        for (double ms : { 5.0, 10.0, 20.0, 40.0 })
+            fade.addItem (juce::String ((int) ms) + " ms (alike) / " + juce::String ((int) (ms * 2.5)) + " ms (unlike)", true, std::abs (d.punchFadeMs.load() - ms) < 0.1, [this, ms] { console.deck.punchFadeMs = ms; });
+        m.addSubMenu ("Pre-roll", pre);
+        m.addSubMenu ("Post-roll", post);
+        m.addSubMenu ("Crossfades at the punch edges", fade);
+        m.addSeparator();
+        m.addItem ("Keep the punch", d.punchWaiting(), false, [this] { keepB.onClick(); });
+        m.addItem ("Discard the punch", d.punchWaiting(), false, [this] { discardB.onClick(); });
+        m.showMenuAsync (juce::PopupMenu::Options());
+    }
+
     void stopTape()
     {
         if (console.click.counting()) { console.click.cancelCountIn(); console.deck.abandonRecording(); updateStatus(); return; }
@@ -2348,6 +2439,13 @@ private:
         auto& click = console.click;
         if (click.counting()) return;
         auto& ph = HostPlayHead::get();
+        // punch from a stop: back up to the pre-roll before the punch-in point, so you hear the old part going in
+        if (console.deck.transport.punching() && ! console.deck.isRolling())
+        {
+            auto& t = console.deck.transport;
+            const double bar = t.sampleRate.load() * 60.0 / std::clamp (ph.bpm.load(), 20.0, 400.0) * ph.numerator.load() * 4.0 / std::max (1, ph.denominator.load());
+            console.deck.locate (std::max<int64_t> (0, t.punchIn.load() - (int64_t) (console.deck.preRollBars.load() * bar)));
+        }
         const auto count = click.when.load() != mdaw::Metronome::off && ! console.deck.isRolling()
                          ? click.countInLength (ph.bpm.load(), ph.numerator.load(), ph.denominator.load()) : 0;
         if (! console.deck.record (count == 0))
@@ -2383,6 +2481,20 @@ private:
         clickB.setColour (juce::TextButton::buttonColourId, console.click.when.load() != mdaw::Metronome::off ? juce::Colour (0xff3d6b8a) : juce::Colour (0xff2e3238));
         const bool rec = d.isRecording();
         loopB.setToggleState (d.transport.loopOn.load(), juce::dontSendNotification);
+        punchB.setToggleState (d.transport.punchOn.load(), juce::dontSendNotification);
+        d.prunePunch();   // an undo may have taken a waiting punch away
+        if (d.punchWaiting() != keepB.isVisible()) resized();
+        compareB.setToggleState (d.comparingPunch(), juce::dontSendNotification);
+        if (d.punchPassRecording() && d.postRollBars.load() >= 0)   // the post-roll is over: stop by itself
+        {
+            auto& ph = HostPlayHead::get();
+            const double bar = d.transport.sampleRate.load() * 60.0 / std::clamp (ph.bpm.load(), 20.0, 400.0) * ph.numerator.load() * 4.0 / std::max (1, ph.denominator.load());
+            if (d.transport.position.load() >= d.punchPassEnd() + (int64_t) (d.postRollBars.load() * bar))
+            {
+                stopTape();
+                flash ("Punch recorded: play it back, then Keep punch or Discard (Compare plays the old part)");
+            }
+        }
         blink = (blink + 1) % 30;
         recB.setColour (juce::TextButton::buttonColourId, rec ? (blink < 15 ? juce::Colour (0xffd0453a) : juce::Colour (0xff7a2a24)) : juce::Colour (0xff2e3238));
         playB.setColour (juce::TextButton::buttonColourId, d.isRolling() && ! rec ? juce::Colour (0xff3f8f5a) : juce::Colour (0xff2e3238));

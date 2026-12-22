@@ -108,6 +108,8 @@ set(MDAW_APP_SOURCES
     Source/app/ReelView.h
     Source/app/WaveEditor.h
     Source/app/Session.h
+    Source/app/PortablePath.h
+    Source/app/Vst3Find.h
     Source/app/TrackClipboard.h
     Source/app/Freeze.h
     Source/app/Render.h
@@ -155,6 +157,8 @@ function(mdaw_add_app target product bundle edition icon_dir)
         PRODUCT_NAME "${product}"
         COMPANY_NAME "uFx Audio"
         BUNDLE_ID ${bundle}
+        MICROPHONE_PERMISSION_ENABLED TRUE   # the Mac asks once; without this it records silence
+        MICROPHONE_PERMISSION_TEXT "${product} needs your audio inputs to record."
         VERSION ${PROJECT_VERSION}
         ${icon_args})
     target_sources(${target} PRIVATE ${MDAW_APP_SOURCES})

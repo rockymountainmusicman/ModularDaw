@@ -450,7 +450,7 @@ The app opens with a splash of the Modular DAW and uFx Audio logos; click it or 
 
 ## Installing on Windows
 
-Each GitHub build makes **ModularDAW-Setup** (under Actions, in the run's artifacts). It installs Modular DAW in Program Files with Start menu shortcuts, an optional desktop shortcut and an uninstaller under Apps. It also makes .mdaw sessions open in Modular DAW with a double-click. The C++ runtime is built into the programs, so nothing else needs installing.
+Each GitHub build makes **ModularDAW-Windows** (under Actions, in the run's artifacts). It installs Modular DAW in Program Files with Start menu shortcuts, an optional desktop shortcut and an uninstaller under Apps. It also makes .mdaw sessions open in Modular DAW with a double-click. The C++ runtime is built into the programs, so nothing else needs installing.
 
 Before installing, Setup runs the **System Check**, which is also on the Start menu as "Modular DAW System Check". In about 20 seconds it measures:
 
@@ -460,6 +460,13 @@ Before installing, Setup runs the **System Check**, which is also on the Start m
 
 It then checks the Windows settings that matter for audio: power plan, USB selective suspend, minimum processor state, processor scheduling and running on battery. It also gives tips on virus scanning and OneDrive. Every suggestion has an **Open** button for the right Windows page. Settings it can change itself have an **Apply** button, which asks first and keeps the old value, so **Undo** (or **Undo all**) puts it back, even later. **Make a restore point** saves a Windows restore point before you change anything. The report is saved as System Report.html in Documents\Modular DAW.
 
+## Installing on a Mac or on Linux
+
+- **Mac**: the *Build Mac* run makes **ModularDAW-Mac**, a `.pkg` for Intel and Apple Silicon (macOS 11 or later). It puts Modular DAW in Applications / uFx Audio, with a Desktop shortcut if you want one. It is not signed with an Apple developer account, so macOS blocks it the first time: open System Settings > Privacy & Security and click Open Anyway. The first time you record, macOS asks to use the microphone, which means any audio input.
+- **Linux**: the *Build* run makes **ModularDAW-Linux**. Unpack it and run `./install.sh` (`--uninstall` removes it). Built on Ubuntu 24.04 (needs glibc 2.39 or later).
+
+Sessions open on all three. A session folder holds its takes, IRs and NAM captures; VST3 plugins must be installed on the other computer, and are found there wherever they are.
+
 ## Swapping modules
 
 Click a module's tab (the small label at its top left with the arrow) to choose which module sits in that place: Console, Main output, Reel, Patchbay or Rack. The two swap places, and a module that was put away or in its own window comes back into the row.
@@ -467,6 +474,38 @@ Click a module's tab (the small label at its top left with the arrow) to choose 
 To move a module while it is docked, grab its tab or anywhere along its top rail (the rail lights up a little under the mouse) and drag it: drop it on the middle of another module and they swap places, near another module's left or right edge and it goes in beside it, into that row. The bars between modules drag to share the room and snap to a quarter, a third or a half when you let go. No module can be squeezed narrower than it can work at.
 
 The Main output stands at the right of the top row. Detach pops it out into its own window at the right edge of the screen, kept inside the screen so its title bar can always be grabbed (every window the app opens is kept that way), and Dock or closing the window puts it back.
+
+## Punch in and punch out
+
+Set the punch points on the reel's **PUNCH** bar, under the render bar. Drag along it to make the range, drag a red
+flag to move one point, or drag inside to move both. Alt drags freely off the beat. Shift I and Shift O set a point at
+the playhead, and double-clicking the bar turns punch on or off. The **Punch** key on the transport turns it on, and
+right-clicking it (or the punch bar) opens the punch menu.
+
+With punch on, **Rec** from a stop backs up by the pre-roll (2 bars unless you change it) and rolls. The armed tracks
+play what is already on tape up to the punch-in point, so you hear the old part going in. Between the points you hear
+and record the input, and after the punch-out point the old part plays again. The tape stops by itself after the
+post-roll (1 bar), or keeps rolling if you set that. Rec while the tape is already rolling punches in when it reaches
+the punch-in point, or at once if it is already inside the range. The click's count-in still works.
+
+**Nothing is committed until you approve it.** The punch goes onto the track as a new take over the old part (outlined
+in red), and the old takes are never touched. Three keys appear on the transport:
+- **Keep punch** makes it part of the track. Ctrl Z can still take it back.
+- **Discard** takes it away, so the track is exactly as it was.
+- **Compare** plays the old part in its place. Press it again to hear the punch.
+
+Recording again while a punch is waiting is a retake: the waiting punch is replaced.
+
+**Smart crossfades at the punch edges.** The whole pass is recorded, so each edge has room to crossfade. Within 15 ms
+of each punch point, the deck finds the spot where the new recording and the old part are most alike, and joins them
+there. How alike they are also picks the fade:
+- Alike (the same part played again, in phase) gets a short linear crossfade, 10 ms by default.
+- Unlike gets a longer equal-power one (2.5 times as long), so the level doesn't dip.
+- Into or out of silence gets only a 2 ms click guard.
+
+If you stop inside the range, the punch ends there with a short fade. The crossfade length (5, 10, 20 or 40 ms), the
+pre-roll and the post-roll are in the punch menu, and they are saved with the session along with the points. Punch
+applies to the tape tracks. MIDI tracks record as usual.
 
 ## Bypass and Auto gain on plugin windows
 

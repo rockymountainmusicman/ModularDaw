@@ -144,6 +144,24 @@ public:
                 const float* ch[1] = { in[0].l };
                 w->write (ch, n);
             }
+            if (punchRec.load())
+            {
+                // a punch: the old part plays up to the punch-in point and after the punch-out point, and you hear
+                // the input in between (the whole pass is recorded, so the edges have room for their crossfades)
+                if (active == nullptr || active->list->takes.empty())
+                {
+                    std::memset (out[0].l, 0, sizeof (float) * (size_t) n);
+                    std::memset (out[0].r, 0, sizeof (float) * (size_t) n);
+                }
+                else playTape (out, pos, n, lc);
+                const int64_t a = std::max (pos, punchFrom.load()), b = std::min (pos + n, punchTo.load());
+                if (b > a)
+                {
+                    std::memcpy (out[0].l + (a - pos), in[0].l + (a - pos), sizeof (float) * (size_t) (b - a));
+                    std::memcpy (out[0].r + (a - pos), in[0].r + (a - pos), sizeof (float) * (size_t) (b - a));
+                }
+                return;
+            }
             pass (in, out, n);
             return;
         }
@@ -153,7 +171,16 @@ public:
             pass (in, out, n);
             return;
         }
+        playTape (out, pos, n, lc);
+    }
 
+    // set by the deck for a punch recording: where the input goes onto tape (audio thread reads)
+    std::atomic<bool> punchRec { false };
+    std::atomic<int64_t> punchFrom { 0 }, punchTo { 0 };
+
+private:
+    void playTape (mdaw::StereoBuf* out, const int64_t pos, const int n, const LoopCache* lc)
+    {
         // playing: tape only, silence where nothing was recorded. Later takes play over earlier ones; inside a fade
         // the later take crossfades with whatever is under it. A stereo take (a 2-channel WAV, such as a rendered
         // instrument) plays its two sides; a mono one the same on both.
@@ -215,6 +242,7 @@ public:
         else std::memcpy (out[0].r, out[0].l, sizeof (float) * (size_t) n);
     }
 
+public:
     // the tape machine's transport delay (wow and flutter need a little), compensated by the console
     int latencySamples() const override { return transport.machine.load() > 0 ? tape::Colour::latency (transport.sampleRate.load()) : 0; }
 
@@ -250,6 +278,12 @@ public:
     {
         tracks = std::move (t);
         for (auto& r : tracks) r.track->beforeChange = [this] { remember(); };
+        // a punch on approval stays only while its track is still here
+        pendingPunch.erase (std::remove_if (pendingPunch.begin(), pendingPunch.end(), [this] (const PendingPunch& p)
+        {
+            for (auto& r : tracks) if (r.track == p.track) return false;
+            return true;
+        }), pendingPunch.end());
     }
     const std::vector<TrackRef>& trackList() const { return tracks; }
 
@@ -536,6 +570,9 @@ public:
         ensureFolder();
         const double sr = transport.sampleRate.load();
         const int64_t start = transport.position.load();
+        // a punch: only if the punch-out point is still ahead (a pass started inside the range punches in at once)
+        punchPass = transport.punching() && start < transport.punchOut.load();
+        if (punchPass) { discardPunch(); punchPassIn = std::max (start, transport.punchIn.load()); punchPassOut = transport.punchOut.load(); }
         for (auto& t : tracks)
         {
             if (! t.track->armed.load()) continue;
@@ -548,6 +585,7 @@ public:
             if (w == nullptr) continue;
             stream.release();   // the writer owns it now
             t.track->recordStart = start;
+            t.track->punchFrom = punchPassIn; t.track->punchTo = punchPassOut; t.track->punchRec = punchPass;
             files[t.track] = file;
             t.track->writer.store (new juce::AudioFormatWriter::ThreadedWriter (w.release(), io, 1 << 17));
         }
@@ -563,7 +601,8 @@ public:
         for (auto& t : tracks)
             if (auto* w = t.track->writer.exchange (nullptr)) done.push_back ({ t.track, w });
         waitForAudio();
-        for (auto& [track, w] : done) { delete w; files[track].deleteFile(); }
+        for (auto& [track, w] : done) { delete w; files[track].deleteFile(); track->punchRec = false; }
+        punchPass = false;
         for (auto& m : midiTracks) if (m.track->armed.load()) m.track->beginRecording();
     }
 
@@ -583,8 +622,14 @@ public:
         for (auto& [track, w] : done)
         {
             delete w;   // flushes and closes the file
-            addTake (*track, files[track], track->recordStart, recordLatency.load());
+            if (track->punchRec.load())
+            {
+                track->punchRec = false;
+                if (stopAt > punchPassIn) addPunchTake (*track, files[track], track->recordStart, recordLatency.load(), punchPassIn, std::min (stopAt, punchPassOut));
+            }
+            else addTake (*track, files[track], track->recordStart, recordLatency.load());
         }
+        punchPass = false;
         for (auto& m : midiTracks)
         {
             if (! m.track->armed.load()) continue;
@@ -593,6 +638,59 @@ public:
             if (auto clip = m.track->finishRecording (stopAt, juce::String (m.name) + " take " + juce::String (k))) m.track->add (clip);
         }
     }
+
+    // ---- punch in / punch out ----
+    // A punch recording lays only the punch range onto tape, as a new take over the old part, with a crossfade at each
+    // edge (smartEdge below). Until you keep it, it is on approval: Compare plays the old part instead, Discard takes the
+    // punch away again and leaves the track as it was, Keep makes it part of the track. Recording again while one is
+    // waiting is a retake: the waiting punch goes. The old takes are never changed either way.
+    struct PendingPunch { TapeTrack* track; Take* take; };
+    bool punchWaiting() const { return ! pendingPunch.empty(); }
+    const std::vector<PendingPunch>& pendingPunches() const { return pendingPunch; }
+    bool comparingPunch() const { return comparing; }
+
+    // the punch takes still on the tracks (a step back with undo can take one away)
+    void prunePunch()
+    {
+        pendingPunch.erase (std::remove_if (pendingPunch.begin(), pendingPunch.end(), [] (const PendingPunch& p) { return indexOf (*p.track, p.take) < 0; }),
+                            pendingPunch.end());
+        if (pendingPunch.empty()) comparing = false;
+    }
+
+    // play the old part (true) or the punch (false), to compare before keeping it
+    void comparePunch (bool hearOld)
+    {
+        prunePunch();
+        comparing = hearOld && ! pendingPunch.empty();
+        for (auto& p : pendingPunch) p.take->muted = comparing;
+    }
+    void keepPunch()
+    {
+        comparePunch (false);
+        pendingPunch.clear();
+    }
+    void discardPunch()
+    {
+        prunePunch();
+        if (pendingPunch.empty()) return;
+        auto gone = std::move (pendingPunch);
+        pendingPunch.clear(); comparing = false;
+        for (auto& p : gone) removeTake (*p.track, p.take);
+        endEdit();
+    }
+
+    // the crossfade length the punch edges use when the material either side is alike (the same part played again);
+    // unlike material gets a longer equal-power fade (x 2.5), and an edge into silence only a short click guard
+    std::atomic<double> punchFadeMs { 10.0 };
+    // Rec from a stop with punch on starts this many bars before the punch-in point; after the punch-out point the tape
+    // runs on this many bars and stops by itself (-1: it keeps rolling until you stop it)
+    std::atomic<int> preRollBars { 2 }, postRollBars { 1 };
+    bool punchPassRecording() const { return punchPass && isRecording(); }
+    int64_t punchPassEnd() const { return punchPassOut; }
+
+    // where the punch's edges went and how they were faded (for the reel and the tests)
+    struct EdgeChoice { int64_t at = 0, length = 0; int curve = 0; float match = 0; bool intoSilence = false; };
+    EdgeChoice lastIn, lastOut;
 
     // the clips' mute switch changes in place: remember first
     void toggleMute (MidiClip& c) { remember(); c.muted = ! c.muted.load(); }
@@ -690,6 +788,122 @@ private:
             auto f = folder.getChildFile (base + " take " + juce::String (k) + ".wav");
             if (! f.exists()) return f;
         }
+    }
+
+    bool punchPass = false, comparing = false;
+    int64_t punchPassIn = 0, punchPassOut = 0;
+    std::vector<PendingPunch> pendingPunch;
+
+    // the old part under a stretch of tape, as it plays (the takes in order, each over the ones before it), mono
+    std::vector<float> renderBase (const TakeList& list, int64_t from, int n) const
+    {
+        std::vector<float> out ((size_t) std::max (0, n), 0.0f), tmp ((size_t) std::max (0, n));
+        for (auto& t : list.takes)
+        {
+            const int64_t a = std::max (from, t->start), b = std::min (from + n, t->end());
+            if (b <= a || t->muted.load()) continue;
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (t->file.createInputStream().release(), true));
+            if (rd == nullptr) continue;
+            float* d[1] = { tmp.data() };
+            rd->read (d, 1, t->offset + (a - t->start), (int) (b - a));
+            for (int64_t p = a; p < b; ++p)
+            {
+                const float g = t->gainAt (p);
+                auto& o = out[(size_t) (p - from)];
+                o = o * (1.0f - g) + tmp[(size_t) (p - a)] * g * t->gain;
+            }
+        }
+        return out;
+    }
+
+    // The crossfade at one edge of a punch. Around the punch point (+/- 15 ms) it looks for the place where the new
+    // recording and the old part are most alike, so the join is least audible, and fades there. How alike they are
+    // there also sets the fade: alike (the same part played again, in phase) gets a short linear crossfade; unlike gets a
+    // longer equal-power one so the level doesn't dip; into or out of silence gets only a 2 ms click guard.
+    EdgeChoice smartEdge (const TakeList& base, const std::vector<float>& rec, int64_t recFrom, int64_t edge) const
+    {
+        const double sr = transport.sampleRate.load();
+        const int search = (int) (0.015 * sr), win = std::max (32, (int) (0.010 * sr)), hop = std::max (1, (int) (sr / 6000.0));
+        const int64_t from = edge - search - win;
+        const int span = 2 * (search + win);
+        const auto old = renderBase (base, from, span);
+        auto newAt = [&] (int64_t p) { const int64_t k = p - recFrom; return k >= 0 && k < (int64_t) rec.size() ? rec[(size_t) k] : 0.0f; };
+        double oldE = 0, newE = 0;
+        for (int i = 0; i < span; ++i) { oldE += (double) old[(size_t) i] * old[(size_t) i]; const float y = newAt (from + i); newE += (double) y * y; }
+        EdgeChoice c;
+        c.at = edge;
+        const double quiet = 1.0e-7 * span;   // about -70 dBFS
+        if (oldE < quiet || newE < quiet)
+        {
+            c.length = std::max<int64_t> (16, (int64_t) (0.002 * sr)); c.curve = 1; c.intoSilence = true;
+            return c;
+        }
+        double best = 1.0e300, bestCorr = 0;
+        for (int d = -search; d <= search; d += hop)
+        {
+            double diff = 0, xy = 0, xx = 0, yy = 0;
+            for (int i = -win / 2; i < win / 2; i += 2)
+            {
+                const int64_t p = edge + d + i;
+                const float x = old[(size_t) (p - from)], y = newAt (p);
+                diff += (double) (x - y) * (x - y); xy += (double) x * y; xx += (double) x * x; yy += (double) y * y;
+            }
+            const double norm = diff / std::max (1.0e-12, xx + yy);
+            const double cost = norm + 0.15 * std::abs ((double) d) / search;   // a little pull towards the point you set
+            if (cost < best) { best = cost; c.at = edge + d; bestCorr = xy / std::sqrt (std::max (1.0e-24, xx * yy)); }
+        }
+        c.match = (float) bestCorr;
+        const double ms = punchFadeMs.load();
+        if (bestCorr > 0.6) { c.length = (int64_t) (ms * 0.001 * sr); c.curve = 1; }
+        else { c.length = (int64_t) (ms * 2.5 * 0.001 * sr); c.curve = 0; }
+        c.length = std::max<int64_t> (16, c.length);
+        return c;
+    }
+
+    // the punch take: the recording, cut to the punch range with its crossfades, laid over the old part on approval
+    void addPunchTake (TapeTrack& track, const juce::File& file, int64_t start, int64_t early, int64_t in, int64_t out)
+    {
+        auto reader = openReader (file);
+        if (reader == nullptr) return;
+        const int64_t fileStartPos = start - std::max<int64_t> (0, early);   // where file sample 0 sits on the tape
+        const int64_t fileLen = reader->lengthInSamples;
+        const double sr = transport.sampleRate.load();
+        const int64_t margin = (int64_t) (0.05 * sr);
+        // the recording around each edge, to compare with the old part
+        auto readRec = [&] (int64_t from, int n)
+        {
+            std::vector<float> v ((size_t) n, 0.0f);
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (file.createInputStream().release(), true));
+            const int64_t k0 = std::max<int64_t> (0, from - fileStartPos), k1 = std::min (fileLen, from + n - fileStartPos);
+            if (rd != nullptr && k1 > k0) { float* d[1] = { v.data() + (k0 - (from - fileStartPos)) }; rd->read (d, 1, k0, (int) (k1 - k0)); }
+            return v;
+        };
+        const auto& base = *track.takes;
+        const auto recIn = readRec (in - margin, (int) (2 * margin));
+        lastIn = smartEdge (base, recIn, in - margin, in);
+        EdgeChoice cOut;
+        const bool cutShort = out < punchPassOut;   // stopped inside the range: no recording past the end to fade over
+        if (! cutShort) { const auto recOut = readRec (out - margin, (int) (2 * margin)); cOut = smartEdge (base, recOut, out - margin, out); }
+        else { cOut.at = out; cOut.length = std::max<int64_t> (16, (int64_t) (0.005 * sr)); cOut.curve = 1; }
+        lastOut = cOut;
+
+        auto take = std::make_shared<Take>();
+        take->file = file; take->fileLength = fileLen;
+        const int64_t recStart = std::max<int64_t> (0, fileStartPos), recEnd = fileStartPos + fileLen;
+        const int64_t a = std::clamp<int64_t> (lastIn.at - lastIn.length / 2, recStart, recEnd);
+        const int64_t b = std::clamp<int64_t> (cOut.at + (cutShort ? 0 : cOut.length / 2), a, recEnd);
+        if (b - a < 64) { return; }
+        take->start = a; take->offset = a - fileStartPos; take->length = b - a;
+        take->fadeIn = std::min (lastIn.at + lastIn.length / 2 - a, take->length / 2);
+        take->fadeOut = std::min (cOut.length, take->length / 2);
+        take->fadeInCurve = lastIn.curve; take->fadeOutCurve = cOut.curve;
+        take->reader = std::move (reader);
+        auto list = std::make_shared<TakeList> (*track.takes);
+        list->takes.push_back (take);
+        track.publish (list);
+        pendingPunch.push_back ({ &track, take.get() });
     }
 
     std::vector<Snapshot> undoStack, redoStack;

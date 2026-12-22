@@ -1073,6 +1073,25 @@ static void masterInsert (const juce::File& dir)
     CHECK (d.masterRack->units()[0] != nullptr && d.masterRack->units()[0]->bypassed.load(), "master plugin back from the session");
 }
 
+// the punch points and their settings come back with the session
+static void punchSettings (const juce::File& dir)
+{
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("punch").getChildFile ("Session.mdaw");
+    {
+        Console c;
+        c.deck.transport.punchIn = 48000; c.deck.transport.punchOut = 96000; c.deck.transport.punchOn = true;
+        c.deck.preRollBars = 4; c.deck.postRollBars = -1; c.deck.punchFadeMs = 20.0;
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console c; juce::StringArray warnings;
+    CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    auto& t = c.deck.transport;
+    CHECK (t.punchIn.load() == 48000 && t.punchOut.load() == 96000 && t.punchOn.load(), "punch points back from the session");
+    CHECK (c.deck.preRollBars.load() == 4 && c.deck.postRollBars.load() == -1 && std::abs (c.deck.punchFadeMs.load() - 20.0) < 1e-6, "punch settings back");
+}
+
 // Auto gain on a unit's window: a plugin that adds 12 dB comes back to the input's loudness, it doesn't move through
 // silence, it is off by default, and it comes back with the session
 static void autoGain (const juce::File& dir)
@@ -1682,6 +1701,27 @@ static void fiveHundredAndTape (const juce::File& dir)
     std::printf ("lunchbox and tape: modules, machines, patching and sessions checked\n");
 }
 
+// a session or plugin that comes from another system: Windows file names on Mac and Linux, and a VST3 kept somewhere else
+static void otherSystems (const juce::File& dir)
+{
+    const auto reel = dir.getChildFile ("Reel other"); reel.createDirectory();
+    const auto take = reel.getChildFile ("Lead take 1.wav"); take.replaceWithText ("x");
+    CHECK (portable::stored (take, dir) == "Reel other/Lead take 1.wav", "stored with forward slashes: %s", portable::stored (take, dir).toRawUTF8());
+    CHECK (portable::find (dir, "Reel other/Lead take 1.wav") == take, "found from a Mac or Linux session");
+    CHECK (portable::find (dir, "Reel other\\Lead take 1.wav") == take, "found from a Windows session");
+
+    juce::VST3PluginFormat vst3; juce::OwnedArray<juce::PluginDescription> found;
+    vst3.findAllTypesForFile (found, MDAW_TEST_SYNTH);
+    if (found.isEmpty()) return;
+    auto d = *found[0];
+    d.fileOrIdentifier = "C:\\Program Files\\Common Files\\VST3\\Gone\\" + juce::File (MDAW_TEST_SYNTH).getFileName();
+    auto installed = [] { return juce::StringArray (MDAW_TEST_SYNTH); };
+    CHECK (vst3find::isThere (vst3find::resolve (d, {}, vst3, installed)), "a VST3 that moved is found where it is installed");
+    CHECK (vst3find::resolve (d, { *found[0] }, vst3, [] { return juce::StringArray(); }).fileOrIdentifier == found[0]->fileOrIdentifier, "or in the known list");
+    auto other = d; other.uniqueId = 1; other.name = "Another";
+    CHECK (! vst3find::isThere (vst3find::resolve (other, { *found[0] }, vst3, installed)), "a different plugin is not taken for it");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -1772,12 +1812,14 @@ int main()
     renderInstrument (dir);
     consoleUndo (take);
     latencyCorrection (dir);
+    otherSystems (dir);
     dir.deleteRecursively();
     routing();
     rackLoop();
     joinClips();
     dynamoInsert (dir);
     autoGain (dir);
+    punchSettings (dir);
     raqInsert (dir);
     clickTrack();
     soloEverywhere();

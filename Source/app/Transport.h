@@ -23,6 +23,13 @@ struct Transport
     bool hasArea() const { return loopEnd.load() > loopStart.load(); }
     bool looping() const { return loopOn.load() && state.load() == playing && hasArea(); }
 
+    // punch in / punch out, in samples: while punchOn, a recording only goes onto tape between punchIn and punchOut.
+    // Before and after it the armed tracks play what is already on tape, so you hear the old part up to the punch.
+    std::atomic<bool> punchOn { false };
+    std::atomic<int64_t> punchIn { 0 }, punchOut { 0 };
+    bool hasPunch() const { return punchOut.load() > punchIn.load(); }
+    bool punching() const { return punchOn.load() && hasPunch(); }
+
     // audio thread: how much of a block of n can run before the loop end (n if the block does not cross it)
     int untilLoopEnd (int n) const
     {

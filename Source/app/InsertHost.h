@@ -2,6 +2,8 @@
 
 #include "DarkTitle.h"
 #include "Edition.h"
+#include "PortablePath.h"
+#include "Vst3Find.h"
 
 // Loads VST3 plugins, NAM captures and IRs into insert slots, and shows their editors and settings.
 // Plugins you have loaded once are remembered (AppData/uFx Audio/Modular DAW/plugins.xml) and listed in the slot menu.
@@ -141,6 +143,9 @@ public:
     {
         juce::PluginDescription d;
         if (auto* dx = x.getChildByName ("PLUGIN")) d.loadFromXml (*dx);
+        // moved since (for example into the uFx Audio folder), or the session comes from another computer: find it here
+        juce::VST3PluginFormat vst3;
+        d = vst3find::resolve (d, known.getTypes(), vst3, [&] { return vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false); });
         auto inst = formats.createPluginInstance (d, sr, block, err);
         if (inst == nullptr) { err = d.name + " (VST3): " + err; return nullptr; }
         juce::MemoryBlock state;
@@ -182,7 +187,7 @@ public:
             assets.createDirectory();
             auto copy = assets.getChildFile (u.file().getFileName());
             if (u.file() != copy && ! copy.existsAsFile()) u.file().copyFileTo (copy);
-            x->setAttribute ("file", (copy.existsAsFile() ? copy : u.file()).getRelativePathFrom (sessionDir));
+            x->setAttribute ("file", portable::stored (copy.existsAsFile() ? copy : u.file(), sessionDir));
         }
         return x;
     }
@@ -205,7 +210,7 @@ public:
         }
         else
         {
-            const auto f = sessionDir.getChildFile (x.getStringAttribute ("file"));
+            const auto f = portable::find (sessionDir, x.getStringAttribute ("file"));
             if (! f.existsAsFile()) return f.getFileName() + " (" + kind + "): file not found";
             if (kind == "IR") unit = std::make_shared<IrUnit> (f);
             else
@@ -303,7 +308,7 @@ private:
     void chooseVst3File (std::function<void (const juce::PluginDescription&)> then)
     {
         auto start = lastFolder.count ("vst3") ? lastFolder["vst3"]
-                                               : juce::File::getSpecialLocation (juce::File::globalApplicationsDirectory).getChildFile ("Common Files/VST3");
+                                               : vst3find::usualFolder();
         chooser = std::make_unique<juce::FileChooser> ("Choose a VST3 plugin", start, "*.vst3");
         const int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                         | juce::FileBrowserComponent::canSelectDirectories;

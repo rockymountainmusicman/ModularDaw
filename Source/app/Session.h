@@ -1,4 +1,5 @@
 #pragma once
+#include "PortablePath.h"
 #include <map>
 
 // Sessions: one folder per session, with Session.mdaw (XML), Reel 1 (the takes) and Assets (copies of NAM and IR files).
@@ -131,17 +132,23 @@ namespace session
     {
         auto rootPtr = std::make_unique<juce::XmlElement> ("ModularDawSession");
         auto& root = *rootPtr;
-        auto path = [&] (const juce::File& f) { return live != nullptr ? f.getFullPathName() : f.getRelativePathFrom (dir); };
+        auto path = [&] (const juce::File& f) { return live != nullptr ? f.getFullPathName() : portable::stored (f, dir); };
         root.setAttribute ("version", 1);
         if (live == nullptr)
         {
             root.setAttribute ("sampleRate", c.deck.transport.sampleRate.load());
             root.setAttribute ("position", juce::String (c.deck.transport.position.load()));
-            root.setAttribute ("reel", c.deck.reelFolder().getRelativePathFrom (dir));
+            root.setAttribute ("reel", portable::stored (c.deck.reelFolder(), dir));
             root.setAttribute ("loopStart", juce::String (c.deck.transport.loopStart.load()));
             root.setAttribute ("loopEnd", juce::String (c.deck.transport.loopEnd.load()));
             root.setAttribute ("loopOn", c.deck.transport.loopOn.load());
+            root.setAttribute ("punchIn", juce::String (c.deck.transport.punchIn.load()));
+            root.setAttribute ("punchOut", juce::String (c.deck.transport.punchOut.load()));
+            root.setAttribute ("punchOn", c.deck.transport.punchOn.load());
         }
+        root.setAttribute ("punchPreRoll", c.deck.preRollBars.load());
+        root.setAttribute ("punchPostRoll", c.deck.postRollBars.load());
+        root.setAttribute ("punchFadeMs", c.deck.punchFadeMs.load());
         root.setAttribute ("bpm", HostPlayHead::get().bpm.load());
         root.setAttribute ("tapeMachine", c.deck.transport.machine.load());
         root.setAttribute ("console", c.model);
@@ -168,7 +175,7 @@ namespace session
                 for (auto& t : ch.tape->takes->takes)
                 {
                     auto* tx = cx->createNewChildElement ("Take");
-                    tx->setAttribute ("file", t->file.getRelativePathFrom (dir));
+                    tx->setAttribute ("file", portable::stored (t->file, dir));
                     tx->setAttribute ("start", juce::String (t->start)); tx->setAttribute ("offset", juce::String (t->offset));
                     tx->setAttribute ("length", juce::String (t->length));
                     tx->setAttribute ("fadeIn", juce::String (t->fadeIn)); tx->setAttribute ("fadeOut", juce::String (t->fadeOut));
@@ -280,7 +287,7 @@ namespace session
             for (auto* name : { "file", "frozen" })
                 if (e.hasAttribute (name))
                 {
-                    const auto f = oldDir.getChildFile (e.getStringAttribute (name));
+                    const auto f = portable::find (oldDir, e.getStringAttribute (name));
                     if (! f.isAChildOf (oldDir)) e.setAttribute (name, f.getFullPathName());
                 }
             for (auto* child : e.getChildIterator()) fix (*child);
@@ -331,7 +338,7 @@ namespace session
             for (auto* name : { "file", "frozen" })
                 if (e.hasAttribute (name) && ok)
                 {
-                    const auto from = oldDir.getChildFile (e.getStringAttribute (name));
+                    const auto from = portable::find (oldDir, e.getStringAttribute (name));
                     if (! from.existsAsFile()) continue;   // already missing: the session says so when it opens
                     auto it = done.find (from.getFullPathName());
                     if (it == done.end())
@@ -403,7 +410,7 @@ namespace session
                 if (k >= (int) sec.channels.size()) break;
                 auto& ch = sec.channels[(size_t) k++];
                 ch.label = cx->getStringAttribute ("name").toStdString();
-                if (build && cx->hasAttribute ("frozen")) frozen.push_back ({ { Console::FreezeRef::channel, channelIndex }, dir.getChildFile (cx->getStringAttribute ("frozen")) });
+                if (build && cx->hasAttribute ("frozen")) frozen.push_back ({ { Console::FreezeRef::channel, channelIndex }, portable::find (dir, cx->getStringAttribute ("frozen")) });
                 ++channelIndex;
                 readStrip (ch, *cx);
                 readFader (ch, *cx);
@@ -413,7 +420,7 @@ namespace session
                 auto list = std::make_shared<TakeList>();
                 for (auto* tx : cx->getChildWithTagNameIterator ("Take"))
                 {
-                    const auto f = dir.getChildFile (tx->getStringAttribute ("file"));
+                    const auto f = portable::find (dir, tx->getStringAttribute ("file"));
                     auto t = c.deck.restoreTake (f, tx->getStringAttribute ("start").getLargeIntValue(), tx->getStringAttribute ("offset").getLargeIntValue(),
                                                  tx->getStringAttribute ("length").getLargeIntValue(), tx->getStringAttribute ("fadeIn").getLargeIntValue(),
                                                  tx->getStringAttribute ("fadeOut").getLargeIntValue(), tx->getBoolAttribute ("muted"));
@@ -445,7 +452,7 @@ namespace session
             restoreInserts (*b.rack, host, dir, *bx, warnings, live);
             if (build && bx->hasAttribute ("frozen"))
             {
-                const auto f = dir.getChildFile (bx->getStringAttribute ("frozen"));
+                const auto f = portable::find (dir, bx->getStringAttribute ("frozen"));
                 if (! BusRender::freeze (c, bi, f)) warnings.add (f.getFileName() + ": frozen render not found, the bus plays live");
             }
         }
@@ -461,7 +468,7 @@ namespace session
             t.name = ix->getStringAttribute ("name").toStdString();
             t.src->listening = ix->getBoolAttribute ("listening", true);
             if (build && ix->hasAttribute ("frozen"))
-                frozen.push_back ({ { Console::FreezeRef::instrument, ti }, dir.getChildFile (ix->getStringAttribute ("frozen")) });
+                frozen.push_back ({ { Console::FreezeRef::instrument, ti }, portable::find (dir, ix->getStringAttribute ("frozen")) });
             if (live == nullptr)
             {
                 auto clips = std::make_shared<ClipList>();
@@ -556,7 +563,14 @@ namespace session
         c.deck.transport.loopEnd = std::max<int64_t> (0, root->getStringAttribute ("loopEnd").getLargeIntValue());
         c.deck.transport.loopStart = std::clamp<int64_t> (root->getStringAttribute ("loopStart").getLargeIntValue(), 0, c.deck.transport.loopEnd.load());
         c.deck.transport.loopOn = root->getBoolAttribute ("loopOn") && c.deck.transport.hasArea();
-        c.deck.setFolder (dir.getChildFile (root->getStringAttribute ("reel", "Reel 1")));
+        c.deck.transport.punchOn = false;
+        c.deck.transport.punchOut = std::max<int64_t> (0, root->getStringAttribute ("punchOut").getLargeIntValue());
+        c.deck.transport.punchIn = std::clamp<int64_t> (root->getStringAttribute ("punchIn").getLargeIntValue(), 0, c.deck.transport.punchOut.load());
+        c.deck.transport.punchOn = root->getBoolAttribute ("punchOn") && c.deck.transport.hasPunch();
+        c.deck.preRollBars = std::clamp (root->getIntAttribute ("punchPreRoll", 2), 0, 8);
+        c.deck.postRollBars = std::clamp (root->getIntAttribute ("punchPostRoll", 1), -1, 8);
+        c.deck.punchFadeMs = std::clamp (root->getDoubleAttribute ("punchFadeMs", 10.0), 1.0, 100.0);
+        c.deck.setFolder (portable::find (dir, root->getStringAttribute ("reel", "Reel 1")));
         c.deck.locate (root->getStringAttribute ("position").getLargeIntValue());
         c.deck.clearHistory();   // opening a session is not a step to undo
         const double savedRate = root->getDoubleAttribute ("sampleRate");
