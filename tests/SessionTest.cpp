@@ -590,7 +590,7 @@ static void outboard (const juce::File& dir)
 // and the track comes back from a session with its plugin
 static void instruments (const juce::File& dir)
 {
-    juce::AudioPluginFormatManager fm; fm.addDefaultFormats();
+    juce::AudioPluginFormatManager fm; juce::addDefaultFormatsToManager (fm);
     juce::OwnedArray<juce::PluginDescription> found;
     for (auto* f : fm.getFormats()) f->findAllTypesForFile (found, MDAW_TEST_SYNTH);
     CHECK (found.size() == 1, "test synth found at %s", MDAW_TEST_SYNTH);
@@ -646,7 +646,7 @@ static void instruments (const juce::File& dir)
 // and clips survive sessions and MIDI files
 static void midiClips (const juce::File& dir)
 {
-    juce::AudioPluginFormatManager fm; fm.addDefaultFormats();
+    juce::AudioPluginFormatManager fm; juce::addDefaultFormatsToManager (fm);
     juce::OwnedArray<juce::PluginDescription> found;
     for (auto* f : fm.getFormats()) f->findAllTypesForFile (found, MDAW_TEST_SYNTH);
     if (found.isEmpty()) return;
