@@ -53,6 +53,66 @@ static float allLevel (Console& c)
 
 // solo on every channel, in every section and on instruments sounds like muting all the others; soloing an aux bus
 // keeps the tracks that feed it (by send or by cord) and silences the rest; a soloed track keeps its buses
+// a device input is heard only on an armed track (or DIR), so the routing tests arm every channel
+static void armAll (Console& c) { for (auto& s : c.sections) for (auto& ch : s.channels) ch.tape->armed = true; }
+
+// input monitoring: an unarmed input is silent, REC hears it through the console, DIR hears it before the console
+// (and not through it), HW Mon silences both, and a source patched into the In jack always passes
+static void inputMonitoring()
+{
+    constexpr int N = 256;
+    Console c;
+    c.engine.prepare (48000.0, N);
+    auto& ch = c.sections[0].channels[0];
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::fill (ins[0].begin(), ins[0].end(), 0.5f);
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    auto run = [&] (bool direct)
+    {
+        c.commit();
+        for (int k = 0; k < 40; ++k)
+        {
+            c.engine.process (in.data(), (int) in.size(), out, 2, N);
+            if (direct) c.directMonitor (in.data(), (int) in.size(), out, 2, N, 48000.0);
+            c.engine.collectGarbage(); c.collect();
+        }
+        return std::abs (l[N - 1]) + std::abs (r[N - 1]);
+    };
+    const float idle = run (true);
+    CHECK (idle < 1e-6f, "an unarmed input is silent (%g)", idle);
+    ch.tape->armed = true;
+    const float armed = run (true);
+    CHECK (armed > 1e-3f, "REC: the armed input is heard through the console (%g)", armed);
+    ch.dsp->faderDb = -90.0f;
+    ch.tape->direct = true;
+    const float viaConsole = run (false);
+    const float direct = run (true);
+    CHECK (viaConsole < 1e-6f, "DIR: the console passes none of it, so it isn't heard twice (%g)", viaConsole);
+    CHECK (std::abs (l[N - 1] - 0.5f) < 1e-6f && std::abs (r[N - 1] - 0.5f) < 1e-6f,
+           "DIR: the input reaches both monitor outs at unity, past the fader that is down (%g)", direct);
+    ch.tape->armed = false;
+    CHECK (std::abs (run (true) - 1.0f) < 1e-6f, "DIR is heard without REC as well");
+    c.deck.transport.interfaceMonitor = true;
+    ch.tape->armed = true;
+    const float hw = run (true);
+    CHECK (hw < 1e-6f, "HW Mon: the DAW passes no input at all (%g)", hw);
+    c.deck.transport.interfaceMonitor = false;
+    ch.tape->direct = false;
+    ch.tape->armed = false;
+    ch.dsp->faderDb = 0.0f;
+    // something patched into In 1 other than a device input (an instrument here) passes unarmed
+    CHECK (c.addOutboard(), "a rack unit");
+    CHECK (c.bay.patch ({ { mdaw::Jack::top, c.outboard[0].pair }, { mdaw::Jack::bottom, ch.inPair } }), "Rack 1 into Tape 1");
+    c.bay.apply();
+    c.updateMonitoring();
+    CHECK (! ch.tape->liveInput.load(), "Tape 1 no longer carries a device input");
+    c.bay.unpatch ({ mdaw::Jack::top, c.outboard[0].pair }, { mdaw::Jack::bottom, ch.inPair });
+    c.bay.apply();
+    c.updateMonitoring();
+    CHECK (ch.tape->liveInput.load(), "unpatched: device input 1 again");
+}
+
 static void soloEverywhere()
 {
     Console c;
@@ -60,6 +120,7 @@ static void soloEverywhere()
     c.addSection ("More", 4);
     c.addBus(); c.addBus();
     c.addInstrument();
+    armAll (c);
     std::vector<mdaw::PlainChannel*> tracks;
     for (auto& s : c.sections) for (auto& ch : s.channels) tracks.push_back (ch.dsp.get());
     for (auto& i : c.instruments) tracks.push_back (i.dsp.get());
@@ -215,6 +276,7 @@ static void rackLoop()
     Console c;
     c.engine.prepare (48000.0, 256);
     auto& ch = c.sections[0].channels[0];
+    armAll (c);
     const float dry = outLevel (c);
     CHECK (dry > 1e-3f, "channel 1 is heard (%g)", dry);
     CHECK (c.addOutboard(), "a rack unit");
@@ -239,6 +301,7 @@ static void routing()
     Console c;
     c.engine.prepare (48000.0, 256);
     auto& ch = c.sections[0].channels[0];
+    armAll (c);
     ch.dsp->faderDb = -90.0f;
     const float silent = outLevel (c);
     CHECK (silent < 1e-6f, "fader down, no sends: silent (%g)", silent);
@@ -265,6 +328,7 @@ static void routing()
     {   // SENDS ONLY: out of the mix, still on its aux sends (post fader too)
         Console d;
         d.engine.prepare (48000.0, 256);
+        armAll (d);
         auto& k = d.sections[0].channels[0];
         const float full = outLevel (d);
         CHECK (d.addBus(), "a bus");
@@ -284,6 +348,7 @@ static void routing()
     // muted by a track solo, only by another bus's
     Console s;
     s.engine.prepare (48000.0, 256);
+    armAll (s);
     auto& one = s.sections[0].channels[0];
     const float live = outLevel (s);
     s.sections[0].channels[1].dsp->setSolo (true);
@@ -1860,6 +1925,7 @@ int main()
     raqInsert (dir);
     ultimateInsert (dir);
     clickTrack();
+    inputMonitoring();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
     return fails ? 1 : 0;

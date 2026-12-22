@@ -55,7 +55,7 @@ int main()
         const int64_t pos = deck.transport.position;
         input (pos, 9.0f);   // live input must not be heard on a playing track
         block (b);
-        for (int i = 0; i < N; ++i) errB = std::max (errB, std::abs ((double) ol[i] - il[i]));   // B has nothing: passes input
+        for (int i = 0; i < N; ++i) errB = std::max (errB, std::abs ((double) ol[i]));   // B has nothing and isn't armed: silent
         block (a);
         for (int i = 0; i < N; ++i)
         {

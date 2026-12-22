@@ -453,6 +453,24 @@ public:
         punchB.onClick = [this] { setPunch (punchB.getToggleState()); };
         punchB.onMenu = [this] { punchMenu(); };
         addAndMakeVisible (punchB);
+        // where the input is monitored: through the DAW (the REC and DIR keys on each strip) or on the interface
+        monB.setClickingTogglesState (true);
+        monB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6fb0));
+        monB.setTooltip ("HW Mon: you monitor on the audio interface (its own direct monitor or monitor mix knob, under 1 ms). "
+                         "The DAW then passes no input at all, so you don't hear yourself twice; armed tracks still record. "
+                         "Off: you hear an input through the DAW when its track is armed (REC) or on DIR.");
+        monB.setToggleState (loadInterfaceMonitor(), juce::dontSendNotification);
+        console.deck.transport.interfaceMonitor = monB.getToggleState();
+        monB.onClick = [this]
+        {
+            const bool on = monB.getToggleState();
+            console.deck.transport.interfaceMonitor = on;
+            monitorFile().getParentDirectory().createDirectory();
+            monitorFile().replaceWithText (on ? "interface" : "daw");
+            flash (on ? "Monitoring on the interface: the DAW passes no input (armed tracks still record)"
+                      : "Monitoring through the DAW: armed (REC) and DIR inputs are heard");
+        };
+        addAndMakeVisible (monB);
         keepB.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff3f8f5a));
         keepB.setTooltip ("Keep the punch: it becomes part of the track (Ctrl Z still takes it back)");
         keepB.onClick = [this] { console.deck.keepPunch(); flash ("Punch kept"); updateTransport(); resized(); };
@@ -751,11 +769,11 @@ public:
     void layoutTransport (juce::Rectangle<int> tbar)
     {
         const bool floated = transportFloating();
-        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &clock }) c->setVisible (! floated);
+        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &monB, &clock }) c->setVisible (! floated);
         if (floated) { floatB.setBounds (tbar.removeFromLeft (140)); tbar.removeFromLeft (12); }
         else
         {
-            for (juce::TextButton* b : std::initializer_list<juce::TextButton*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
+            for (juce::TextButton* b : std::initializer_list<juce::TextButton*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &monB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
             floatB.setBounds (tbar.removeFromLeft (56));
             tbar.removeFromLeft (4);
             clock.setBounds (tbar.removeFromLeft (150));
@@ -820,6 +838,7 @@ private:
         void mouseDrag (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) return; juce::TextButton::mouseDrag (e); }
     };
     MenuButton punchB { "Punch" };
+    juce::TextButton monB { "HW Mon" };
     juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, consoleB { "Console" }, keysB { "Keys" }, clickB { "Click" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, keepB { "Keep punch" }, discardB { "Discard" }, compareB { "Compare" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" }, fileB { "File" };
     juce::File sessionFile;
     bool sessionNamed = false;   // opened, or saved under a name (until then, auto save keeps it in a dated folder)
@@ -3112,6 +3131,7 @@ private:
                 for (int k = 0; k < numIn; ++k) ins[(size_t) k] = in[k] != nullptr ? in[k] + done : nullptr;
                 for (int k = 0; k < numOut; ++k) outs[(size_t) k] = out[k] != nullptr ? out[k] + done : nullptr;
                 console.engine.process (ins.data(), numIn, outs.data(), numOut, c);
+                console.directMonitor (ins.data(), numIn, outs.data(), numOut, c, t.sampleRate.load());
                 if (click.countIn (outs.data(), numOut, c, bpm, num, den)) t.state = Transport::recording;
                 t.advance (c);
                 done += c;
@@ -3119,6 +3139,7 @@ private:
             }
             const int64_t at = t.position.load();
             console.engine.process (ins.data(), numIn, outs.data(), numOut, part);
+            console.directMonitor (ins.data(), numIn, outs.data(), numOut, part, t.sampleRate.load());
             click.process (outs.data(), numOut, part, at, t.state.load(), bpm, num, den);
             t.advance (part);
             t.wrapLoop (at);
@@ -3145,7 +3166,7 @@ private:
         console.collect();
         updateTransport();
         frame->tick();
-        if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); }   // sends and cords decide which buses a solo keeps
+        if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); console.updateMonitoring(); }   // sends and cords decide which buses a solo keeps
         if (midiScan % 15 == 0) console.deck.recordLatency = roundTrip() + console.engine.latency();
         if (probing && probe.finished()) loopbackDone();
         updateStatus();
@@ -3188,6 +3209,9 @@ private:
     juce::TextButton zoomOut { "A-" }, zoomIn { "A+" }, loupeB { "Loupe" }, layoutB { "Layout" };
     Loupe loupe;
     juce::Label zoomLabel;
+
+    static juce::File monitorFile() { return stateFile().getSiblingFile ("monitoring.txt"); }
+    static bool loadInterfaceMonitor() { return monitorFile().loadFileAsString().trim() == "interface"; }
 
     static juce::File zoomFile() { return stateFile().getSiblingFile ("zoom.txt"); }
     static float loadZoom() { const auto t = zoomFile().loadFileAsString().trim(); return t.isEmpty() ? 1.0f : t.getFloatValue(); }

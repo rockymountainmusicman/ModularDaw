@@ -26,6 +26,10 @@ struct Transport
     // punch in / punch out, in samples: while punchOn, a recording only goes onto tape between punchIn and punchOut.
     // Before and after it the armed tracks play what is already on tape, so you hear the old part up to the punch.
     std::atomic<bool> punchOn { false };
+
+    // monitoring on the audio interface (its own direct monitor knob): the console passes no device input at all, so
+    // nothing is heard twice; armed tracks still record (HW Mon key on the transport)
+    std::atomic<bool> interfaceMonitor { false };
     std::atomic<int64_t> punchIn { 0 }, punchOut { 0 };
     bool hasPunch() const { return punchOut.load() > punchIn.load(); }
     bool punching() const { return punchOn.load() && hasPunch(); }

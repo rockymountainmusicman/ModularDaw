@@ -22,6 +22,8 @@
 #include "InsertRack.h"
 #include "Edition.h"
 
+#include <map>
+
 struct Console
 {
     static constexpr int kDeviceInputs = 64;
@@ -324,7 +326,59 @@ struct Console
         return v;
     }
 
-    void commit() { recountSolos(); engine.commit(); }
+    void commit() { recountSolos(); updateMonitoring(); engine.commit(); }
+
+    // ---- input monitoring ----
+    // A device input is heard only when its track is armed (through the console) or on DIR (direct monitoring). DIR
+    // takes the input straight from the interface to the monitor outs in the audio callback, before the console: no
+    // plugin delay, inserts, strip, fader, bus or master, only the interface's own converter and buffer time. The
+    // track still records it. Bounces and renders never have it (they do not run the callback).
+    std::array<std::atomic<bool>, kDeviceInputs> directIn {};
+
+    // message thread (after patching, and from the window's timer): which device input each tape track hears
+    void updateMonitoring()
+    {
+        std::map<int, int> inputOfPair;   // a channel's In pair -> the device input it carries
+        int n = 0;
+        for (auto& s : sections) for (auto& c : s.channels) inputOfPair[c.inPair] = n++;
+        std::array<bool, kDeviceInputs> on {};
+        for (auto& s : sections)
+            for (auto& c : s.channels)
+            {
+                int src = bay.normalActive (c.inPair) ? inputOfPair[c.inPair] : -1;
+                for (auto& cord : bay.cords())
+                    if (cord.to.kind == mdaw::Jack::bottom && cord.to.index == c.inPair
+                        && cord.from.kind == mdaw::Jack::top && inputOfPair.count (cord.from.index) > 0)
+                        src = inputOfPair[cord.from.index];
+                c.tape->liveInput = src >= 0;
+                if (src >= 0 && src < kDeviceInputs && c.tape->direct.load()) on[(size_t) src] = true;
+            }
+        for (int k = 0; k < kDeviceInputs; ++k) directIn[(size_t) k] = on[(size_t) k];
+    }
+
+    // audio thread: adds the DIR inputs to the monitor outs (1 and 2), each in the middle at unity, with a 5 ms fade
+    // in and out so the key does not click
+    void directMonitor (const float* const* in, int numIn, float* const* out, int numOut, int n, double sr)
+    {
+        if (numOut < 1 || out[0] == nullptr) return;
+        float* r = numOut > 1 && out[1] != nullptr ? out[1] : nullptr;
+        const float step = (float) (1.0 / std::max (1.0, 0.005 * sr));
+        for (int k = 0; k < std::min (numIn, kDeviceInputs); ++k)
+        {
+            float& g = directGain[(size_t) k];
+            const float target = directIn[(size_t) k].load() && ! deck.transport.interfaceMonitor.load() ? 1.0f : 0.0f;
+            if (g == 0.0f && target == 0.0f) continue;
+            if (in[k] == nullptr) { g = target; continue; }
+            for (int i = 0; i < n; ++i)
+            {
+                g = g < target ? std::min (target, g + step) : std::max (target, g - step);
+                const float x = in[k][i] * g;
+                out[0][i] += x;
+                if (r != nullptr) r[i] += x;
+            }
+        }
+    }
+    std::array<float, kDeviceInputs> directGain {};   // audio thread
 
     // ---- aux buses ----
     bool addBus (const std::string& name = {})

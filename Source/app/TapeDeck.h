@@ -4,9 +4,13 @@
 //
 // Each console channel has a TapeTrack between its input and the channel strip, as on an in-line console:
 //   In n  >  Tape n  >  Channel n      (all normalled on the patchbay)
-//   stopped, or a track with nothing recorded:  the input passes straight through (you hear yourself)
+//   stopped, or a track with nothing recorded:  you hear the input only when the track is armed (REC) or DIR is on
 //   playing, track not armed:                   the track plays its takes
 //   recording, track armed:                     the input is recorded to a WAV file and passes through
+// A device input is heard only when its track is armed or on direct monitoring (DIR): an unarmed track with nothing
+// on tape is silent, so open microphones stay out of the mix. DIR hears the input straight from the interface, in the
+// audio callback, before the console (Console::directMonitor); the track then passes nothing itself, so the input is
+// not heard twice, but it still records. Anything patched into the In jack other than a device input passes as before.
 // Takes are kept, never overwritten: a punch-in is a new take laid over the older ones for its length only.
 //
 // The audio thread never opens, writes or deletes files: recording goes through a background writer
@@ -83,6 +87,8 @@ public:
     ~TapeTrack() override { delete pending.exchange (nullptr); delete retired.exchange (nullptr); delete active; }
 
     std::atomic<bool> armed { false };
+    std::atomic<bool> direct { false };      // DIR: the input is heard before the console, not through this track
+    std::atomic<bool> liveInput { true };    // the In jack carries a device input (set by the console's patching)
     std::atomic<juce::AudioFormatWriter::ThreadedWriter*> writer { nullptr };   // set while recording
     int64_t recordStart = 0;                                                     // message thread
 
@@ -157,18 +163,26 @@ public:
                 const int64_t a = std::max (pos, punchFrom.load()), b = std::min (pos + n, punchTo.load());
                 if (b > a)
                 {
-                    std::memcpy (out[0].l + (a - pos), in[0].l + (a - pos), sizeof (float) * (size_t) (b - a));
-                    std::memcpy (out[0].r + (a - pos), in[0].r + (a - pos), sizeof (float) * (size_t) (b - a));
+                    if (hearsInput (true))
+                    {
+                        std::memcpy (out[0].l + (a - pos), in[0].l + (a - pos), sizeof (float) * (size_t) (b - a));
+                        std::memcpy (out[0].r + (a - pos), in[0].r + (a - pos), sizeof (float) * (size_t) (b - a));
+                    }
+                    else
+                    {
+                        std::memset (out[0].l + (a - pos), 0, sizeof (float) * (size_t) (b - a));
+                        std::memset (out[0].r + (a - pos), 0, sizeof (float) * (size_t) (b - a));
+                    }
                 }
                 return;
             }
-            pass (in, out, n);
+            passIf (hearsInput (true), in, out, n);
             return;
         }
 
         if (st == Transport::stopped || arm || active == nullptr || active->list->takes.empty())
         {
-            pass (in, out, n);
+            passIf (hearsInput (arm), in, out, n);
             return;
         }
         playTape (out, pos, n, lc);
@@ -255,6 +269,17 @@ private:
     Snapshot* active = nullptr;                      // audio thread
     std::atomic<Snapshot*> pending { nullptr }, retired { nullptr };
     bool waiting = false;
+
+    // whether this track lets its input through: a device input only when armed, not on DIR (DIR hears it before
+    // the console) and not monitored on the interface; anything else patched in always
+    bool hearsInput (bool arm) const { return ! liveInput.load() || (arm && ! direct.load() && ! transport.interfaceMonitor.load()); }
+
+    static void passIf (bool hear, const mdaw::StereoBuf* in, mdaw::StereoBuf* out, int n)
+    {
+        if (hear) { pass (in, out, n); return; }
+        std::memset (out[0].l, 0, sizeof (float) * (size_t) n);
+        std::memset (out[0].r, 0, sizeof (float) * (size_t) n);
+    }
 
     static void pass (const mdaw::StereoBuf* in, mdaw::StereoBuf* out, int n)
     {

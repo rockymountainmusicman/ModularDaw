@@ -519,6 +519,24 @@ the utilities and TheDynamo, whether the window is floating, shown in the rack o
   (about 1.5 seconds). The correction moves smoothly, stays within +/- 18 dB, and holds still through silence. The key
   shows the correction it is applying. It is saved with the session.
 
+## Input monitoring
+
+An input from the interface is silent until you choose to hear it, so open microphones stay out of the mix:
+
+* **REC** on a strip arms the track, and you hear its input through the console (strip, inserts, fader, buses and
+  master), with whatever delay the plugins add.
+* **DIR** on a strip is direct monitoring: you hear the input straight from the interface, before the DAW, at unity
+  on both monitor outs. Nothing in the console touches it (no plugin delay, inserts, EQ, dynamics, fader, bus or
+  master), and the console passes none of it, so you never hear it twice. REC still prints the raw input to the
+  Reel. What's left is the interface's own converter and buffer time, so a buffer of 32 or 64 samples keeps it short.
+  It works without REC too, for just listening.
+* **HW Mon** on the transport is for monitoring on the interface itself (on the SSL 2+ MKII, its MONITOR MIX knob,
+  under 1 ms). The DAW then passes no input at all, REC or DIR, so you don't hear yourself twice, and armed tracks
+  still record. The setting is remembered on this computer.
+
+Anything patched into a channel's In jack other than a device input, such as an instrument or a rack unit, plays as
+before.
+
 ## UltimateFX
 
 UltimateFX is uFx Audio's 13-in-one effects unit: digital reverbs and a gold-foil plate, delays with sweep and hold, a

@@ -564,6 +564,20 @@ public:
         arm.setTooltip ("Record-arm this track");
         arm.onClick = [this] { if (armFlag != nullptr) *armFlag = arm.getToggleState(); };
         if (tp != nullptr) addAndMakeVisible (arm);
+        // DIR: direct monitoring, the input straight from the interface to the monitors before the console
+        dirFlag = tp != nullptr ? &tp->direct : nullptr;
+        dir.setClickingTogglesState (true);
+        dir.setToggleState (tp != nullptr && tp->direct.load(), juce::dontSendNotification);
+        dir.getProperties().set ("key", true);
+        dir.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f8fd0));
+        dir.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff1f5f8a));
+        dir.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+        dir.setTooltip ("DIR: direct monitoring. You hear this input straight from the interface, before the DAW: no plugin "
+                        "delay, inserts, EQ, dynamics, fader, bus or master, only the interface's converter and buffer time "
+                        "(smaller buffers are quicker). REC still prints it to the Reel. Off: the input is heard through "
+                        "the console only while the track is armed.");
+        dir.onClick = [this] { if (dirFlag != nullptr) *dirFlag = dir.getToggleState(); };
+        if (tp != nullptr) addAndMakeVisible (dir);
         mute.setClickingTogglesState (true);
         mute.setToggleState (ch.mute.load(), juce::dontSendNotification);
         mute.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd8402f));
@@ -640,6 +654,8 @@ public:
         if (solo.getToggleState() != channel.solo.load()) solo.setToggleState (channel.solo.load(), juce::dontSendNotification);
         if (mute.getToggleState() != channel.mute.load()) mute.setToggleState (channel.mute.load(), juce::dontSendNotification);
         if (sendsOnly.getToggleState() != channel.sendsOnly.load()) sendsOnly.setToggleState (channel.sendsOnly.load(), juce::dontSendNotification);
+        if (armFlag != nullptr && arm.getToggleState() != armFlag->load()) arm.setToggleState (armFlag->load(), juce::dontSendNotification);
+        if (dirFlag != nullptr && dir.getToggleState() != dirFlag->load()) dir.setToggleState (dirFlag->load(), juce::dontSendNotification);
         compGr = std::max (strip.compGrDb.load(), compGr * 0.8f);
         gateGr = std::max (strip.gateGrDb.load(), gateGr * 0.8f);
         repaint (meterArea); repaint (grArea);
@@ -790,7 +806,17 @@ public:
         {
             // SOLO over CUT in a black bezel block (REC beside them on tape tracks), the pan knob under them
             auto keys = r.removeFromTop (42).reduced (2, 1);
-            if (arm.isVisible()) { arm.setBounds (keys.removeFromLeft (std::max (28, keys.getWidth() / 3))); keys.removeFromLeft (2); }
+            if (arm.isVisible())
+            {
+                auto col = keys.removeFromLeft (std::max (28, keys.getWidth() / 3));
+                keys.removeFromLeft (2);
+                if (dir.isVisible())
+                {
+                    arm.setBounds (col.removeFromTop (col.getHeight() / 2).withTrimmedBottom (1));
+                    dir.setBounds (col.withTrimmedTop (1));
+                }
+                else arm.setBounds (col);
+            }
             solo.setBounds (keys.removeFromTop (keys.getHeight() / 2).withTrimmedBottom (1));
             mute.setBounds (keys.withTrimmedTop (1));
             auto line = r.removeFromTop (row).reduced (1, 0);
@@ -879,6 +905,7 @@ private:
     mdaw::PlainChannel& channel;
     TapeTrack* tape;
     std::atomic<bool>* armFlag = nullptr;
+    std::atomic<bool>* dirFlag = nullptr;
     mdaw::SendNode* sends;
     std::atomic<bool> dummy { false };
     juce::Label title;
@@ -888,7 +915,7 @@ private:
     std::vector<std::unique_ptr<graphite::Switch>> switches;
     graphite::Knob* panKnob = nullptr;
     std::array<juce::TextButton, InsertRack::kSlots> slotButtons;
-    juce::TextButton arm { "REC" }, mute { "CUT" }, solo { "SOLO" }, sendsOnly { "SENDS ONLY" };
+    juce::TextButton arm { "REC" }, dir { "DIR" }, mute { "CUT" }, solo { "SOLO" }, sendsOnly { "SENDS ONLY" };
     juce::Slider fader;
     juce::Rectangle<int> meterArea, grArea, vuArea;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, rowLabels;
