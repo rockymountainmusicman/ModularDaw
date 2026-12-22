@@ -571,7 +571,13 @@ public:
     bool isRecording() const { return transport.state.load() == Transport::recording; }
     bool isRolling() const   { return transport.state.load() != Transport::stopped; }
 
-    void play() { if (! isRolling()) transport.state = Transport::playing; }
+    // with the loop on, Play always starts at the top of the loop
+    void play()
+    {
+        if (isRolling()) return;
+        if (transport.loopOn.load() && transport.hasArea()) locate (transport.loopStart.load());
+        transport.state = Transport::playing;
+    }
 
     // how late the input reaches the tape after what you heard: the interface's round trip (measured by loopback
     // calibration, Latency.h, or what the driver reports) plus the console's own plugin delay. A new take is laid that

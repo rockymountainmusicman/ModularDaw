@@ -1441,6 +1441,23 @@ static float duckLevel (Console& c, float bass, float drums)
     return rms (l.data(), N) + rms (r.data(), N);
 }
 
+// with the loop on, Play starts at the top of the loop, wherever the playhead was
+static void playFromLoopTop()
+{
+    Console c;
+    auto& t = c.deck.transport;
+    t.loopStart = 48000; t.loopEnd = 96000; t.loopOn = true;
+    c.deck.locate (200000);
+    c.deck.play();
+    CHECK (t.position.load() == 48000, "Play in a loop starts at its top (%lld)", (long long) t.position.load());
+    c.deck.stop();
+    t.loopOn = false;
+    c.deck.locate (200000);
+    c.deck.play();
+    CHECK (t.position.load() == 200000, "with the loop off, Play starts where the playhead is");
+    c.deck.stop();
+}
+
 static void sidechain (const juce::File& dir)
 {
     InsertHost host;
@@ -2114,6 +2131,7 @@ int main()
     joinClips();
     dynamoInsert (dir);
     sidechain (dir);
+    playFromLoopTop();
     autoGain (dir);
     punchSettings (dir);
     raqInsert (dir);

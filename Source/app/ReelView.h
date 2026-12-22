@@ -411,6 +411,9 @@ public:
         }
         if (clipDrag.clip != nullptr)
         {
+            if (! clipDrag.active && clipDrag.mode == Zone::body && ! e.mods.isPopupMenu())
+                rangeOver ((int64_t) std::llround (clipDrag.clip->start * (double) beatSamples()),
+                           (int64_t) std::llround ((clipDrag.clip->start + clipDrag.clip->length) * (double) beatSamples()));
             if (clipDrag.active)
             {
                 const auto p = clipPreview();
@@ -422,6 +425,12 @@ public:
             }
             clipDrag = {};
             repaint();
+            return;
+        }
+        if (drag.take != nullptr && ! drag.active && drag.mode == Zone::body && ! e.mods.isPopupMenu())
+        {
+            rangeOver (drag.take->start, drag.take->end());   // a tap on a take: the render range is that take
+            drag = {};
             return;
         }
         if (! drag.active || drag.take == nullptr) { drag = {}; return; }
@@ -989,6 +998,16 @@ private:
         else if (start) { a = at; if (b <= a + 64) b = a + bar; }
         else { b = at; if (b <= a + 64) a = std::max<int64_t> (0, b - bar); }
         t.loopEnd = std::max (a, b); t.loopStart = std::max<int64_t> (0, std::min (a, b));
+        if (onLoopChanged) onLoopChanged();
+        repaint();
+    }
+
+    // the render (loop) range over a take or a clip: a tap on it. Not while a loop is playing (it would jump).
+    void rangeOver (int64_t a, int64_t b)
+    {
+        auto& t = deck.transport;
+        if (b <= a || deck.isRecording() || t.looping()) return;
+        t.loopEnd = b; t.loopStart = std::max<int64_t> (0, a);
         if (onLoopChanged) onLoopChanged();
         repaint();
     }

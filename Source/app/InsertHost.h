@@ -4,6 +4,7 @@
 #include "Edition.h"
 #include "PortablePath.h"
 #include "Vst3Find.h"
+#include "Vst3Picker.h"
 
 // Loads VST3 plugins, NAM captures and IRs into insert slots, and shows their editors and settings.
 // Plugins you have loaded once are remembered (AppData/uFx Audio/Modular DAW/plugins.xml) and listed in the slot menu.
@@ -318,6 +319,7 @@ public:
 private:
     juce::AudioPluginFormatManager formats;
     juce::KnownPluginList known;
+    std::unique_ptr<juce::DialogWindow> pickerWindow;
     std::unique_ptr<juce::FileChooser> chooser;
     std::map<InsertUnit*, std::unique_ptr<juce::DocumentWindow>> windows;
     std::map<InsertUnit*, std::function<void()>> embedded;
@@ -352,7 +354,42 @@ private:
 
     void chooseVst3 (InsertRack& rack, int slot) { chooseVst3File ([this, &rack, slot] (const juce::PluginDescription& d) { loadPlugin (rack, slot, d); }); }
 
+    // the plugin list with a search (Vst3Picker.h); Browse... there opens the system's file chooser
     void chooseVst3File (std::function<void (const juce::PluginDescription&)> then)
+    {
+        auto* p = new Vst3Picker (Vst3Picker::list (known.getTypes()));
+        p->onClose = [this] { juce::MessageManager::callAsync ([this] { pickerWindow.reset(); }); };
+        p->onBrowse = [this, then] { juce::MessageManager::callAsync ([this, then] { pickerWindow.reset(); browseVst3File (then); }); };
+        p->onPick = [this, then] (const juce::String& path)
+        {
+            juce::MessageManager::callAsync ([this, then, path] { pickerWindow.reset(); useVst3File (juce::File (path), then); });
+        };
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (p);
+        o.dialogTitle = "Choose a VST3 plugin";
+        o.dialogBackgroundColour = juce::Colour (0xff1b1d20);
+        o.useNativeTitleBar = true;
+        o.resizable = true;
+        pickerWindow.reset (o.create());
+        pickerWindow->setAlwaysOnTop (floatOnTop);
+        pickerWindow->setVisible (true);
+        darkTitleBar (*pickerWindow);
+    }
+
+    void useVst3File (const juce::File& f, const std::function<void (const juce::PluginDescription&)>& then)
+    {
+        lastFolder["vst3"] = f.getParentDirectory();
+        juce::OwnedArray<juce::PluginDescription> found;
+        for (auto* fmt : formats.getFormats()) fmt->findAllTypesForFile (found, f.getFullPathName());
+        if (found.isEmpty()) { fail ("VST3", "No VST3 plugin was found in " + f.getFileName() + "."); return; }
+        const juce::PluginDescription d = *found[0];
+        known.addType (d);
+        dataFolder().createDirectory();
+        if (auto xml = known.createXml()) xml->writeTo (knownFile());
+        then (d);
+    }
+
+    void browseVst3File (std::function<void (const juce::PluginDescription&)> then)
     {
         auto start = lastFolder.count ("vst3") ? lastFolder["vst3"]
                                                : vst3find::usualFolder();
@@ -363,15 +400,7 @@ private:
         {
             const auto f = fc.getResult();
             if (f == juce::File()) return;
-            lastFolder["vst3"] = f.getParentDirectory();
-            juce::OwnedArray<juce::PluginDescription> found;
-            for (auto* fmt : formats.getFormats()) fmt->findAllTypesForFile (found, f.getFullPathName());
-            if (found.isEmpty()) { fail ("VST3", "No VST3 plugin was found in " + f.getFileName() + "."); return; }
-            const juce::PluginDescription d = *found[0];
-            known.addType (d);
-            dataFolder().createDirectory();
-            if (auto xml = known.createXml()) xml->writeTo (knownFile());
-            then (d);
+            useVst3File (f, then);
         });
     }
 

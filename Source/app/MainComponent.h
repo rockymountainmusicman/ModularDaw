@@ -2793,6 +2793,26 @@ private:
         renderWindow->launchThread();
     }
 
+    // after a bounce: import it onto a new track (where it was bounced from), show the file, or neither
+    void offerImport (const juce::File& file, int64_t at)
+    {
+        const bool canImport = console.deck.openReader (file) != nullptr;   // MP3 bounces are for sharing, not the reel
+        if (! canImport) { file.revealToUser(); return; }
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Bounce",
+            "Bounced to " + file.getFileName() + ".\n\nImport it as a new track? It goes on a new section, lined up where it was bounced from.",
+            "Import as a new track", "Show the file", "Close", this,
+            juce::ModalCallbackFunction::create ([this, file, at] (int r)
+            {
+                if (r == 2) { file.revealToUser(); return; }
+                if (r != 1) return;
+                if (console.deck.isRolling()) { info ("Bounce", "Stop the tape first."); return; }
+                if (console.room() < 1) { info ("Bounce", "There is no room for another track on the console."); return; }
+                const int made = putOnNewTracks ("Bounce", { file }, { InstrumentRender::Out { file.getFileNameWithoutExtension().substring (0, 14) } }, at);
+                structureChanged();
+                flash (made > 0 ? "Imported " + file.getFileName() + " on a new track" : "Could not import " + file.getFileName());
+            }));
+    }
+
     // the rendered files on the tape tracks of a new section, one each, named after the outputs
     int putOnNewTracks (const juce::String& sectionName, const std::vector<juce::File>& files, const std::vector<InstrumentRender::Out>& outs, int64_t at)
     {
@@ -3189,19 +3209,19 @@ private:
             return;
         }
         render = std::move (pass);
-        renderWindow = std::make_unique<RenderWindow> ("Bouncing the mix...", *render, [this, mb]
+        renderWindow = std::make_unique<RenderWindow> ("Bouncing the mix...", *render, [this, mb, from]
         {
             juce::String e;
             const bool ok = mb->finish (e);
             deviceManager.addAudioCallback (this);
             const auto file = mb->output();
             const float peak = mb->peakLevel();
-            juce::MessageManager::callAsync ([this, ok, e, file, peak]
+            juce::MessageManager::callAsync ([this, ok, e, file, peak, from]
             {
                 renderWindow.reset(); render.reset();
                 if (! ok) { if (e.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Bounce", e); return; }
                 flash ("Bounced to " + file.getFileName() + (peak > 1.0f ? "  (it clipped: peak " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dB)" : ""));
-                file.revealToUser();
+                offerImport (file, from);
             });
         });
         renderWindow->launchThread();

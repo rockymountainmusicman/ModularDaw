@@ -126,7 +126,7 @@ double-click on its name) opens it enlarged in a window of its own: drag the win
 like, and it keeps its proportions. The window and the main output's compressor are the same compressor, and each
 follows what you turn on the other.
 
-**Inserts:** click a slot to load a VST3 plugin (pick its .vst3), a NAM capture (.nam) or an IR (.wav, .aif, .flac). A NAM capture always runs at the rate it was captured at (usually 48 kHz):
+**Inserts:** click a slot to load a VST3 plugin (*VST3 plugin...* lists every VST3 on the computer; type any part of its name, maker or type, such as "reverb" or "fab eq", and double-click it, or *Browse for a file...*), a NAM capture (.nam) or an IR (.wav, .aif, .flac). A NAM capture always runs at the rate it was captured at (usually 48 kHz):
 in a 44.1 or 96 kHz session it is resampled in and out, and the few dozen samples this adds are compensated. Click
 a loaded slot to open the plugin editor or the NAM / IR settings, bypass it or remove it. Plugins you have loaded once
 are listed under *Recent VST3 plugins*. The **Ins n** jacks on the patchbay are the insert send to the slots.
@@ -241,6 +241,8 @@ or press I and O to put the start and end at the playhead (also on its right-cli
 recorded" and "Bounce the render range..."). Double-click it to turn the loop on or off, and right-click it to bounce it or clear it. **Loop** in the transport (or L) plays the area over and over: the
 jump back is on the exact sample and the tape, frozen tracks and MIDI play straight on (the first seconds after the
 loop start are held in memory). The loop is ignored while recording. The area and the loop are saved with the session.
+With the loop on, **Play** always starts at the top of the loop. A **click on a take or a MIDI clip** (without dragging it)
+puts the render range over it, from its start to its end, ready to bounce or loop (not while a loop is playing).
 
 **Bounce** in the transport row writes the mix (what the master puts out, bus compressor included) in the session's
 *Bounces* folder as WAV 24-bit, WAV 16-bit (dithered), AIFF 24-bit, FLAC 24-bit or MP3 320 kbps (Format on the Bounce
@@ -248,6 +250,8 @@ menu; the choice is remembered). MP3s are made with the Shine encoder (LGPL 2.0,
 at 88.2 or 96 kHz is resampled to 44.1 or 48 kHz for it). It bounces the loop / render area, or the whole song from the start to the end of the last
 take or clip, with 3 seconds after the end for reverb and delay tails (untick that on the menu). It runs faster than
 real time with a progress bar, and the status line says if the bounce clipped.
+When it is done you can **Import it as a new track**: it lands on a new one-track section, lined up where it was bounced
+from (WAV, AIFF and FLAC; an MP3 bounce just opens its folder).
 
 ## Aux sends and buses
 
