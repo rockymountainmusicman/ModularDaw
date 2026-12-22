@@ -519,6 +519,19 @@ the utilities and TheDynamo, whether the window is floating, shown in the rack o
   (about 1.5 seconds). The correction moves smoothly, stays within +/- 18 dB, and holds still through silence. The key
   shows the correction it is applying. It is saved with the session.
 
+## Song clock
+
+The clock on the transport shows where you are in the song as **BAR . BEAT . TICK** (960 ticks a beat, in the song's
+time signature) in large lit digits, with the time, the song's length and a strip of the whole song under them. It
+turns red while recording and counts the beats of a count-in. Click it for the **big clock**, a window of its own that
+stays on top: the same readout across the room, the tempo and time signature, and the song strip with bar numbers;
+click the strip to put the tape there.
+
+When you duplicate a MIDI section (Ctrl D, or Duplicate after it, on one clip or a selected group), the clock marks
+where the new copy ends: "Copy 3 ends, bar 25.1" on the transport clock for a few seconds, an amber line on the strip,
+and a list on the big clock of every copy's end with its bar and time (click one to go there; Clear empties the list).
+Press Ctrl D again and again to watch the song grow, copy by copy.
+
 ## Linked desks (prototype)
 
 **Desks** on the top bar opens more consoles on this transport, each feeding this desk's mix bus, so you can track

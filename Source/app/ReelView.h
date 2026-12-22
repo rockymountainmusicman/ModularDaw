@@ -32,6 +32,7 @@ public:
     std::function<void()> onTogglePlay;
     std::function<void (MidiTrack&, uint64_t clipId)> onEditClip;   // open the piano roll
     std::function<void()> onPunchMenu;   // the app's punch menu (pre-roll, post-roll, crossfades, keep / discard)
+    std::function<void (double)> onDuplicated;   // a MIDI section was duplicated: where the new copy ends, in quarter notes
     std::function<void()> onBounceArea, onLoopChanged;               // the loop bar's menu, and any change to the area
     std::function<void (std::vector<std::pair<TapeTrack*, Take*>>)> onAlignTakes;   // line up the selected takes (Latency.h)
     std::function<void (TapeTrack*, Take*)> onEditTake, onSelectTake;            // the waveform editor: open it; follow the selection
@@ -824,6 +825,7 @@ private:
             mt->add (d);
             clips.push_back ({ mt, d.get() });
         }
+        if (! clips.empty() && onDuplicated) onDuplicated (b1 + (b1 - b0));
         groupTakes = std::move (takes); groupClips = std::move (clips);
     }
 
@@ -1153,6 +1155,7 @@ private:
     {
         auto d = c.copy(); d->id = MidiClip::nextId(); d->start = c.end();
         tr.add (d);
+        if (onDuplicated) onDuplicated (d->end());
         return d.get();
     }
 

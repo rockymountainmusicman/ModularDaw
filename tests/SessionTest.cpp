@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 #include "app/Session.h"
 #include "app/Link.h"
+#include "app/SongClock.h"
 #include "app/TrackClipboard.h"
 #include "app/MidiTools.h"
 #include "app/History.h"
@@ -163,6 +164,34 @@ static void linkedDesks()
     deskTurn();
     block();
     CHECK (std::abs (l[N - 1] - 0.5f * juce::Decibels::decibelsToGain (-6.0f)) < 1e-3f, "the return level (%g)", l[N - 1]);
+}
+
+// the song clock: quarter notes to bar . beat . tick in any time signature, and the end of each copy marked
+static void songClock()
+{
+    auto b = SongClock::barBeat (0.0, 4, 4);
+    CHECK (b.bar == 1 && b.beat == 1 && b.tick == 0, "the start is 1.1.000");
+    b = SongClock::barBeat (4.0 * 16 + 2.5, 4, 4);
+    CHECK (b.bar == 17 && b.beat == 3 && b.tick == 480, "bar 17, beat 3, half a beat in (%d.%d.%d)", b.bar, b.beat, b.tick);
+    b = SongClock::barBeat (3.0 * 2 + 1.0, 6, 8);   // 6/8: a bar is 3 quarters, a beat an eighth
+    CHECK (b.bar == 3 && b.beat == 3 && b.tick == 0, "6/8 counts eighths (%d.%d.%d)", b.bar, b.beat, b.tick);
+    CHECK (SongClock::barText (32.0, 4, 4) == "9.1", "a copy ending after 8 bars ends at 9.1");
+    CHECK (SongClock::timeText (83.456) == "01:23.46", "time %s", SongClock::timeText (83.456).toRawUTF8());
+    if (juce::SystemStats::getEnvironmentVariable ("MDAW_CLOCK_PNG", {}).isNotEmpty())   // a look at both faces
+    {
+        std::vector<SongClock::Mark> marks { { 32.0, 1 }, { 64.0, 2 }, { 96.0, 3 } };
+        for (int big = 0; big < 2; ++big)
+        {
+            SongClock c (big == 1);
+            c.setSize (big ? 980 : 232, big ? 300 : 38);
+            c.update ((int64_t) (48000.0 * 0.5 * (4 * 20 + 2.25)), 48000.0, 120.0, 4, 4, 48000 * 60, false, {});
+            c.setMarks (marks, juce::Time::getMillisecondCounter() + (big ? 8000u : 0u));
+            auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
+            juce::File ("/tmp/clock" + juce::String (big) + ".png").deleteFile();
+            juce::FileOutputStream os (juce::File ("/tmp/clock" + juce::String (big) + ".png"));
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
+    }
 }
 
 static void soloEverywhere()
@@ -1979,6 +2008,7 @@ int main()
     clickTrack();
     inputMonitoring();
     linkedDesks();
+    songClock();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
     return fails ? 1 : 0;

@@ -28,6 +28,7 @@
 #include "RenderTracksDialog.h"
 #include "LunchboxView.h"
 #include "Link.h"
+#include "SongClock.h"
 #include <thread>
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
@@ -566,7 +567,10 @@ public:
         clock.setFont (juce::FontOptions (20.0f, juce::Font::bold));
         clock.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         clock.setJustificationType (juce::Justification::centred);
-        addAndMakeVisible (clock);
+        addChildComponent (clock);   // the floating transport copies its text; the song clock shows it here
+        songClock.setTooltip ("Song clock: bar, beat and tick, the time and the song's length. Click for the big clock.");
+        songClock.onClick = [this] { showBigClock(); };
+        addAndMakeVisible (songClock);
         setWantsKeyboardFocus (true);
 
         inserts.instrumentFor = [this] (const InsertRack& r) -> InstrumentNode*
@@ -795,14 +799,14 @@ public:
     void layoutTransport (juce::Rectangle<int> tbar)
     {
         const bool floated = transportFloating();
-        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &monB, &clock }) c->setVisible (! floated);
+        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &monB, &songClock }) c->setVisible (! floated);
         if (floated) { floatB.setBounds (tbar.removeFromLeft (140)); tbar.removeFromLeft (12); }
         else
         {
             for (juce::TextButton* b : std::initializer_list<juce::TextButton*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &monB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
             floatB.setBounds (tbar.removeFromLeft (56));
             tbar.removeFromLeft (4);
-            clock.setBounds (tbar.removeFromLeft (150));
+            songClock.setBounds (tbar.removeFromLeft (232).reduced (0, 1));
         }
         tempo.setBounds (tbar.removeFromLeft (92).reduced (2, 3));
         meter.setBounds (tbar.removeFromLeft (46).reduced (2, 3));
@@ -817,20 +821,20 @@ public:
             discardB.setBounds (tbar.removeFromLeft (66)); tbar.removeFromLeft (4);
             compareB.setBounds (tbar.removeFromLeft (70)); tbar.removeFromLeft (8);
         }
-        tbar.removeFromLeft (8);
-        folderB.setBounds (tbar.removeFromLeft (110));
-        tbar.removeFromLeft (8);
-        bounceB.setBounds (tbar.removeFromLeft (80));
-        tbar.removeFromLeft (8);
-        consoleB.setBounds (tbar.removeFromLeft (80));
-        tbar.removeFromLeft (8);
-        bayB.setBounds (tbar.removeFromLeft (90));
-        tbar.removeFromLeft (8);
-        reelB.setBounds (tbar.removeFromLeft (70));
-        tbar.removeFromLeft (8);
-        rackB.setBounds (tbar.removeFromLeft (70));
-        tbar.removeFromLeft (8);
-        if (kWith500) { fiveB.setBounds (tbar.removeFromLeft (56)); tbar.removeFromLeft (8); }
+        tbar.removeFromLeft (6);
+        folderB.setBounds (tbar.removeFromLeft (96));
+        tbar.removeFromLeft (4);
+        bounceB.setBounds (tbar.removeFromLeft (70));
+        tbar.removeFromLeft (4);
+        consoleB.setBounds (tbar.removeFromLeft (74));
+        tbar.removeFromLeft (4);
+        bayB.setBounds (tbar.removeFromLeft (80));
+        tbar.removeFromLeft (4);
+        reelB.setBounds (tbar.removeFromLeft (60));
+        tbar.removeFromLeft (4);
+        rackB.setBounds (tbar.removeFromLeft (60));
+        tbar.removeFromLeft (4);
+        if (kWith500) { fiveB.setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
         keysB.setBounds (tbar.removeFromLeft (70));
     }
 
@@ -1151,6 +1155,62 @@ private:
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, title, msg);
     }
     juce::Label clock;
+    // the song clock (SongClock.h), the big one in its own window, and where the copies of duplicated sections end
+    SongClock songClock;
+    std::vector<SongClock::Mark> clockMarks;
+    juce::uint32 clockFlashUntil = 0;
+    struct BigClockWindow final : juce::DocumentWindow
+    {
+        BigClockWindow() : DocumentWindow ("Song clock", juce::Colour (0xff0b0e10), closeButton | minimiseButton)
+        {
+            setUsingNativeTitleBar (true);
+            setContentNonOwned (&face, false);
+            setResizable (true, true);
+            setResizeLimits (520, 200, 3000, 1400);
+            centreWithSize (980, 340);
+            setAlwaysOnTop (true);
+            darkTitleBar (*this);
+        }
+        void closeButtonPressed() override { setVisible (false); }
+        SongClock face { true };
+    };
+    std::unique_ptr<BigClockWindow> bigClock;
+
+    void showBigClock()
+    {
+        if (bigClock == nullptr)
+        {
+            bigClock = std::make_unique<BigClockWindow>();
+            bigClock->face.onLocate = [this] (int64_t at) { tapeLocate (at); };
+            bigClock->face.onClear = [this] { clockMarks.clear(); pushClockMarks(); };
+            pushClockMarks();
+        }
+        bigClock->setVisible (true);
+        bigClock->toFront (true);
+    }
+
+    void pushClockMarks()
+    {
+        songClock.setMarks (clockMarks, clockFlashUntil);
+        if (bigClock != nullptr) bigClock->face.setMarks (clockMarks, clockFlashUntil);
+    }
+
+    // a section was duplicated on the reel: the clock marks where the new copy ends (quarter notes)
+    void markCopyEnd (double endQuarters)
+    {
+        const int n = clockMarks.empty() ? 1 : clockMarks.back().number + 1;
+        clockMarks.push_back ({ endQuarters, n });
+        if (clockMarks.size() > 64) clockMarks.erase (clockMarks.begin());
+        clockFlashUntil = juce::Time::getMillisecondCounter() + 8000;
+        pushClockMarks();
+    }
+
+    void tapeLocate (int64_t at)
+    {
+        if (deskMode()) return;   // a linked desk follows its host's tape
+        console.deck.locate (at);
+        updateTransport();
+    }
     int blink = 0;
 
     // ---- the modules: the reel and the outboard rack, each in its housing, docked in this window or detached into
@@ -1767,6 +1827,7 @@ private:
         reelView->reel().onBounceArea = [this] { bounce (true); };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
         reelView->reel().onPunchMenu = [this] { punchMenu(); };
+        reelView->reel().onDuplicated = [this] (double endQuarters) { markCopyEnd (endQuarters); };
         reelView->onMachineChanged = [this] { console.commit(); };
         reelView->reel().onAlignTakes = [this] (std::vector<std::pair<TapeTrack*, Take*>> g) { alignTakes (std::move (g)); };
         reelView->reel().onDetectTempo = [this] (TapeTrack* tr, Take* t) { detectTempo (tr, t); };
@@ -2550,6 +2611,15 @@ private:
         recB.setColour (juce::TextButton::buttonColourId, rec ? (blink < 15 ? juce::Colour (0xffd0453a) : juce::Colour (0xff7a2a24)) : juce::Colour (0xff2e3238));
         playB.setColour (juce::TextButton::buttonColourId, d.isRolling() && ! rec ? juce::Colour (0xff3f8f5a) : juce::Colour (0xff2e3238));
         clock.setColour (juce::Label::textColourId, rec ? juce::Colour (0xffff6b5e) : juce::Colour (0xffe8ebef));
+        {
+            auto& ph = HostPlayHead::get();
+            const auto countText = console.click.counting() ? clock.getText() : juce::String();
+            const auto songEnd = d.lastSample();
+            songClock.update (d.transport.position.load(), d.transport.sampleRate.load(), ph.bpm.load(), ph.numerator.load(), ph.denominator.load(), songEnd, rec, countText);
+            if (bigClock != nullptr && bigClock->isVisible())
+                bigClock->face.update (d.transport.position.load(), d.transport.sampleRate.load(), ph.bpm.load(), ph.numerator.load(), ph.denominator.load(), songEnd, rec, countText);
+            if (countText.isEmpty()) clock.setText (songClock.text(), juce::dontSendNotification);
+        }
         if (transportWindow != nullptr && transportWindow->isVisible())
         {
             auto& p = transportWindow->panel;
