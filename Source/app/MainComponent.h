@@ -15,6 +15,7 @@
 #include "RackView.h"
 #include "Session.h"
 #include "Render.h"
+#include "AudioImport.h"
 #include "TrackClipboard.h"
 #include "LevelMeter.h"
 #include "ModuleFrame.h"
@@ -957,6 +958,7 @@ private:
         m.addItem ("Save as...    Ctrl Shift S", [this] { saveSessionAs(); });
         m.addItem ("Show the session folder", sessionFile.existsAsFile(), false, [this] { sessionFile.revealToUser(); });
         m.addItem ("Session settings (sample rate, recording format, MIDI)...", [this] { showSessionSettings(); });
+        m.addItem ("Import audio...  (onto new tracks, at the playhead)", [this] { chooseAudioToImport (-1, console.deck.transport.position.load()); });
         m.addSeparator();
         m.addItem ("Clean up unused recordings...", [this] { cleanUpRecordings(); });
         m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });
@@ -1871,6 +1873,8 @@ private:
         reelView->reel().onTogglePlay = [this] { if (rollingOrCounting()) stopTape(); else console.deck.play(); };
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         reelView->reel().onBounceArea = [this] { bounce (true); };
+        reelView->reel().onImportAudio = [this] (const juce::StringArray& f, int lane, int64_t at) { importAudio (f, lane, at); };
+        reelView->reel().onImportAudioAt = [this] (int lane, int64_t at) { chooseAudioToImport (lane, at); };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
         reelView->reel().onPunchMenu = [this] { punchMenu(); };
         reelView->reel().onDuplicated = [this] (double endQuarters) { markCopyEnd (endQuarters); };
@@ -2793,6 +2797,105 @@ private:
         renderWindow->launchThread();
     }
 
+    // ---- importing audio (AudioImport.h): drops on the reel, Import audio..., and bounces brought back in ----
+    std::unique_ptr<juce::FileChooser> importChooser;
+    std::unique_ptr<juce::ThreadWithProgressWindow> importJob;
+    void chooseAudioToImport (int lane, int64_t at)
+    {
+        importChooser = std::make_unique<juce::FileChooser> ("Import audio (WAV, AIFF, FLAC, OGG, MP3, M4A, WMA, or the sound of a video)",
+                                                             juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                             "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac;*.ogg;*.oga;*.mp3;*.m4a;*.aac;*.mp4;*.m4v;*.mov;*.wma;*.wmv;*.caf;*.opus;*.rf64;*.w64;*.au");
+        importChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+            [this, lane, at] (const juce::FileChooser& fc)
+            {
+                juce::StringArray paths;
+                for (auto& f : fc.getResults()) paths.add (f.getFullPathName());
+                if (! paths.isEmpty()) importAudio (paths, lane, at);
+            });
+    }
+
+    // converts every file to the session's sample rate and recording format (in the background, with progress and
+    // Cancel), then puts them on lane and the tracks below it, or on a new section of tracks when lane is -1 or the
+    // files run past the last track. Files that can't be used are listed afterwards.
+    void importAudio (const juce::StringArray& paths, int lane, int64_t at)
+    {
+        if (console.deck.isRecording()) return;
+        struct Job final : juce::ThreadWithProgressWindow
+        {
+            Job (juce::StringArray p, juce::File d, double r, int b) : juce::ThreadWithProgressWindow ("Importing audio...", true, true), paths (std::move (p)), dir (d), rate (r), bits (b) {}
+            void run() override
+            {
+                for (int i = 0; i < paths.size() && ! threadShouldExit(); ++i)
+                {
+                    setStatusMessage ("Converting " + juce::File (paths[i]).getFileName() + " to the session's settings...");
+                    auto r = audioimport::convert (juce::File (paths[i]), dir, rate, bits, [this, i] (double f)
+                    {
+                        setProgress (((double) i + f) / (double) paths.size());
+                        return ! threadShouldExit();
+                    });
+                    results.push_back (r);
+                }
+            }
+            void threadComplete (bool) override { if (done) done(); }
+            juce::StringArray paths; juce::File dir; double rate; int bits;
+            std::vector<audioimport::Result> results;
+            std::function<void()> done;
+        };
+        console.deck.ensureFolder();
+        const double rate = console.deck.transport.sampleRate.load() > 0 ? console.deck.transport.sampleRate.load() : 48000.0;
+        if (importJob != nullptr) return;   // one import at a time
+        auto* job = new Job (paths, console.deck.reelFolder().getChildFile ("Imported"), rate, console.deck.recordBits.load());
+        importJob.reset (job);
+        juce::Component::SafePointer<MainComponent> sp (this);
+        job->done = [sp, job, lane, at]
+        {
+            auto results = job->results;
+            juce::MessageManager::callAsync ([sp, results, lane, at]
+            {
+                if (sp == nullptr) return;
+                sp->importJob.reset();
+                sp->placeImported (results, lane, at);
+            });
+        };
+        job->launchThread();
+    }
+
+    void placeImported (const std::vector<audioimport::Result>& results, int lane, int64_t at)
+    {
+        juce::StringArray problems;
+        std::vector<juce::File> fresh;
+        for (auto& r : results)
+            if (r.problem == "cancelled") continue;
+            else if (r.problem.isNotEmpty()) problems.add (r.problem);
+            else fresh.push_back (r.file);
+        auto& tracks = console.deck.trackList();
+        size_t k = 0;
+        int placed = 0;
+        if (lane >= 0)
+            for (; k < fresh.size() && lane + (int) k < (int) tracks.size(); ++k)
+            {
+                auto t = console.deck.restoreTake (fresh[k], at, 0, std::numeric_limits<int64_t>::max() / 4, 0, 0, false);
+                if (t == nullptr) { problems.add (fresh[k].getFileName() + ": could not be read back"); continue; }
+                auto& tr = *tracks[(size_t) lane + k].track;
+                auto list = std::make_shared<TakeList> (*tr.takes);
+                list->takes.push_back (t);
+                tr.publish (list);
+                ++placed;
+            }
+        if (k < fresh.size())
+        {
+            std::vector<juce::File> rest (fresh.begin() + (long) k, fresh.end());
+            std::vector<InstrumentRender::Out> names;
+            for (auto& f : rest) names.push_back ({ f.getFileNameWithoutExtension().substring (0, 14) });
+            if ((int) rest.size() > console.room()) problems.add ("No room on the console for " + juce::String ((int) rest.size()) + " more tracks");
+            else if (console.deck.isRolling()) problems.add ("Stop the tape to add new tracks for the imported files");
+            else placed += putOnNewTracks ("Imported", rest, names, at);
+        }
+        structureChanged();
+        if (placed > 0) flash ("Imported " + juce::String (placed) + (placed == 1 ? " file" : " files") + ", converted to the session's settings");
+        if (! problems.isEmpty()) info ("Import audio", problems.joinIntoString ("\n"));
+    }
+
     // after a bounce: import it onto a new track (where it was bounced from), show the file, or neither
     void offerImport (const juce::File& file, int64_t at)
     {
@@ -2807,9 +2910,7 @@ private:
                 if (r != 1) return;
                 if (console.deck.isRolling()) { info ("Bounce", "Stop the tape first."); return; }
                 if (console.room() < 1) { info ("Bounce", "There is no room for another track on the console."); return; }
-                const int made = putOnNewTracks ("Bounce", { file }, { InstrumentRender::Out { file.getFileNameWithoutExtension().substring (0, 14) } }, at);
-                structureChanged();
-                flash (made > 0 ? "Imported " + file.getFileName() + " on a new track" : "Could not import " + file.getFileName());
+                importAudio ({ file.getFullPathName() }, -1, at);   // the same import as a drop: a copy at the session's settings
             }));
     }
 

@@ -66,7 +66,7 @@ Root: HKA; Subkey: "Software\Classes\uFxAudio.ModularDAW.Session\DefaultIcon"; V
 Root: HKA; Subkey: "Software\Classes\uFxAudio.ModularDAW.Session\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyExe}"" ""%1"""; Tasks: assoc
 
 [Run]
-Filename: "{app}\{#MyExe}"; Description: "Open Modular DAW now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyExe}"; Description: "Open Modular DAW now"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 var

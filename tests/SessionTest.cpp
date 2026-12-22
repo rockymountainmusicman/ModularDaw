@@ -4,6 +4,7 @@
 #include <random>
 #include "app/Session.h"
 #include "app/RingOut.h"
+#include "app/AudioImport.h"
 #include "app/Link.h"
 #include "app/SongClock.h"
 #include "app/TrackClipboard.h"
@@ -1560,6 +1561,34 @@ static void ringOutStretch()
     }
 }
 
+// importing audio: a 44.1 kHz file into a 48 kHz session keeps its length in time and its pitch; a non-audio file says so
+static void importConvert (const juce::File& dir)
+{
+    const auto src = dir.getChildFile ("import-441.wav");
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (src), 44100.0, 2, 24, {}, 0));
+        juce::AudioBuffer<float> b (2, 44100);
+        for (int i = 0; i < 44100; ++i) b.setSample (0, i, 0.5f * std::sin (6.2831853f * 441.0f * (float) i / 44100.0f)), b.setSample (1, i, b.getSample (0, i));
+        w->writeFromAudioSampleBuffer (b, 0, 44100);
+    }
+    auto r = audioimport::convert (src, dir.getChildFile ("Imported"), 48000.0, 24);
+    CHECK (r.problem.isEmpty() && std::abs (r.length - 48000) < 4, "1 s at 44.1 kHz is 1 s at 48 kHz (%lld samples)", (long long) r.length);
+    std::unique_ptr<juce::AudioFormatReader> rd (audioimport::formats().createReaderFor (r.file));
+    CHECK (rd != nullptr && rd->sampleRate == 48000.0 && rd->numChannels == 2, "a 48 kHz stereo copy");
+    if (rd != nullptr)
+    {
+        juce::AudioBuffer<float> b (2, 48000);
+        rd->read (&b, 0, 48000, 0, true, true);
+        int crossings = 0;
+        for (int i = 1000; i < 47000; ++i) if (b.getSample (0, i - 1) < 0 && b.getSample (0, i) >= 0) ++crossings;
+        CHECK (std::abs (crossings - 422) < 3, "same pitch (%d cycles in 0.958 s)", crossings);
+    }
+    const auto junk = dir.getChildFile ("not-audio.mp3");
+    junk.replaceWithText ("hello");
+    CHECK (audioimport::convert (junk, dir.getChildFile ("Imported"), 48000.0, 24).problem.isNotEmpty(), "a file with no audio gets a plain message");
+}
+
 static void sidechain (const juce::File& dir)
 {
     InsertHost host;
@@ -2235,6 +2264,7 @@ int main()
     sidechain (dir);
     playFromLoopTop();
     ringOutStretch();
+    importConvert (dir);
     autoGain (dir);
     punchSettings (dir);
     raqInsert (dir);

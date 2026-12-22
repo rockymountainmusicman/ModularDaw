@@ -19,7 +19,8 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "TapeDeck.h"
 #include "InsertRack.h"   // HostPlayHead: the tempo and time signature
-#include "RingOut.h"     // Time stretch: a guitar rings on past its end
+#include "RingOut.h"
+#include "AudioImport.h"     // Time stretch: a guitar rings on past its end
 #include <limits>
 
 #if defined (__GNUC__) && ! defined (__clang__)
@@ -164,6 +165,19 @@ public:
                 g.setColour (juce::Colour (0xffffd36b)); g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
                 g.drawText ((left ? "[ " : "") + txt + (left ? "" : " ]"), box, juce::Justification::centred);
             }
+        }
+
+        // where dropped files would land
+        if (dropping)
+        {
+            const auto vis = visibleArea();
+            juce::Rectangle<float> r = dropLane >= 0 ? laneRect (dropLane).toFloat().withLeft ((float) dropX)
+                                                    : juce::Rectangle<float> ((float) dropX, (float) (kRuler + tapeLanes() * kLane), (float) vis.getRight() - (float) dropX, (float) kLane);
+            g.setColour (juce::Colour (0x3366b3ff)); g.fillRect (r);
+            g.setColour (juce::Colour (0xff66b3ff)); g.drawRect (r, 2.0f);
+            g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            g.drawText (dropLane >= 0 ? "Drop here: onto this track (several files: this one and the ones below)" : "Drop here: onto new tracks",
+                        r.reduced (8, 0), juce::Justification::centredLeft);
         }
 
         // a highlighted part of a take (Shift drag), ready for Delete
@@ -399,7 +413,16 @@ public:
         selectedTrack = hit.track;
         if (hit.take != nullptr && onSelectTake) onSelectTake (hit.track, hit.take);
         repaint();
-        if (hit.take == nullptr) { if (! e.mods.isPopupMenu()) deck.locate (sampleAt ((float) e.x)); return; }
+        if (hit.take == nullptr)
+        {
+            if (! e.mods.isPopupMenu()) { deck.locate (sampleAt ((float) e.x)); return; }
+            const int lane = laneAt (e.position.y);
+            const int64_t at = sampleAt (e.position.x);
+            juce::PopupMenu m;
+            m.addItem ("Import audio here...", ! deck.isRecording(), false, [this, lane, at] { if (onImportAudioAt) onImportAudioAt (lane >= 0 && lane < tapeLanes() ? lane : -1, at); });
+            m.showMenuAsync (juce::PopupMenu::Options());
+            return;
+        }
         if (e.mods.isPopupMenu())
         {
             if (hit.zone == Zone::trimLeft || hit.zone == Zone::trimRight) showHandleMenu(); else showMenu (hit);
@@ -672,15 +695,31 @@ public:
     // drop WAV files (earlier takes, or any recording) onto a track: each lands at the drop point, on top of that track
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
-        for (auto& f : files) if (f.endsWithIgnoreCase (".wav") || isMidiFile (f)) return true;
+        for (auto& f : files) if (audioimport::looksLikeAudio (f) || isMidiFile (f) || ! juce::File (f).hasFileExtension ("")) return true;
         return false;
     }
+    // where a drop would land, lit while files are dragged over the reel: a track, or "a new track" below the last
+    void fileDragMove (const juce::StringArray&, int x, int y) override
+    {
+        const int lane = y >= kRuler ? laneAt ((float) y) : -1;
+        dropLane = lane >= 0 && lane < tapeLanes() ? lane : -1;
+        dropX = std::max (x, visibleArea().getX() + kNames);
+        dropping = true;
+        repaint();
+    }
+    void fileDragEnter (const juce::StringArray& f, int x, int y) override { fileDragMove (f, x, y); }
+    void fileDragExit (const juce::StringArray&) override { dropping = false; repaint(); }
+    // audio dropped or imported: the app converts it and puts it on lane (or on new tracks when lane is -1), at a sample
+    std::function<void (const juce::StringArray& files, int lane, int64_t at)> onImportAudio;
+    std::function<void (int lane, int64_t at)> onImportAudioAt;   // Import audio here... (the app asks for the files)
+    bool dropping = false; int dropLane = -1, dropX = 0;
     static bool isMidiFile (const juce::String& f) { return f.endsWithIgnoreCase (".mid") || f.endsWithIgnoreCase (".midi"); }
 
     void filesDropped (const juce::StringArray& files, int x, int y) override
     {
+        dropping = false; repaint();
         if (deck.isRecording()) return;
-        if (y >= kRuler && laneAt ((float) y) >= tapeLanes())
+        if (y >= kRuler && laneAt ((float) y) >= tapeLanes() && laneAt ((float) y) < lanes())
         {
             int m = laneAt ((float) y) - tapeLanes();
             double at = snapBeat (beatAt ((float) std::max (x, kNames)), false);
@@ -692,21 +731,14 @@ public:
             repaint();
             return;
         }
-        auto& tracks = deck.trackList();
-        int lane = (y - kRuler) / kLane;
-        if (tracks.empty() || y < kRuler) return;
-        int64_t at = sampleAt ((float) std::max (x, kNames));
-        for (auto& path : files)
-        {
-            if (! path.endsWithIgnoreCase (".wav") || lane >= (int) tracks.size()) continue;
-            auto t = deck.restoreTake (juce::File (path), at, 0, std::numeric_limits<int64_t>::max() / 4, 0, 0, false);
-            if (t == nullptr) continue;
-            auto& tr = *tracks[(size_t) lane].track;
-            auto list = std::make_shared<TakeList> (*tr.takes);
-            list->takes.push_back (t);
-            tr.publish (list);
-            ++lane;                                    // several files go onto consecutive tracks
-        }
+        // audio of any kind: converted to the session's settings by the app, then onto this track and the ones below
+        // it (several files), or onto new tracks when dropped below the last one or on the ruler
+        juce::StringArray audio;
+        for (auto& path : files) if (! isMidiFile (path)) audio.add (path);
+        if (audio.isEmpty() || ! onImportAudio) return;
+        const int lane = y >= kRuler ? laneAt ((float) y) : -1;
+        const int64_t at = y >= kRuler ? sampleAt ((float) std::max (x, visibleArea().getX() + kNames)) : 0;
+        onImportAudio (audio, lane >= 0 && lane < tapeLanes() ? lane : -1, at);
         repaint();
     }
 

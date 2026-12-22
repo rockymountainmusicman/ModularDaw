@@ -170,6 +170,8 @@ function(mdaw_add_app target product bundle edition icon_dir)
         JUCE_USE_CURL=0
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_PLUGINHOST_VST3=1
+        JUCE_USE_MP3AUDIOFORMAT=1   # importing MP3s onto the reel
+        JUCE_USE_WINDOWS_MEDIA_FORMAT=1   # and, on Windows, WMA, M4A / AAC and the sound of videos, by Windows' own decoder
         JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:${target},JUCE_PRODUCT_NAME>"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:${target},JUCE_VERSION>")
     target_link_libraries(${target} PRIVATE
