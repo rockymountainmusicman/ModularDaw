@@ -630,6 +630,14 @@ public:
         masterFader.setValue (0.0); masterFader.setDoubleClickReturnValue (true, 0.0);
         masterFader.onValueChange = [this] { console.master->faderDb = (float) masterFader.getValue(); };
         mainPanel.addAndMakeVisible (masterFader);
+        monoB.setClickingTogglesState (true);
+        monoB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff2cf4a));
+        monoB.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        monoB.setTooltip ("Mono check: hear the mix summed to mono (L + R) / 2. For listening only, bounces stay stereo. The bar beside it: how alike L and R are (+1 the same, 0 unrelated, below 0 cancelling in mono)");
+        monoB.onClick = [this] { monoOn = monoB.getToggleState(); };
+        corrMeter.setTooltip ("Correlation: +1 the same in both sides (mono), 0 unrelated, below 0 parts cancel when summed to mono");
+        mainPanel.addAndMakeVisible (monoB);
+        mainPanel.addAndMakeVisible (corrMeter);
         mainMeter = std::make_unique<MainOutMeter> (*console.master);
         mainPanel.addAndMakeVisible (*mainMeter);
         busComp = std::make_unique<MainComp> (mainCompEngine());
@@ -1601,6 +1609,13 @@ private:
         mainMeter->setBounds (masterArea.removeFromRight (std::min (76, masterArea.getWidth() / 2)));
         masterArea.removeFromRight (4);
         mainPanel.label = masterArea.removeFromTop (22);
+        {
+            auto row = masterArea.removeFromBottom (22);
+            monoB.setBounds (row.removeFromLeft (std::min (52, row.getWidth() / 2)));
+            row.removeFromLeft (3);
+            corrMeter.setBounds (row);
+            masterArea.removeFromBottom (4);
+        }
         masterFader.setBounds (masterArea);
         mainPanel.repaint();
     }
@@ -3498,7 +3513,44 @@ private:
             t.wrapLoop (at);
             done += part;
         }
+        monoCheck (out, numOut, n);
     }
+
+    // ---- the mono check (Main Output): what you hear summed to mono, (L + R) / 2, and how well L and R agree.
+    // Listening only: a bounce renders straight from the engine and never comes through here.
+    std::atomic<bool> monoOn { false };
+    std::atomic<float> correlation { 1.0f };
+    double corrLR = 0, corrLL = 0, corrRR = 0;   // audio thread: smoothed sums
+    void monoCheck (float* const* out, int numOut, int n)
+    {
+        if (numOut < 2 || out[0] == nullptr || out[1] == nullptr) return;
+        double lr = 0, ll = 0, rr = 0;
+        for (int i = 0; i < n; ++i) { const double l = out[0][i], r = out[1][i]; lr += l * r; ll += l * l; rr += r * r; }
+        const double k = 0.85;   // about a third of a second at 1024 samples
+        corrLR = corrLR * k + lr; corrLL = corrLL * k + ll; corrRR = corrRR * k + rr;
+        const double d = std::sqrt (corrLL * corrRR);
+        correlation.store (d > 1.0e-9 ? (float) (corrLR / d) : 1.0f);
+        if (monoOn.load())
+            for (int i = 0; i < n; ++i) { const float m = 0.5f * (out[0][i] + out[1][i]); out[0][i] = m; out[1][i] = m; }
+    }
+
+    struct CorrelationMeter final : juce::Component, juce::SettableTooltipClient
+    {
+        float value = 1.0f;
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (1.0f);
+            g.setColour (juce::Colour (0xff0d0f11)); g.fillRoundedRectangle (r, 3.0f);
+            const float mid = r.getCentreX(), x = mid + std::clamp (value, -1.0f, 1.0f) * (r.getWidth() * 0.5f - 3.0f);
+            g.setColour (juce::Colour (0xff3a3f45)); g.drawVerticalLine ((int) mid, r.getY() + 2, r.getBottom() - 2);
+            g.setColour (value < 0.0f ? juce::Colour (0xffe0503c) : value < 0.3f ? juce::Colour (0xfff2cf4a) : juce::Colour (0xff6fd08a));
+            g.fillRoundedRectangle (juce::Rectangle<float> (std::min (mid, x), r.getY() + 3, std::abs (x - mid) + 2.0f, r.getHeight() - 6), 2.0f);
+            g.setColour (juce::Colour (0xff9aa1a8)); g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.drawText ("-1", r.reduced (3, 0), juce::Justification::centredLeft); g.drawText ("+1", r.reduced (3, 0), juce::Justification::centredRight);
+        }
+    };
+    juce::TextButton monoB { "MONO" };
+    CorrelationMeter corrMeter;
 
     void audioDeviceAboutToStart (juce::AudioIODevice* d) override
     {
@@ -3520,6 +3572,7 @@ private:
         console.collect();
         updateTransport();
         frame->tick();
+        if (std::abs (corrMeter.value - correlation.load()) > 0.01f) { corrMeter.value = correlation.load(); corrMeter.repaint(); }
         if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); console.updateMonitoring(); }   // sends and cords decide which buses a solo keeps
         if (deskMode()) linkDeskTick();
         else

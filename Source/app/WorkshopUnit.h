@@ -8,7 +8,29 @@
 // session brings back a Workshop that has settings), and an empty or idle Workshop returns at once (the Workshop side).
 // Its settings are the Workshop plugin's own state, so a rig moves between the plugin and the DAW unchanged.
 #include "InsertRack.h"
-#include "PluginProcessor.h"   // TheWorkshop's WorkshopProcessor
+#if MDAW_NO_WORKSHOP   // the tests that don't need it: a stand-in that passes the sound through
+struct WorkshopProcessor : juce::AudioProcessor
+{
+    const juce::String getName() const override { return "The Workshop (not built in)"; }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+    double getTailLengthSeconds() const override { return 0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+};
+#else
+#include <TheWorkshop.h>
+#endif   // TheWorkshop's WorkshopProcessor
 
 struct WorkshopUnit final : InsertUnit
 {

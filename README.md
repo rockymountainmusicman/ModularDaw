@@ -779,3 +779,9 @@ The waveform editor and the piano roll each have a small transport: |< plays fro
 
 ### Selecting in the waveform editor at any zoom
 Drag to select; hold the mouse past the edge of the view and it keeps scrolling, so a selection can reach beyond what is shown. Right-click inside a selection for everything that works on it: play, loop, zoom to it, render range, cut, silence, trim, split, fades, normalize, reverse, find and repair clicks. A Fade, Time stretch or Move wave picked for the [ ] handles goes back to Crop once the mouse leaves the take (on the Reel and in the editor).
+
+### The Workshop, built in
+The Workshop (uFx's effect rack, with every effect in it) is part of the app, not a hosted plugin. It waits in slot one of every channel, instrument and bus, and in the Master insert: until you open it, it is a placeholder that passes the sound straight through and costs nothing. New effects added to The Workshop come with the next build. Dynamo, RaQ and UltimateFX share The Workshop's code. The outboard Rack is retired: it shows only for sessions that already use it, and those keep working.
+
+### Mono check
+MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit yellow while on. The bar beside it shows how alike the two sides are: +1 the same, 0 unrelated, below 0 parts that cancel in mono. It is for listening only: bounces stay stereo.

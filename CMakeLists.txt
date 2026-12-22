@@ -69,6 +69,19 @@ else()
     target_compile_options(nam_core PRIVATE -O2 -w)
 endif()
 
+# The Workshop (uFx's effect rack), built in: the chain and every effect in it, from its own repository (pinned).
+# New effects in The Workshop come along at the next pin. Its dynamo, raq and ultimatefx are also the DAW's own
+# Dynamo, RaQ and UltimateFX inserts (Source/app/*Unit.h include them from its effects folder).
+FetchContent_Declare(TheWorkshop
+    GIT_REPOSITORY https://github.com/rockymountainmusicman/theworkshop.git
+    GIT_TAG b2f5112d0848b03ac9fb74375e3a50a655d6d6ee)
+FetchContent_GetProperties(TheWorkshop)
+if(NOT theworkshop_POPULATED)
+    FetchContent_Populate(TheWorkshop)
+endif()
+include(${theworkshop_SOURCE_DIR}/cmake/WorkshopChain.cmake)
+set(MDAW_WORKSHOP_EFFECTS "${theworkshop_SOURCE_DIR}/Source/effects")
+
 # Shine, an MP3 encoder (LGPL 2), for bouncing to MP3. Pinned to 3.1.1, the plain C one; only its library is built.
 FetchContent_Declare(shine
     GIT_REPOSITORY https://github.com/toots/shine.git
@@ -163,7 +176,8 @@ function(mdaw_add_app target product bundle edition icon_dir)
         VERSION ${PROJECT_VERSION}
         ${icon_args})
     target_sources(${target} PRIVATE ${MDAW_APP_SOURCES})
-    target_include_directories(${target} PRIVATE Source)
+    target_include_directories(${target} PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+    workshop_add_chain(${target})
     target_compile_definitions(${target} PRIVATE
         MDAW_EDITION=${edition}
         MDAW_VERSION="${PROJECT_VERSION}"
@@ -229,8 +243,8 @@ add_test(NAME TapeTest COMMAND TapeTest)
 # Insert slots: IR and NAM (needs JUCE and the NAM core)
 juce_add_console_app(InsertTest PRODUCT_NAME "InsertTest")
 target_sources(InsertTest PRIVATE tests/InsertTest.cpp)
-target_include_directories(InsertTest PRIVATE Source)
-target_compile_definitions(InsertTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+target_include_directories(InsertTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+target_compile_definitions(InsertTest PRIVATE MDAW_NO_WORKSHOP=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
     MDAW_NAM_EXAMPLE="${neuralampmodelercore_SOURCE_DIR}/example_models/wavenet.nam")
 juce_generate_juce_header(InsertTest)
 target_link_libraries(InsertTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats
@@ -240,7 +254,8 @@ add_test(NAME InsertTest COMMAND InsertTest)
 # Sessions: save and reopen a console
 juce_add_console_app(SessionTest PRODUCT_NAME "SessionTest")
 target_sources(SessionTest PRIVATE tests/SessionTest.cpp)
-target_include_directories(SessionTest PRIVATE Source)
+target_include_directories(SessionTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+workshop_add_chain(SessionTest)   # bounces through a loaded Workshop
 target_compile_definitions(SessionTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_USE_MP3AUDIOFORMAT=1)   # to read MP3 bounces back
 juce_generate_juce_header(SessionTest)
 target_link_libraries(SessionTest PRIVATE nam_core shine_mp3 juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
@@ -250,8 +265,8 @@ add_test(NAME SessionTest COMMAND SessionTest)
 # The strips on screen: nothing overlaps on any desk at any height, and the knob pictures are shared
 juce_add_console_app(StripViewTest PRODUCT_NAME "StripViewTest")
 target_sources(StripViewTest PRIVATE tests/StripViewTest.cpp)
-target_include_directories(StripViewTest PRIVATE Source)
-target_compile_definitions(StripViewTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
+target_include_directories(StripViewTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+target_compile_definitions(StripViewTest PRIVATE MDAW_NO_WORKSHOP=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
 juce_generate_juce_header(StripViewTest)
 target_link_libraries(StripViewTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags)

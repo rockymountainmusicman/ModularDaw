@@ -13,6 +13,7 @@
 #include "app/Latency.h"
 #include "app/Groove.h"
 #include "app/WaveEditor.h"
+#include "app/WorkshopUnit.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -880,6 +881,69 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
                 level = bw.getMagnitude (0, 0, 256);
             }
             CHECK (level > 0.05f && worst < 0.01f * level + 1.0e-4f, "the area's first samples match playback through that spot (off by %g of %g)", worst, level);
+        }
+        // the same through a loaded Workshop (PreAmble, Sand Plate, Spark Exciter, TheDarkOne on the channel, The Steward
+        // in one on the master), as in Umberto's session: the top of the bounce jumps no more than the music does later on
+        {
+            auto chain = std::make_shared<WorkshopUnit>();
+            auto master = std::make_shared<WorkshopUnit>();
+            auto was = ch.rack->units()[0], masterWas = c.masterRack->units()[0];
+            ch.rack->set (0, chain); c.masterRack->set (0, master);
+            int added = 0;
+            for (auto* id : { "preamble", "sandplate", "spark", "darkone" })
+                if (EffectType t; effectFromId (id, t) && chain->workshop().addEffect (0, t) >= 0) ++added;
+            if (EffectType t; effectFromId ("steward", t) && master->workshop().addEffect (0, t) >= 0) ++added;
+            for (int k = 0; k < 4; ++k) { ch.rack->collect(); c.masterRack->collect(); }
+            c.commit();
+            MixBounce wb (c, 24000, 72000, 0.0, dir.getChildFile ("Bounces/workshop area.wav"));
+            juce::String e;
+            CHECK (added == 5 && wb.start (e) && wb.run() && wb.finish (e), "bounce through The Workshop (%d of 5 effects): %s", added, e.toRawUTF8());
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (wb.output().createInputStream().release(), true));
+            float topJump = 1.0f, laterJump = 0.0f, level = 0.0f;
+            if (rd != nullptr)
+            {
+                juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
+                rd->read (&b, 0, b.getNumSamples(), 0, true, true);
+                auto jump = [&b] (int from, int to)
+                {
+                    float m = std::max (std::abs (b.getSample (0, from)), std::abs (b.getSample (1, from)));   // from silence before it
+                    for (int ch2 = 0; ch2 < 2; ++ch2)
+                        for (int i = from + 1; i < to; ++i) m = std::max (m, std::abs (b.getSample (ch2, i) - b.getSample (ch2, i - 1)));
+                    return m;
+                };
+                topJump = jump (0, 2048);
+                laterJump = jump (8192, b.getNumSamples());
+                level = b.getMagnitude (0, b.getNumSamples());
+            }
+            // CPU: the same render with nothing, an opened but empty Workshop on the channel and the master, and the chain above
+            {
+                auto timeRender = [&c, &dir] (const char* name)
+                {
+                    MixBounce tb (c, 0, 44100 * 5, 0.0, dir.getChildFile (juce::String ("Bounces/cpu ") + name + ".wav"));
+                    juce::String e2;
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    tb.start (e2); tb.run(); tb.finish (e2);
+                    return (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;   // seconds for 5 s of audio (plus 1 s settling)
+                };
+                const double loaded = timeRender ("loaded");
+                auto e1 = std::make_shared<WorkshopUnit>(), e2 = std::make_shared<WorkshopUnit>();
+                e1->workshop(); e2->workshop();
+                ch.rack->set (0, e1); c.masterRack->set (0, e2);
+                for (int k = 0; k < 4; ++k) { ch.rack->collect(); c.masterRack->collect(); }
+                c.commit();
+                const double empty = timeRender ("empty");
+                ch.rack->set (0, was); c.masterRack->set (0, masterWas);
+                for (int k = 0; k < 4; ++k) { ch.rack->collect(); c.masterRack->collect(); }
+                c.commit();
+                const double none = timeRender ("none");
+                std::printf ("cpu (render seconds for 6 s at the engine's rate): none %.3f, empty Workshops %.3f, loaded %.3f\n", none, empty, loaded);
+            }
+            std::printf ("workshop bounce: top jump %.4f, later %.4f, level %.3f\n", topJump, laterJump, level);
+            CHECK (level > 0.02f && topJump <= laterJump * 1.25f + 1.0e-3f, "no pop at the top through The Workshop (top %g, later %g)", topJump, laterJump);
+            ch.rack->set (0, was); c.masterRack->set (0, masterWas);
+            for (int k = 0; k < 4; ++k) { ch.rack->collect(); c.masterRack->collect(); }
+            c.commit();
         }
         // the other formats: AIFF, FLAC, 16-bit WAV and MP3
         {

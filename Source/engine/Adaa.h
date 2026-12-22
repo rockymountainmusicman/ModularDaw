@@ -33,7 +33,9 @@
 //  f once and interpolates F1 and F2.
 // ---------------------------------------------------------------------------
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <type_traits>
 #include <vector>
 
 namespace ufx::adaa
@@ -48,30 +50,37 @@ namespace ufx::adaa
         return a + std::log1p (std::exp (-2.0 * a)) - kLn2;
     }
 
-    // dilogarithm Li2(z) for z in [-1, 0]
-    inline double li2Neg (double z)
+    // dilogarithm Li2 (-e) for e in [0, 1], from l = ln (1 + e). In u = -l it is the Bernoulli series sum B_k u^(k+1) / (k+1)!,
+    // and with |u| <= ln 2 these terms reach double precision (the plain power series in z takes up to fifty).
+    inline double li2FromLog (double l)
     {
-        if (z > -0.5)
-        {
-            double s = 0.0, p = z;
-            for (int k = 1; k < 64 && std::abs (p) > 1.0e-17; ++k) { s += p / ((double) k * k); p *= z; }
-            return s;
-        }
-        const double w = z / (z - 1.0);          // in (0, 0.5]
-        double s = 0.0, p = w;
-        for (int k = 1; k < 64 && p > 1.0e-17; ++k) { s += p / ((double) k * k); p *= w; }
-        const double l = std::log1p (-z);
-        return -s - 0.5 * l * l;
+        const double w = l * l;
+        double s = -1.9939295860721074e-14;
+        s = s * w + 8.921691020456452e-13;
+        s = s * w + -4.0647616451442256e-11;
+        s = s * w + 1.8978869988971e-09;
+        s = s * w + -9.185773074661964e-08;
+        s = s * w + 4.72411186696901e-06;
+        s = s * w + -0.0002777777777777778;
+        s = s * w + 0.027777777777777776;
+        return -l * (1.0 + 0.25 * l + w * s);
+    }
+
+    // ln cosh x and its integral together (the first and second antiderivatives of tanh): one exp and one log for both
+    inline void logCoshBoth (double x, double& c1, double& c2)
+    {
+        const double a = std::abs (x);
+        const double e = std::exp (-2.0 * a), l = std::log1p (e);
+        c1 = a + l - kLn2;
+        const double v = 0.5 * a * a - a * kLn2 + 0.5 * (li2FromLog (l) + kPi2Over12);
+        c2 = x < 0.0 ? -v : v;
     }
 
     // integral from 0 to x of ln cosh (second antiderivative of tanh); odd
     inline double logCoshIntegral (double x)
     {
-        const double a = std::abs (x);
-        const double e = std::exp (-2.0 * a);
-        const double li = e < 1.0e-16 ? -e : li2Neg (-e);
-        const double v = 0.5 * a * a - a * kLn2 + 0.5 * (li + kPi2Over12);
-        return x < 0.0 ? -v : v;
+        double c1, c2; logCoshBoth (x, c1, c2);
+        return c2;
     }
 
     // ------------------------------------------------------------------ the core
@@ -82,6 +91,10 @@ namespace ufx::adaa
     // and y[n] = rising (x[n-2] -> x[n-1]) + falling (x[n-1] -> x[n]). For a straight line f(x) = x this is the FIR
     // (1 + 4 z^-1 + z^-2) / 6. When d is tiny the quotients are ill-conditioned and the two-point limits
     // f (a + d/3) / 2 and f (a + 2d/3) / 2 (exact for any straight line) are used instead.
+    // F1 and F2 at the same x. Curves can offer both (x, F1, F2), which shares the costly part; others are asked one by one.
+    template <class Curve> auto antiderivatives (const Curve& c, double x, double& a1, double& a2, int) -> decltype (c.both (x, a1, a2), void()) { c.both (x, a1, a2); }
+    template <class Curve> void antiderivatives (const Curve& c, double x, double& a1, double& a2, long) { a1 = c.F1 (x); a2 = c.F2 (x); }
+
     struct Adaa2
     {
         double x1 = 0.0, F1x1 = 0.0, F2x1 = 0.0, rising1 = 0.0;
@@ -100,7 +113,9 @@ namespace ufx::adaa
 
         template <class Curve> double process (double x, const Curve& c)
         {
-            const double F1x = c.F1 (x), F2x = c.F2 (x), d = x - x1;
+            double F1x, F2x;
+            antiderivatives (c, x, F1x, F2x, 0);
+            const double d = x - x1;
             double falling, rising;
             if (std::abs (d) > 1.0e-3 * (1.0 + std::abs (x) + std::abs (x1)))
             {
@@ -139,12 +154,13 @@ namespace ufx::adaa
     {
         double x1 = 0.0, x2 = 0.0;
         Compensator comp;
+        bool compensate = true;                      // false: matches a Shaper with compensate = false
         void reset (double v = 0.0) { x1 = x2 = v; comp.reset (v); }
         double process (double x)
         {
             const double y = (x + 4.0 * x1 + x2) / 6.0;
             x2 = x1; x1 = x;
-            return comp.process (y);
+            return compensate ? comp.process (y) : y;
         }
     };
 
@@ -177,6 +193,7 @@ namespace ufx::adaa
         double f  (double x) const { return std::tanh (x); }
         double F1 (double x) const { return logCosh (x); }
         double F2 (double x) const { return logCoshIntegral (x); }
+        void both (double x, double& a1, double& a2) const { logCoshBoth (x, a1, a2); }
     };
 
     // L tanh (x / L): a soft limit at +-L (supply rails, op-amp outputs)
@@ -186,6 +203,7 @@ namespace ufx::adaa
         double f  (double x) const { return L * std::tanh (x / L); }
         double F1 (double x) const { return L * L * logCosh (x / L); }
         double F2 (double x) const { return L * L * L * logCoshIntegral (x / L); }
+        void both (double x, double& a1, double& a2) const { logCoshBoth (x / L, a1, a2); a1 = L * L * a1; a2 = L * L * L * a2; }
     };
 
     // x >= 0 ? P tanh (x / P) : N tanh (x / N): different headroom each way (even harmonics)
@@ -195,6 +213,7 @@ namespace ufx::adaa
         double f  (double x) const { return x >= 0.0 ? P * std::tanh (x / P) : N * std::tanh (x / N); }
         double F1 (double x) const { return x >= 0.0 ? P * P * logCosh (x / P) : N * N * logCosh (x / N); }
         double F2 (double x) const { return x >= 0.0 ? P * P * P * logCoshIntegral (x / P) : N * N * N * logCoshIntegral (x / N); }
+        void both (double x, double& a1, double& a2) const { const double m = x >= 0.0 ? P : N; logCoshBoth (x / m, a1, a2); a1 = m * m * a1; a2 = m * m * m * a2; }
     };
 
     // clean up to knee * L, then a tanh knee towards the limit L (TheG7 op-amps, TheDarkOne output stage)
@@ -225,6 +244,16 @@ namespace ufx::adaa
                 v = k * k * k / 6.0 + 0.5 * k * k * d + 0.5 * k * d * d + w * w * w * logCoshIntegral (d / w);
             }
             return x < 0.0 ? -v : v;
+        }
+        void both (double x, double& a1, double& a2) const
+        {
+            const double ax = std::abs (x), k = knee * L;
+            if (ax <= k) { a1 = 0.5 * x * x; a2 = x * x * x / 6.0; return; }
+            const double w = (1.0 - knee) * L, d = ax - k;
+            double c1, c2; logCoshBoth (d / w, c1, c2);
+            a1 = 0.5 * k * k + k * d + w * w * c1;
+            const double v = k * k * k / 6.0 + 0.5 * k * k * d + 0.5 * k * d * d + w * w * w * c2;
+            a2 = x < 0.0 ? -v : v;
         }
     };
 
@@ -284,6 +313,7 @@ namespace ufx::adaa
         double f  (double v) const { return std::tanh (d * v) / d - v; }
         double F1 (double v) const { return logCosh (d * v) / (d * d) - 0.5 * v * v; }
         double F2 (double v) const { return logCoshIntegral (d * v) / (d * d * d) - v * v * v / 6.0; }
+        void both (double v, double& a1, double& a2) const { logCoshBoth (d * v, a1, a2); a1 = a1 / (d * d) - 0.5 * v * v; a2 = a2 / (d * d * d) - v * v * v / 6.0; }
     };
 
     // ------------------------------------------------------------------ any curve, by table
@@ -372,6 +402,28 @@ namespace ufx::adaa
             return h0 * F2v[a] + h1 * h * F1v[a] + h2 * h * h * f0[a] + h3 * F2v[b] + h4 * h * F1v[b] + h5 * h * h * f0[b];
         }
 
+        // F1 and F2 with one look-up of the cell
+        void both (double x, double& a1, double& a2) const
+        {
+            int i; double u, h;
+            if (! locate (x, i, u, h)) { a1 = F1 (x); a2 = F2 (x); return; }
+            const double u2 = u * u, u3 = u2 * u, u4 = u3 * u, u5 = u4 * u;
+            const size_t a = (size_t) i, b = a + 1;
+            const double A0 = F2v[a], A1 = h * F1v[a], A2 = h * h * f0[a], B0 = F2v[b], B1 = h * F1v[b], B2 = h * h * f0[b];
+            {
+                const double h0 = -30 * u2 + 60 * u3 - 30 * u4,              h3 = -h0;
+                const double h1 = 1 - 18 * u2 + 32 * u3 - 15 * u4,           h4 = -12 * u2 + 28 * u3 - 15 * u4;
+                const double h2 = 0.5 * (2 * u - 9 * u2 + 12 * u3 - 5 * u4), h5 = 0.5 * (3 * u2 - 8 * u3 + 5 * u4);
+                a1 = (h0 * A0 + h1 * A1 + h2 * A2 + h3 * B0 + h4 * B1 + h5 * B2) / h;
+            }
+            {
+                const double h0 = 1 - 10 * u3 + 15 * u4 - 6 * u5,        h3 = 10 * u3 - 15 * u4 + 6 * u5;
+                const double h1 = u - 6 * u3 + 8 * u4 - 3 * u5,          h4 = -4 * u3 + 7 * u4 - 3 * u5;
+                const double h2 = 0.5 * (u2 - 3 * u3 + 3 * u4 - u5),     h5 = 0.5 * (u3 - 2 * u4 + u5);
+                a2 = h0 * A0 + h1 * A1 + h2 * A2 + h3 * B0 + h4 * B1 + h5 * B2;
+            }
+        }
+
     private:
         bool locate (double x, int& i, double& u, double& h) const
         {
@@ -397,6 +449,7 @@ namespace ufx::adaa
         double f  (double x) const { return table->f (x); }
         double F1 (double x) const { return table->F1 (x); }
         double F2 (double x) const { return table->F2 (x); }
+        void both (double x, double& a1, double& a2) const { table->both (x, a1, a2); }
     };
 
     // ------------------------------------------------------------------ diode networks (for TableCurve)
@@ -423,6 +476,204 @@ namespace ufx::adaa
             }
             return y;
         }
+    };
+    // ------------------------------------------------------------------ any curve, by quadrature
+    // Second-order ADAA for a curve that has no antiderivatives at hand, or that changes every sample (a knob that
+    // scales the drive inside it): the same triangular-window average as Adaa2, taken numerically with 4-point
+    // Gauss-Legendre over each segment between two samples. Four curve evaluations per sample, no tables, no
+    // ill-conditioning; for a straight line it is exactly the FIR (1 + 4 z^-1 + z^-2) / 6, so Compensator and
+    // LinearMatch pair with it as with Adaa2.
+    struct QuadAdaa2
+    {
+        double x1 = 0.0, rising1 = 0.0;
+        template <class Fn> void reset (Fn&& f, double x0 = 0.0) { x1 = x0; rising1 = 0.5 * f (x0); }
+        template <class Fn> double process (double x, Fn&& f)
+        {
+            static constexpr double gt[4] = { 0.0694318442029737, 0.3300094782075719, 0.6699905217924281, 0.9305681557970263 };
+            static constexpr double gw[4] = { 0.1739274225687269, 0.3260725774312731, 0.3260725774312731, 0.1739274225687269 };
+            const double d = x - x1;
+            double falling = 0.0, rising = 0.0;
+            for (int k = 0; k < 4; ++k)
+            {
+                const double v = gw[k] * f (x1 + gt[k] * d);
+                falling += (1.0 - gt[k]) * v;
+                rising  += gt[k] * v;
+            }
+            const double y = rising1 + falling;
+            x1 = x; rising1 = rising;
+            return y;
+        }
+    };
+
+    // ------------------------------------------------------------------ band split, for hard-driven stages
+    // ADAA alone is weak for loud high notes into a hard clipper: a 5 kHz tone's 5th harmonic sits at 25 kHz and its
+    // alias at 23 kHz is barely touched. SplitShaper keeps that from forming:
+    //  - the band below splitHz (two 2nd-order Butterworth low-passes) goes through the curve with ADAA, so it gets its
+    //    full, clean harmonics;
+    //  - the band above goes past the curve, scaled by the gain the curve gives a sine of the same level (its
+    //    describing function), so a loud 10 kHz tone is squashed like a loud 1 kHz tone. Its harmonics would all lie
+    //    above 20 kHz, where they could only fold back as aliasing.
+    //  - a tone near the split (in both bands at once) has its low-band gain nudged to the same, so it keeps its level;
+    //  - a soft ceiling catches the rare peak of the two bands added. It is untouched up to 2.4x the curve's own limit,
+    //    above where a squared-off tone's fundamental and its overshoot sit, so steady tones never reach it; it has no
+    //    ADAA, which keeps the stage's linear response exactly that of LinearMatch (one per curve) for parallel paths.
+    // The bands are an exact complementary pair (high = input - low), so at low levels the stage is flat. Call
+    // curveChanged() after changing the curve (it rebuilds the gain table: a few thousand curve evaluations).
+    // Two stages in a row (an op-amp rail, then a diode clipper) can share one split: give the second as Curve2. The
+    // low band then runs through both, each with its own ADAA as two separate Shapers would, and the high band gets
+    // the gain of the two together. Its linear response is then that of two LinearMatch in a row (one for one curve).
+    struct NoCurve
+    {
+        double f  (double x) const { return x; }
+        double F1 (double x) const { return 0.5 * x * x; }
+        double F2 (double x) const { return x * x * x / 6.0; }
+    };
+
+    template <class Curve, class Curve2 = NoCurve>
+    struct SplitShaper
+    {
+        static constexpr bool twoStages = ! std::is_same_v<Curve2, NoCurve>;
+        Curve curve {};
+        Curve2 curve2 {};
+
+        SplitShaper() = default;
+        SplitShaper (const Curve& c) : curve (c) {}
+        SplitShaper (const Curve& c, const Curve2& c2) : curve (c), curve2 (c2) {}
+
+        // false: keep ADAA's gentle roll-off (-3.5 dB at fs/4) on both bands, which removes a little more of what
+        // aliasing remains; for a stage with its own low-pass afterwards
+        void setCompensate (bool on) { compensate = on; (twoStages ? hfMatch2 : hfMatch).compensate = (twoStages ? loMatch2 : loMatch).compensate = on; }
+
+        // splitHz: below it the curve runs in full. limit: the curve's largest output (0 = unbounded, no ceiling).
+        void prepare (double fs, double splitHz = 3000.0, double limit = 0.0)
+        {
+            const double w = 2.0 * 3.14159265358979323846 * std::min (splitHz, 0.45 * fs) / fs, c = std::cos (w), al = std::sin (w) / std::sqrt (2.0);
+            const double a0 = 1.0 + al;
+            lp.b0 = (1.0 - c) / 2.0 / a0; lp.b1 = (1.0 - c) / a0; lp.b2 = lp.b0; lp.a1 = -2.0 * c / a0; lp.a2 = (1.0 - al) / a0;
+            lp2.b0 = lp.b0; lp2.b1 = lp.b1; lp2.b2 = lp.b2; lp2.a1 = lp.a1; lp2.a2 = lp.a2;
+            relCoef = std::exp (-1.0 / (0.030 * fs));
+            smoothCoef = 1.0 - std::exp (-1.0 / (0.0025 * fs));
+            setCeiling (limit);
+            if (! gainsBuilt) rebuildGains();      // the gain table depends only on the curve (see curveChanged)
+            reset();
+        }
+
+        void reset()
+        {
+            lp.reset(); lp2.reset(); hfMatch.reset(); loMatch.reset(); hfMatch2.reset(); loMatch2.reset(); lvlAll = {}; lvlLo = {};
+            adaa.reset (curve, 0.0); comp.reset (curve.f (0.0));
+            if constexpr (twoStages) { adaa2.reset (curve2, curve.f (0.0)); comp2.reset (curve2.f (curve.f (0.0))); }
+        }
+
+        void curveChanged()
+        {
+            rebuildGains(); adaa.reprime (curve);
+            if constexpr (twoStages) adaa2.reprime (curve2);
+        }
+
+        // the curve's largest output changed (0 = unbounded, no ceiling)
+        void setCeiling (double limit)
+        {
+            ceilingOn = limit > 0.0;
+            if (ceilingOn) ceiling = KneeLimit { 3.0 * limit, 0.8 };
+        }
+
+        double process (double x)
+        {
+            const double lo = lp2.process (lp.process (x)), hi = x - lo;
+            double y = adaa.process (lo, curve);
+            if constexpr (twoStages)
+            {
+                y = comp.process (y);
+                y = adaa2.process (y, curve2);
+                if (compensate) y = comp2.process (y);
+            }
+            else if (compensate) y = comp.process (y);
+            const double gAll = sineGain (lvlAll.process (std::abs (x), relCoef, smoothCoef));
+            const double gLo  = sineGain (lvlLo.process (std::abs (lo), relCoef, smoothCoef));
+            // both bands through the same linear response as the curve's ADAA (twice for two stages), so they add up flat
+            double h = hfMatch.process (hi), l = loMatch.process (lo);
+            if constexpr (twoStages) { h = hfMatch2.process (h); l = loMatch2.process (l); }
+            y += gAll * h + (gAll - gLo) * l;
+            return ceilingOn ? ceiling.f (y) : y;
+        }
+
+        // output per input that the curve gives a sine of amplitude A
+        double sineGain (double A) const
+        {
+            if (A <= kMin) return df[0];
+            const double t = std::log10 (A / kMin) * kPoints / kDecades;
+            if (t >= kPoints) return df[kPoints] * (kMin * std::pow (10.0, kDecades)) / A;
+            const int i = (int) t;
+            return df[(size_t) i] + (df[(size_t) i + 1] - df[(size_t) i]) * (t - i);
+        }
+
+    private:
+        static constexpr int kPoints = 240;
+        static constexpr double kMin = 1.0e-4, kDecades = 7.0;
+
+        struct BQ
+        {
+            double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+            void reset() { z1 = z2 = 0.0; }
+            double process (double x) { const double y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
+        };
+
+        // a signal's level for the gains: the amplitude of a sine of the same power (2 x 2.5 ms), but never below half the
+        // recent peak (largest |sample| of the last 32, 30 ms release), so a sudden transient is not given the big
+        // small-signal gain
+        struct Level
+        {
+            std::array<double, 32> win {};
+            int pos = 0, topAt = 0;
+            double top = 0.0;                                 // the largest in win, and where it is
+            double held = 0.0, ms1 = 0.0, ms = 0.0;
+            double process (double a, double rel, double msCoef)
+            {
+                win[(size_t) pos] = a;
+                if (a >= top) { top = a; topAt = pos; }
+                else if (topAt == pos)                        // the largest has just left: look for the next one
+                {
+                    top = 0.0;
+                    for (int i = 0; i < 32; ++i) if (win[(size_t) i] >= top) { top = win[(size_t) i]; topAt = i; }
+                }
+                pos = (pos + 1) & 31;
+                const double m = top;
+                held = m > held ? m : m + (held - m) * rel;
+                ms1 += (a * a - ms1) * msCoef;                // two smoothing poles: no ripple left at twice
+                ms  += (ms1 - ms) * msCoef;                   // a high tone's frequency to modulate the gain
+                return std::max (std::sqrt (2.0 * ms), 0.5 * held);
+            }
+        };
+
+        void rebuildGains()
+        {
+            gainsBuilt = true;
+            constexpr int n = 64;
+            auto g = [this] (double x) { if constexpr (twoStages) return curve2.f (curve.f (x)); else return curve.f (x); };
+            const double f0 = g (0.0);
+            for (int i = 0; i <= kPoints; ++i)
+            {
+                const double A = kMin * std::pow (10.0, i * kDecades / kPoints);
+                double acc = 0.0;
+                for (int j = 0; j < n; ++j)
+                {
+                    const double s = std::sin (2.0 * 3.14159265358979323846 * (j + 0.5) / n);
+                    acc += (g (A * s) - f0) * s;
+                }
+                df[(size_t) i] = acc * 2.0 / n / A;
+            }
+        }
+
+        BQ lp, lp2;
+        LinearMatch hfMatch, loMatch, hfMatch2, loMatch2;
+        Level lvlAll, lvlLo;
+        Adaa2 adaa, adaa2;
+        Compensator comp, comp2;
+        KneeLimit ceiling { 1.0, 0.8 };
+        bool ceilingOn = false, compensate = true, gainsBuilt = false;
+        double relCoef = 0.999, smoothCoef = 0.02;
+        std::array<double, kPoints + 1> df {};
     };
 }
 
