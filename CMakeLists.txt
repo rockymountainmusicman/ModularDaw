@@ -197,6 +197,16 @@ endif()
 # System Check: measures the computer and suggests Windows settings for audio (the installer runs it first)
 juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAME "uFx Audio" BUNDLE_ID com.ufxaudio.systemcheck
     VERSION ${PROJECT_VERSION} ${MDAW_ICON_ARGS})
+
+# JUCE has just made an .ico or .icns from the PNGs. Use the hand-drawn ones instead: they have a simpler drawing for the
+# smallest sizes. (Ridgeline 16 keeps its own icon.)
+foreach(app ModularDAW SystemCheck)
+    get_target_property(APP_ICON_FILE ${app} JUCE_ICON_FILE)
+    if(APP_ICON_FILE)
+        get_filename_component(APP_ICON_EXT "${APP_ICON_FILE}" EXT)
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/icons/icon${APP_ICON_EXT}" "${APP_ICON_FILE}" COPYONLY)
+    endif()
+endforeach()
 target_sources(SystemCheck PRIVATE Source/check/SystemCheck.cpp Source/check/Probe.h Source/check/Tweaks.h bench/BenchCore.h)
 target_include_directories(SystemCheck PRIVATE Source)
 target_compile_definitions(SystemCheck PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 MDAW_VERSION="${PROJECT_VERSION}"
