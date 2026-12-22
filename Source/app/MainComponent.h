@@ -30,6 +30,7 @@
 #include "LunchboxView.h"
 #include "Link.h"
 #include "SongClock.h"
+#include "Welcome.h"
 #include <thread>
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
@@ -720,6 +721,24 @@ public:
         };
         setSize (1500, 980);
         if (linkSlot >= 0) joinAppDesk();
+        if (! deskMode() && linkHost == nullptr && Welcome::showAtStartup())
+            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp != nullptr) sp->showWelcome(); });
+    }
+
+    // ---- the welcome card (Welcome.h) ----
+    std::unique_ptr<Welcome> welcome;
+    void showWelcome()
+    {
+        welcome = std::make_unique<Welcome> (recentList());
+        welcome->onClose = [this] { if (welcome != nullptr) { welcome->setVisible (false); juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp != nullptr) sp->welcome.reset(); }); } };
+        welcome->onNew = [this] { if (sessionNamed) askNewProject(); else saveSessionAs(); };   // a fresh start is named (and given its folder) right away
+        welcome->onOpen = [this] { openSession(); };
+        welcome->onOpenRecent = [this] (const juce::File& f) { openSessionFile (f); };
+        welcome->onSessionSettings = [this] { showSessionSettings(); };
+        welcome->onAudioSettings = [this] { showAudioSettings(); };
+        addAndMakeVisible (*welcome);
+        welcome->setBounds (getLocalBounds());
+        welcome->grabKeyboardFocus();
     }
 
     ~MainComponent() override
@@ -791,6 +810,7 @@ public:
 
     void resized() override
     {
+        if (welcome != nullptr) welcome->setBounds (getLocalBounds());
         auto r = getLocalBounds();
         auto head = r.removeFromTop (40).reduced (8, 6);
         brand.setBounds (head.removeFromLeft (230));
@@ -950,6 +970,7 @@ private:
                             [this, f] { if (! console.deck.isRecording()) openSessionFile (f); });
         }
         if (recent.getNumItems() > 0) { recent.addSeparator(); recent.addItem ("Clear the list", [] { recentFile().deleteFile(); }); }
+        m.addItem ("Welcome screen (new, open, recent, settings)", [this] { showWelcome(); });
         m.addItem ("New project", [this] { askNewProject(); });
         m.addItem ("Open...    Ctrl O", [this] { openSession(); });
         m.addSubMenu ("Open recent", recent, recent.getNumItems() > 0);
@@ -2279,6 +2300,7 @@ private:
         if (waveWindow == nullptr)
         {
             waveWindow = std::make_unique<WaveWindow> (console.deck);
+            wireMini (waveWindow->editor.mini, nullptr);   // the editor plays its own way; the clock is the song clock
             waveWindow->editor.onKey = [this] (const juce::KeyPress& k) { return undoKey (k) || keyPressed (k); };
             auto channelOf = [this] (TapeTrack* tr) -> decltype (console.sections[0].channels[0].dsp.get())
             {
@@ -2296,6 +2318,25 @@ private:
         waveWindow->toFront (true);
         waveWindow->editor.show (tr, t);
         waveWindow->editor.grabKeyboardFocus();
+    }
+
+    // an editor's mini transport (MiniTransport.h): top = the start of what it edits, or the loop's when Loop is on
+    void wireMini (MiniTransport& m, std::function<int64_t()> topOf)
+    {
+        m.clockText = [this] { return songClock.text(); };
+        if (topOf == nullptr) return;
+        m.onTop = [this, topOf]
+        {
+            auto& t = console.deck.transport;
+            if (console.deck.isRolling()) tapeCommand (desklink::stop);
+            if (! (t.loopOn.load() && t.hasArea())) console.deck.locate (topOf());
+            tapeCommand (desklink::play);   // with Loop on, play starts at the loop's top
+        };
+        m.onPlay = [this] { tapeCommand (console.deck.isRolling() ? desklink::stop : desklink::play); };
+        m.onStop = [this] { tapeCommand (desklink::stop); };
+        m.onLoop = [this] { setLoop (! console.deck.transport.loopOn.load()); };
+        m.isRolling = [this] { return console.deck.isRolling(); };
+        m.isLooping = [this] { return console.deck.transport.loopOn.load(); };
     }
 
     void showFloatingTransport()
@@ -2385,6 +2426,14 @@ private:
         juce::String trackName;
         for (auto& t : console.instruments) if (&t.src->midi == &track) { node = t.src.get(); trackName = juce::String (t.name); }
         auto* ed = new MidiEditor (resolve, id);
+        wireMini (ed->mini, [this, resolve, id]() -> int64_t
+        {
+            auto* tr = resolve();
+            auto c = tr != nullptr ? tr->find (id) : nullptr;
+            if (c == nullptr) return 0;
+            const double bpm = std::max (20.0, HostPlayHead::get().bpm.load());
+            return (int64_t) std::llround (c->start * 60.0 / bpm * console.deck.transport.sampleRate.load());
+        });
         ed->pianoRoll().onAudition = [this, resolve, node] (const juce::MidiMessage& m) { if (resolve() != nullptr && node != nullptr) node->audition (m); };
         auto close = [this, id] { editors.erase (id); };
         ed->onGone = [close] { juce::MessageManager::callAsync (close); };

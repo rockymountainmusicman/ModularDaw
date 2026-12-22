@@ -13,6 +13,7 @@
 #include "StripView.h"
 #include "WaveTools.h"
 #include "RingOut.h"
+#include "MiniTransport.h"
 #include <map>
 
 class WaveEditor final : public juce::Component, private juce::Timer
@@ -57,6 +58,23 @@ public:
         loopB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3fb8d9));
         loopB.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         button (zoomSelB, "Zoom in on the selection", [this] { zoomToSelection(); });
+        // the mini transport: |< plays from the take's start (the loop's when Loop is on), Play from the selection
+        playB.setVisible (false); loopB.setVisible (false);
+        mini.onTop = [this]
+        {
+            auto& t = deck.transport;
+            if (t.loopOn.load() && t.hasArea()) deck.locate (t.loopStart.load());
+            else if (take != nullptr && valid()) deck.locate (take->start);
+            deck.play();
+        };
+        mini.onPlay = [this] { if (deck.isRolling()) deck.stop(); else playSelection(); };
+        mini.onStop = [this] { deck.stop(); repaint(); };
+        mini.onLoop = [this] { toggleLoop(); };
+        mini.isRolling = [this] { return deck.isRolling(); };
+        mini.isLooping = [this] { return deck.transport.loopOn.load() && deck.isRolling(); };
+        mini.setPlayTooltip ("Play from the start of the selection (or the cursor); Stop when playing");
+        mini.setLoopTooltip (loopB.getTooltip());
+        addAndMakeVisible (mini);
         gain.setSliderStyle (juce::Slider::LinearHorizontal);
         gain.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 20);
         gain.setRange (-24.0, 12.0, 0.1);
@@ -184,7 +202,7 @@ public:
         bar.removeFromLeft (8);
         // second row: listening and the view
         bar = getLocalBounds().removeFromTop (kBar).withTrimmedTop (kBar / 2 - 2).reduced (6, 3);
-        put (playB, 56); put (loopB, 56); put (soloB, 56);
+        put (mini, MiniTransport::kWidth); put (soloB, 56);
         bar.removeFromLeft (8);
         put (rangeB, 108);
         bar.removeFromLeft (8);
@@ -204,6 +222,7 @@ public:
         grabKeyboardFocus();
         if (take == nullptr || ! valid() || e.y < kBar) return;
         if (e.mods.isPopupMenu() && edgeAt ((float) e.x) != 0) { showHandleMenu(); return; }   // what the [ ] do
+        if (e.mods.isPopupMenu() && hasSel()) { showSelectionMenu(); return; }
         if (! e.mods.isPopupMenu() && ! deck.isRecording() && (edgeDrag = edgeAt ((float) e.x)) != 0)
         {
             edgeTo = edgeDrag < 0 ? take->start : take->end();   // the [ or ] under the mouse: drag it to trim
@@ -251,11 +270,52 @@ public:
         selA = std::max<int64_t> (take->start, std::min (anchor, p));
         selB = std::min<int64_t> (take->end(), std::max (anchor, p));
         if (selB - selA < 2) selA = selB = -1;
-        // past the edges: scroll along
+        // past the edges: scroll along, and keep scrolling while the mouse is held there (selecting beyond the view)
         const auto w = waveArea();
         if (e.x > w.getRight()) scrollBy ((double) (v1 - v0) * 0.04);
         if (e.x < w.getX()) scrollBy (-(double) (v1 - v0) * 0.04);
+        dragX = e.x; selecting = true;
         repaint();
+    }
+    int dragX = 0;
+    bool selecting = false;
+    void scrollWhileHeld()
+    {
+        if (! selecting || ! juce::ModifierKeys::currentModifiers.isLeftButtonDown() || take == nullptr || ! valid()) { selecting = false; return; }
+        const auto w = waveArea();
+        const int over = dragX > w.getRight() ? dragX - w.getRight() : dragX < w.getX() ? dragX - w.getX() : 0;
+        if (over == 0) return;
+        scrollBy ((double) (v1 - v0) * 0.02 * std::clamp (over / 20.0, -4.0, 4.0));
+        const int64_t p = sampleAt ((float) std::clamp (dragX, w.getX(), w.getRight()));
+        selA = std::max<int64_t> (take->start, std::min (anchor, p));
+        selB = std::min<int64_t> (take->end(), std::max (anchor, p));
+        repaint();
+    }
+
+    // right-click in a selection: everything that works on it
+    void showSelectionMenu()
+    {
+        juce::PopupMenu m;
+        const double secs = (double) (selB - selA) / rate();
+        m.addSectionHeader ("Selection: " + juce::String (secs, secs < 1.0 ? 3 : 2) + " s (" + juce::String (selB - selA) + " samples)");
+        m.addItem ("Play it", [this] { playSelection(); });
+        m.addItem ("Loop it", [this] { toggleLoop(); });
+        m.addItem ("Zoom to it", [this] { zoomToSelection(); });
+        m.addItem ("Make it the render range", [this] { selectionToRange(); });
+        m.addSeparator();
+        m.addItem ("Cut it out  (Delete)", [this] { cutSelection (false); });
+        m.addItem ("Silence it", [this] { cutSelection (true); });
+        m.addItem ("Keep only this (trim)", [this] { trimToSelection(); });
+        m.addItem ("Split at both ends", [this] { split(); });
+        m.addItem ("Fade in to its end", [this] { fade (true); });
+        m.addItem ("Fade out from its start", [this] { fade (false); });
+        m.addItem ("Normalize it", [this] { normalize(); });
+        m.addItem ("Reverse it", [this] { reverseSelection(); });
+        m.addSeparator();
+        m.addItem ("Find clicks in it", [this] { findClicks(); });
+        m.addItem ("Repair clicks in it", [this] { repairClicks (1.0f); });
+        m.addItem ("Clear the selection", [this] { selA = selB = -1; repaint(); });
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
     }
     void mouseUp (const juce::MouseEvent& e) override
     {
@@ -306,7 +366,13 @@ public:
         if (h != hoverEdge) { hoverEdge = h; repaint(); }
         setMouseCursor (h != 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
     }
-    void mouseExit (const juce::MouseEvent&) override { if (hoverEdge != 0) { hoverEdge = 0; repaint(); } }
+    bool menuOpen = false;
+    // leaving the wave puts the [ ] back to Crop (a Fade, Time stretch or Move wave is for the next drag only)
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (handleMode != 0 && edgeDrag == 0 && ! menuOpen) { handleMode = 0; repaint(); }
+        if (hoverEdge != 0) { hoverEdge = 0; repaint(); }
+    }
 
     // the [ at the take's start and the ] at its end, lit when the mouse is near; while dragged, the new length in bars
     void paintOverChildren (juce::Graphics& g) override
@@ -528,6 +594,9 @@ private:
                      fitB { "Whole take" }, zoomSelB { "Zoom selection" }, reverseB { "Reverse" }, findB { "Find clicks" },
                      repairB { "Repair clicks" }, smoothB { "Smooth" }, loopB { "Loop" }, soloB { "Solo" }, zoomOutB { "-" },
                      zoomInB { "+" }, samplesB { "Samples" };
+public:
+    MiniTransport mini;   // its clock is filled in by the app (the song clock's reading)
+private:
     std::vector<int64_t> clicks;   // found by Find clicks, on the tape's timeline
     juce::String note;             // what the last tool did
     juce::Slider gain;
@@ -546,7 +615,8 @@ private:
         m.addSubMenu ("Time stretch  (drag the ] to let it ring on)", st, true, nullptr, handleMode == 1);
         m.addItem ("Fade  (drag the [ for a fade in, the ] for a fade out)", true, handleMode == 2, [this] { handleMode = 2; repaint(); });
         m.addItem ("Move wave  (drag an edge to move the whole take)", true, handleMode == 3, [this] { handleMode = 3; repaint(); });
-        m.showMenuAsync (juce::PopupMenu::Options());
+        menuOpen = true;
+        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int) { menuOpen = false; });
     }
     int64_t edgeTo = 0;
     bool edgeFree = false;
@@ -932,6 +1002,7 @@ private:
         else if (take != nullptr && (take->start != lastStart || take->end() != lastEnd)) { remember(); dirty = true; repaint(); }
         for (auto& [path, src] : sources)
             if (src.thumb != nullptr && ! src.thumb->isFullyLoaded()) { dirty = true; repaint(); break; }
+        scrollWhileHeld();
         if (deck.isRolling()) repaint();
         const bool looping = deck.transport.loopOn.load() && deck.isRolling();
         if (loopB.getToggleState() != looping) loopB.setToggleState (looping, juce::dontSendNotification);

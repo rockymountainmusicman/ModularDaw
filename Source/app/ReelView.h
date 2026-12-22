@@ -602,7 +602,11 @@ public:
         if (hit.take != nullptr && onEditTake) onEditTake (hit.track, hit.take);   // the waveform editor
     }
 
-    void mouseExit (const juce::MouseEvent&) override { if (hoverTake != nullptr) { hoverTake = nullptr; hoverZone = Zone::none; repaint(); } }
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (handleMode != HandleMode::crop && ! drag.active && ! menuOpen) handleMode = HandleMode::crop;   // the [ ] go back to trimming
+        if (hoverTake != nullptr) { hoverTake = nullptr; hoverZone = Zone::none; repaint(); }
+    }
 
     void mouseMove (const juce::MouseEvent& e) override
     {
@@ -612,6 +616,8 @@ public:
             return;
         }
         const auto hit = findTake (e.position);
+        // a Fade, Time stretch or Move wave picked for one take: the [ ] go back to Crop once the mouse leaves that take
+        if (handleMode != HandleMode::crop && hit.take != armedTake) { handleMode = HandleMode::crop; repaint(); }
         if (hit.take != hoverTake || hit.zone != hoverZone) { hoverTake = hit.take; hoverZone = hit.zone; hoverLane = hit.lane; repaint(); }
         setMouseCursor (hit.zone == Zone::trimLeft || hit.zone == Zone::trimRight ? juce::MouseCursor::LeftRightResizeCursor
                         : hit.zone == Zone::fadeIn || hit.zone == Zone::fadeOut ? juce::MouseCursor::UpDownLeftRightResizeCursor
@@ -769,8 +775,12 @@ private:
     {
         return m == HandleMode::stretch ? "Time stretch" : m == HandleMode::fade ? "Fade" : m == HandleMode::move ? "Move wave" : "Crop";
     }
+    Take* armedTake = nullptr;   // the take the handle mode was picked on
+    bool menuOpen = false;
     void showHandleMenu()
     {
+        armedTake = hoverTake;
+        menuOpen = true;
         juce::PopupMenu m;
         m.addSectionHeader ("The [ and ] handles");
         m.addItem ("Crop  (drag an edge in or back out)", true, handleMode == HandleMode::crop, [this] { handleMode = HandleMode::crop; repaint(); });
@@ -780,7 +790,7 @@ private:
         m.addSubMenu ("Time stretch  (drag the ] to let it ring on)", st, true, nullptr, handleMode == HandleMode::stretch);
         m.addItem ("Fade  (drag the [ for a fade in, the ] for a fade out)", true, handleMode == HandleMode::fade, [this] { handleMode = HandleMode::fade; repaint(); });
         m.addItem ("Move wave  (drag an edge to move the whole take)", true, handleMode == HandleMode::move, [this] { handleMode = HandleMode::move; repaint(); });
-        m.showMenuAsync (juce::PopupMenu::Options());
+        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int) { menuOpen = false; });
     }
     struct Hit { Take* take = nullptr; TapeTrack* track = nullptr; int lane = -1; Zone zone = Zone::none; };
     struct Drag

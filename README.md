@@ -770,3 +770,12 @@ open each other's sessions.
 - **Albion 88** (planned): an 88-style desk with the colour of its input and output transformers on every channel.
 - **Northgate 12** (planned): a late-60s British studio desk in the TG style, as an app of its own.
 - Later: the editions syncing and working together as one larger system.
+
+### Welcome screen
+The app opens on a welcome card: New project, Open a project..., the recent projects (with when each was last saved), Session settings... and Audio interface settings.... Esc, Close or a click outside puts it away; "Show this at startup" turns it off. File > Welcome screen brings it back.
+
+### Mini transport in the editors
+The waveform editor and the piano roll each have a small transport: |< plays from the top (the start of the take or clip, or of the loop when Loop is on), Play, Stop, Loop and the song clock.
+
+### Selecting in the waveform editor at any zoom
+Drag to select; hold the mouse past the edge of the view and it keeps scrolling, so a selection can reach beyond what is shown. Right-click inside a selection for everything that works on it: play, loop, zoom to it, render range, cut, silence, trim, split, fades, normalize, reverse, find and repair clicks. A Fade, Time stretch or Move wave picked for the [ ] handles goes back to Crop once the mouse leaves the take (on the Reel and in the editor).
