@@ -43,7 +43,7 @@ struct WorkshopUnit final : InsertUnit
             struct Holder final : juce::Component
             {
                 explicit Holder (juce::AudioProcessorEditor* e) : editor (e) { addAndMakeVisible (*editor); setSize (e->getWidth(), e->getHeight()); }
-                ~Holder() override { editor.reset(); }
+                ~Holder() override { if (editor != nullptr) editor->processor.editorBeingDeleted (editor.get()); editor.reset(); }   // else createEditorIfNeeded gives nullptr next time
                 void resized() override { editor->setBounds (getLocalBounds()); }
                 void childBoundsChanged (juce::Component*) override { setSize (editor->getWidth(), editor->getHeight()); }
                 std::unique_ptr<juce::AudioProcessorEditor> editor;
