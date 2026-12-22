@@ -312,6 +312,19 @@ public:
                 strips.back()->setTitleTooltip ("Frozen: plays " + b.freeze->file.getFileName() + ". Click to unfreeze.");
             }
             else strips.back()->setTitleTooltip ("Click to freeze (render) this bus");
+            // the masking tape: the bus's name (blank tape while it has its plain "Aux n"); saved with the session
+            strips.back()->setScribble ([this, k]
+            {
+                if (k >= console.buses.size()) return juce::String();
+                const juce::String n (console.buses[k].name);
+                return n == "Aux " + juce::String ((int) k + 1) ? juce::String() : n;
+            },
+            [this, k] (const juce::String& t)
+            {
+                if (k >= console.buses.size()) return;
+                const auto name = t.trim();
+                console.buses[k].name = (name.isEmpty() ? "Aux " + juce::String ((int) k + 1) : name).toStdString();
+            });
             addAndMakeVisible (*strips.back());
         }
     }

@@ -194,6 +194,25 @@ static void songClock()
     }
 }
 
+// masking tape on an aux bus and an instrument: the names written on them come back with the session
+static void tapeLabels (const juce::File& dir)
+{
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("tapes").getChildFile ("Session.mdaw");
+    {
+        Console c;
+        CHECK (c.addBus() && c.addBus(), "two buses");
+        c.buses[1].name = "Drum verb";
+        CHECK (c.addInstrument ("Keys pad"), "an instrument");
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console c; juce::StringArray warnings;
+    CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    CHECK (c.buses.size() == 2 && c.buses[0].name == "Aux 1" && c.buses[1].name == "Drum verb", "the aux tape label is back (%s)", c.buses.size() > 1 ? c.buses[1].name.c_str() : "");
+    CHECK (c.instruments.size() == 1 && c.instruments[0].name == "Keys pad", "the instrument tape label is back");
+}
+
 static void soloEverywhere()
 {
     Console c;
@@ -2005,6 +2024,7 @@ int main()
     punchSettings (dir);
     raqInsert (dir);
     ultimateInsert (dir);
+    tapeLabels (dir);
     clickTrack();
     inputMonitoring();
     linkedDesks();
