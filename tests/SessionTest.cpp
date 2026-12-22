@@ -1121,6 +1121,41 @@ static void autoGain (const juce::File& dir)
     CHECK (a != nullptr && a->autoGain.load(), "auto gain back with the session");
 }
 
+// RaQ as an insert: it changes the sound, its slots and controls come back with the session, and the rack's faceplate
+// shows the four slots with In and Out
+static void raqInsert (const juce::File& dir)
+{
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("raq").getChildFile ("Session.mdaw");
+    const int out = raq::findParam ("output");
+    {
+        auto u = makeUtility ("RaQ");
+        auto* q = dynamic_cast<RaqUnit*> (u.get());
+        CHECK (q != nullptr && u->hasOwnEditor() && u->panelParams().size() == 6, "RaQ unit with its own window and a 6-control faceplate");
+        if (q == nullptr) return;
+        q->values[0] = 3.0f;                 // slot 1: Ivory Passive
+        q->values[(size_t) out] = -6.0f;
+        u->prepare (48000.0, 256);
+        std::vector<float> l (256), r (256);
+        float peak = 0;
+        for (int b = 0; b < 100; ++b)
+        {
+            for (int i = 0; i < 256; ++i) l[(size_t) i] = r[(size_t) i] = 0.5f * std::sin (2.0f * 3.14159265f * 1000.0f * (float) (b * 256 + i) / 48000.0f);
+            u->process (l.data(), r.data(), 256);
+            if (b > 60) for (float x : l) { CHECK (std::isfinite (x), "RaQ output finite"); peak = juce::jmax (peak, std::abs (x)); }
+        }
+        CHECK (peak < 0.4f && peak > 0.1f, "RaQ's output trim turns it down (peak %.3f)", peak);
+        Console c;
+        c.sections[0].channels[0].rack->set (0, u);
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console c; juce::StringArray warnings;
+    CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    auto* q = dynamic_cast<RaqUnit*> (c.sections[0].channels[0].rack->units()[0].get());
+    CHECK (q != nullptr && (int) q->values[0].load() == 3 && std::abs (q->values[(size_t) out].load() + 6.0f) < 1e-3f, "RaQ's slots and controls back from the session");
+}
+
 // TheDynamo as an insert: it compresses, its style and every control come back with the session, and the faceplate
 // in the rack shows only In, Thr, Out and Mix
 static void dynamoInsert (const juce::File& dir)
@@ -1743,6 +1778,7 @@ int main()
     joinClips();
     dynamoInsert (dir);
     autoGain (dir);
+    raqInsert (dir);
     clickTrack();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

@@ -154,7 +154,8 @@ public:
     std::atomic<float> inputDb { 0 }, thresholdDb { -18 }, ratio { 4 }, attackMs { 10 }, releaseMs { 250 }, outputDb { 0 },
                        mix { 1 }, character { 0.5f }, scHpfHz { 0 }, link { 1 },
                        rangeDb { 40 }, holdMs { 50 },              // the gate
-                       attackAmt { 0 }, sustainAmt { 0 };          // the transient shaper, -1 .. 1
+                       attackAmt { 0 }, sustainAmt { 0 },          // the transient shaper, -1 .. 1
+                       makeupDb { 0 };                             // gain after the compression, before the colour (0 .. +30 dB)
     std::atomic<bool> autoRelease { false };
 
     // ---- meters (audio thread writes) ----
@@ -182,7 +183,7 @@ public:
             case Engine::gate:      thresholdDb = -40; rangeDb = 40; attackMs = 0.5f; holdMs = 50; releaseMs = 150; break;
             case Engine::transient: attackAmt = 0; sustainAmt = 0; break;
         }
-        outputDb = 0; mix = 1; autoRelease = false;
+        outputDb = 0; makeupDb = 0; mix = 1; autoRelease = false;
     }
 
     void prepare (double sampleRate)
@@ -204,7 +205,7 @@ public:
     {
         const auto& v = voice();
         if (style.load() != lastStyle || mode.load() != lastMode) voiceChanged (v);
-        const float inG = dbToGain (inputDb.load()), outG = dbToGain (outputDb.load()), wet = std::clamp (mix.load(), 0.0f, 1.0f);
+        const float inG = dbToGain (inputDb.load()), outG = dbToGain (outputDb.load()), makeG = dbToGain (makeupDb.load()), wet = std::clamp (mix.load(), 0.0f, 1.0f);
         const float hpf = scHpfHz.load();
         const float hpA = hpf > 10 ? (float) std::exp (-2.0 * kPi * hpf / sr) : 0.0f;
         float grMax = 0, ip = 0, op = 0;
@@ -224,7 +225,7 @@ public:
             grMax = std::max (grMax, gr);
             for (int c = 0; c < 2; ++c)
             {
-                float y = colour (c, x[c], v) * outG;
+                float y = colour (c, x[c], v) * makeG * outG;   // makeup: back up after the gain reduction
                 y = lowTone.run (c, y); y = highTone.run (c, y);
                 y = dry[c] + (y - dry[c]) * wet;
                 (c == 0 ? l : r)[i] = y;

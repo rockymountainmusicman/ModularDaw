@@ -10,7 +10,7 @@
 namespace dynamo
 {
 enum ParamId { pStyle, pMode, pInput, pThreshold, pRatio, pAttack, pRelease, pOutput, pMix, pCharacter, pScHpf, pLink,
-               pRange, pHold, pAttackAmt, pSustainAmt, pAutoRelease, kParams };
+               pRange, pHold, pAttackAmt, pSustainAmt, pAutoRelease, pMakeup, kParams };   // new ones go at the end
 
 struct ParamInfo { const char* id; const char* name; float lo, hi, def, centre; const char* unit; };
 inline const std::array<ParamInfo, kParams>& paramInfo()
@@ -33,6 +33,7 @@ inline const std::array<ParamInfo, kParams>& paramInfo()
         { "attackamt", "Attack amount", -1, 1, 0, 0, "" },
         { "sustainamt", "Sustain amount", -1, 1, 0, 0, "" },
         { "autorelease", "Auto release", 0, 1, 0, 0, "" },
+        { "makeup", "Makeup", 0, 30, 0, 0, "dB" },
     } };
     return p;
 }
@@ -46,7 +47,7 @@ inline std::atomic<float>* floatParam (Processor& p, int id)
         case pAttack: return &p.attackMs;     case pRelease: return &p.releaseMs;     case pOutput: return &p.outputDb;
         case pMix: return &p.mix;             case pCharacter: return &p.character;   case pScHpf: return &p.scHpfHz;
         case pLink: return &p.link;           case pRange: return &p.rangeDb;         case pHold: return &p.holdMs;
-        case pAttackAmt: return &p.attackAmt; case pSustainAmt: return &p.sustainAmt;
+        case pAttackAmt: return &p.attackAmt; case pSustainAmt: return &p.sustainAmt; case pMakeup: return &p.makeupDb;
         default: return nullptr;
     }
 }
@@ -64,6 +65,14 @@ inline void setParam (Processor& p, int id, float v)
     if (id == pMode) { p.mode = juce::jlimit (0, 3, (int) std::lround (v)); return; }
     if (id == pAutoRelease) { p.autoRelease = v > 0.5f; return; }
     if (auto* f = floatParam (p, id)) *f = v;
+}
+
+// the knobs, in the order they sit on the face (Makeup after the compression controls, then Output and the rest)
+inline const std::array<int, 15>& knobIds()
+{
+    static const std::array<int, 15> k { pInput, pThreshold, pRatio, pAttack, pRelease, pRange, pHold, pAttackAmt, pSustainAmt,
+                                         pMakeup, pOutput, pMix, pCharacter, pScHpf, pLink };
+    return k;
 }
 
 struct DynamoControls
@@ -121,7 +130,7 @@ public:
         autoRel.onClick = [this] { controls.begin (pAutoRelease); controls.set (pAutoRelease, controls.get (pAutoRelease) > 0.5f ? 0.0f : 1.0f); controls.end (pAutoRelease); refreshAll(); };
         addAndMakeVisible (autoRel);
 
-        for (int id = pInput; id <= pSustainAmt; ++id)
+        for (int id : knobIds())
         {
             auto k = std::make_unique<Knob>();
             auto& s = k->slider;
@@ -198,7 +207,7 @@ public:
         outArea = { 676, 196, 80, 12 };
 
         std::vector<Knob*> shown;
-        for (int id = pInput; id <= pSustainAmt; ++id) if (knobs[(size_t) id]->slider.isVisible()) shown.push_back (knobs[(size_t) id].get());
+        for (int id : knobIds()) if (knobs[(size_t) id]->slider.isVisible()) shown.push_back (knobs[(size_t) id].get());
         const int perRow = 6, w = 88, h = 120;
         for (size_t i = 0; i < shown.size(); ++i)
         {
@@ -282,7 +291,7 @@ private:
     {
         auto show = [this] (int id, const char* label) { knobs[(size_t) id]->slider.setVisible (label != nullptr); knobs[(size_t) id]->label.setVisible (label != nullptr);
                                                          if (label != nullptr) knobs[(size_t) id]->label.setText (label, juce::dontSendNotification); };
-        for (int id = pInput; id <= pSustainAmt; ++id) show (id, nullptr);
+        for (int id : knobIds()) show (id, nullptr);
         const bool fixedRatio = v.ratios[(size_t) std::clamp (m, 0, 3)] != 0;
         switch (v.engine)
         {
@@ -298,7 +307,8 @@ private:
                 show (pThreshold, v.engine == Engine::opto ? "PEAK REDUCTION" : "THRESHOLD");
                 if (! fixedRatio) show (pRatio, "RATIO");
                 show (pAttack, "ATTACK"); show (pRelease, v.engine == Engine::diode ? "RECOVERY" : "RELEASE");
-                show (pOutput, v.engine == Engine::opto ? "GAIN" : "OUTPUT");
+                show (pMakeup, "MAKEUP");
+                show (pOutput, "OUTPUT");
                 show (pMix, "MIX"); show (pCharacter, v.colour == Colour::tape ? "WARMTH" : v.colour == Colour::tube ? "TUBE" : "COLOUR");
                 show (pScHpf, "SC HPF"); show (pLink, "LINK");
                 break;
@@ -327,7 +337,7 @@ private:
     void syncKnobs()
     {
         syncing = true;
-        for (int id = pInput; id <= pSustainAmt; ++id)
+        for (int id : knobIds())
         {
             auto& sl = knobs[(size_t) id]->slider;
             const float v = controls.get (id);

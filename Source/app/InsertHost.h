@@ -71,6 +71,12 @@ public:
             replace (rack, slot, u);
             openWindow (u);
         });
+        m.addItem ("RaQ (outboard EQ rack: 12 EQs in 4 slots)", [this, &rack, slot]
+        {
+            auto u = makeUtility ("RaQ");
+            replace (rack, slot, u);
+            openWindow (u);
+        });
         juce::PopupMenu util;
         util.addItem ("Tone generator", [this, &rack, slot] { replace (rack, slot, makeUtility ("Tone")); });
         util.addItem ("Phase / align", [this, &rack, slot] { replace (rack, slot, makeUtility ("Align")); });

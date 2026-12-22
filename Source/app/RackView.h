@@ -25,6 +25,7 @@ namespace rackui
         if (k == "IR")    return juce::Colour (0xff3e4c5c);
         if (k == "Tone")  return juce::Colour (0xff4a5a48);
         if (k == "Dynamo") return juce::Colour (0xff24272c);   // dark steel, like its own face
+        if (k == "RaQ")    return juce::Colour (0xff2e3035);
         return juce::Colour (0xff6b6e73);
     }
     inline juce::Colour ink (const InsertUnit* u) { return u != nullptr && u->kind() == "NAM" ? juce::Colour (0xff23211c) : juce::Colour (0xffe6e8eb); }
