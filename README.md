@@ -268,7 +268,7 @@ puts the render range over it, from its start to its end, ready to bounce or loo
 menu; the choice is remembered). MP3s are made with the Shine encoder (LGPL 2.0, fetched and built by CMake; a session
 at 88.2 or 96 kHz is resampled to 44.1 or 48 kHz for it). It bounces the loop / render area, or the whole song from the start to the end of the last
 take or clip, with 3 seconds after the end for reverb and delay tails (untick that on the menu). It runs faster than
-real time with a progress bar, and the status line says if the bounce clipped.
+real time with a progress bar, and the status line says if the bounce clipped. It asks for a name first (the next free "<session> mix n" is filled in; a name already used gets a number added, so an old bounce is never replaced).
 When it is done you can **Import it as a new track**: it lands on a new one-track section, lined up where it was bounced
 from (WAV, AIFF and FLAC; an MP3 bounce just opens its folder).
 

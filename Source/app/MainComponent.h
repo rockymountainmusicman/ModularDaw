@@ -3291,16 +3291,40 @@ private:
         return console.deck.reelFolder().getParentDirectory().getChildFile ("Bounces");
     }
 
+    // asks for the bounce's name first (the next free "<session> mix n" is filled in), then bounces
+    std::unique_ptr<juce::AlertWindow> nameWindow;
     void bounce (bool area)
+    {
+        if (render != nullptr || nameWindow != nullptr) return;
+        if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
+        const auto folder = bounceFolder();
+        const auto base = juce::File::createLegalFileName (folder.getParentDirectory().getFileName()) + (area ? " area " : " mix ");
+        juce::String suggested;
+        for (int k = 1;; ++k) { suggested = base + juce::String (k); if (! folder.getChildFile (suggested + BounceFormat::extension (bounceFormat.kind)).exists()) break; }
+        nameWindow = std::make_unique<juce::AlertWindow> ("Bounce", "Name the bounce (it goes in the session's Bounces folder as "
+                                                          + juce::String (BounceFormat::name (bounceFormat.kind)) + "):", juce::MessageBoxIconType::NoIcon, this);
+        nameWindow->addTextEditor ("name", suggested);
+        nameWindow->addButton ("Bounce", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        nameWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        nameWindow->enterModalState (true, juce::ModalCallbackFunction::create ([this, area, folder, suggested] (int r)
+        {
+            auto name = nameWindow != nullptr ? nameWindow->getTextEditorContents ("name").trim() : juce::String();
+            juce::MessageManager::callAsync ([this] { nameWindow.reset(); });
+            if (r != 1) return;
+            name = juce::File::createLegalFileName (name.isEmpty() ? suggested : name);
+            auto f = folder.getChildFile (name + BounceFormat::extension (bounceFormat.kind));
+            if (f.exists()) f = folder.getNonexistentChildFile (name, BounceFormat::extension (bounceFormat.kind), true);   // never over an old bounce
+            bounceTo (area, f);
+        }), false);
+    }
+
+    void bounceTo (bool area, const juce::File& f)
     {
         if (render != nullptr) return;
         auto& t = console.deck.transport;
-        if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
+        if (console.deck.isRolling()) return;
         const int64_t from = area ? t.loopStart.load() : 0, to = area ? t.loopEnd.load() : console.deck.lastSample();
-        const auto folder = bounceFolder();
-        const auto base = juce::File::createLegalFileName (folder.getParentDirectory().getFileName()) + (area ? " area " : " mix ");
-        juce::File f;
-        for (int k = 1;; ++k) { f = folder.getChildFile (base + juce::String (k) + BounceFormat::extension (bounceFormat.kind)); if (! f.exists()) break; }
+        bounceFolder().createDirectory();
         deviceManager.removeAudioCallback (this);
         auto pass = std::make_unique<MixBounce> (console, from, to, bounceTail ? 3.0 : 0.0, f, bounceFormat);
         auto* mb = pass.get();
