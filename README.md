@@ -519,6 +519,29 @@ the utilities and TheDynamo, whether the window is floating, shown in the rack o
   (about 1.5 seconds). The correction moves smoothly, stays within +/- 18 dB, and holds still through silence. The key
   shows the correction it is applying. It is saved with the session.
 
+## Linked desks (prototype)
+
+**Desks** on the top bar opens more consoles on this transport, each feeding this desk's mix bus, so you can track
+drums on one desk, vocals on another and mix them all here. There are two ways to do it, to compare:
+
+* **A: New desk window in this app.** A whole console (its own model, channels, reel and session) in a window of its
+  own. It runs on the same audio callback as this desk, so it is locked to the sample and adds no delay. It shares this
+  app, so a plugin that crashes on any desk takes the app down.
+* **B: New linked app desk.** A second copy of the Modular DAW, linked through shared memory. This desk keeps the
+  audio interface and passes the input and the transport to it. It adds one audio buffer of delay (its playback is
+  lined up, its recordings are corrected for it) and keeps one CPU core busy while audio runs, but if it crashes or
+  hangs it just goes quiet and everything else carries on.
+
+Both follow this desk's Play, Stop, Rec, loop and punch, and their own transport keys work this desk's tape. Rec
+starts every armed track on every desk together. The keyboard plays every desk. Only this desk's click is heard.
+
+**Desks and safety switches** (in the Desks menu) has a row for each desk with its return level, a meter, **Cut**
+(stop running it at once), **Show** and **Close** (saves its session, then closes it), and its state: Live, Cut, cut for
+running late (A: it took most of the buffer 8 times in a row), Not responding (B: its blocks stopped coming back; it
+comes back by itself), or Closed or crashed. Desks can be minimised freely: they keep playing.
+
+Each desk saves its own session. A linked project that reopens every desk together is not in this prototype yet.
+
 ## Input monitoring
 
 An input from the interface is silent until you choose to hear it, so open microphones stay out of the mix:

@@ -27,12 +27,13 @@ struct Transport
     // Before and after it the armed tracks play what is already on tape, so you hear the old part up to the punch.
     std::atomic<bool> punchOn { false };
 
-    // monitoring on the audio interface (its own direct monitor knob): the console passes no device input at all, so
-    // nothing is heard twice; armed tracks still record (HW Mon key on the transport)
-    std::atomic<bool> interfaceMonitor { false };
     std::atomic<int64_t> punchIn { 0 }, punchOut { 0 };
     bool hasPunch() const { return punchOut.load() > punchIn.load(); }
     bool punching() const { return punchOn.load() && hasPunch(); }
+
+    // monitoring on the audio interface (its own direct monitor knob): the console passes no device input at all, so
+    // nothing is heard twice; armed tracks still record (HW Mon key on the transport)
+    std::atomic<bool> interfaceMonitor { false };
 
     // audio thread: how much of a block of n can run before the loop end (n if the block does not cross it)
     int untilLoopEnd (int n) const

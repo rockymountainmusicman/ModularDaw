@@ -27,6 +27,8 @@
 #include "WaveEditor.h"
 #include "RenderTracksDialog.h"
 #include "LunchboxView.h"
+#include "Link.h"
+#include <thread>
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
 // the freeze items on a track's menu (channels, instrument tracks and aux buses)
@@ -430,16 +432,18 @@ class MainComponent final : public juce::Component, private juce::AudioIODeviceC
                             private juce::MidiInputCallback, private juce::MidiKeyboardState::Listener
 {
 public:
-    MainComponent()
+    // hostApp: this is a desk window of that app (A); appSlot: this copy of the app is linked desk n (B)
+    explicit MainComponent (MainComponent* hostApp = nullptr, int appSlot = -1) : linkHost (hostApp), linkSlot (appSlot)
     {
         auto& deck = console.deck;
-        rtz.setTooltip ("Return to zero");            rtz.onClick = [&deck] { deck.returnToZero(); };
+        initDeskSlots();
+        rtz.setTooltip ("Return to zero");            rtz.onClick = [this] { tapeCommand (desklink::toZero); };
         rew.setTooltip ("Back 5 seconds");            rew.onClick = [&deck] { deck.nudge (-5.0); };
         ffw.setTooltip ("Forward 5 seconds");         ffw.onClick = [&deck] { deck.nudge (5.0); };
-        stopB.setTooltip ("Stop (Space)");            stopB.onClick = [this] { stopTape(); };
-        playB.setTooltip ("Play (Space)");            playB.onClick = [&deck] { deck.play(); };
+        stopB.setTooltip ("Stop (Space)");            stopB.onClick = [this] { tapeCommand (desklink::stop); };
+        playB.setTooltip ("Play (Space)");            playB.onClick = [this] { tapeCommand (desklink::play); };
         recB.setTooltip ("Record the armed tracks. Press while playing to punch in.");
-        recB.onClick = [this] { startRecording(); };
+        recB.onClick = [this] { tapeCommand (desklink::record); };
         loopB.setClickingTogglesState (true);
         loopB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff9a7f22));
         loopB.setTooltip ("Loop: play the loop / render area over and over (set it in the reel's top bar; L)");
@@ -646,11 +650,19 @@ public:
         console.engine.prepare (48000.0, 512);
         console.commit();
 
-        auto saved = loadDeviceState();
-        deviceManager.initialise (Console::kDeviceInputs, 2, saved.get(), true);
-        deviceManager.addAudioCallback (this);
-        enableMidiInputs();
-        deviceManager.addMidiInputDeviceCallback ({}, this);   // every enabled MIDI input plays the instrument tracks
+        if (! deskMode())
+        {
+            auto saved = loadDeviceState();
+            deviceManager.initialise (Console::kDeviceInputs, 2, saved.get(), true);
+            deviceManager.addAudioCallback (this);
+            enableMidiInputs();
+            deviceManager.addMidiInputDeviceCallback ({}, this);   // every enabled MIDI input plays the instrument tracks
+        }
+        // linked desks: a desk plays through its host's interface and transport (Link.h)
+        desksB.setTooltip (deskMode() ? "This is a linked desk: it plays on its host's transport, into the host's mix"
+                                      : "Desks: more consoles on this transport, each feeding this desk's mix (A: windows in this app, B: linked apps)");
+        desksB.onClick = [this] { if (deskMode()) info ("Desks", "This is a linked desk. Open and close desks, and use the safety switches, on the host desk."); else desksMenu(); };
+        addAndMakeVisible (desksB);
         keyState.addListener (this);
         startTimerHz (30);
         masterInsert = std::make_unique<MasterInsert> (*console.masterRack, inserts);
@@ -669,12 +681,23 @@ public:
             if (reelView != nullptr) reelView->repaint();
         };
         setSize (1500, 980);
+        if (linkSlot >= 0) joinAppDesk();
     }
 
     ~MainComponent() override
     {
-        saveDeviceState();
-        saveLayout();
+        if (! deskMode()) closeAllDesks();
+        if (linkSlot >= 0)
+        {
+            deskQuit = true;
+            if (deskThread.joinable()) deskThread.join();
+            if (auto* s = mySlot()) s->state = 0;
+        }
+        if (! deskMode())
+        {
+            saveDeviceState();
+            saveLayout();
+        }
         masterFader.setLookAndFeel (nullptr);
         history.onRestored = nullptr;
         loupe.setPower (0);
@@ -703,7 +726,8 @@ public:
         }
         if (k == juce::KeyPress::spaceKey)
         {
-            if (rollingOrCounting()) stopTape(); else console.deck.play();
+            if (deskMode()) tapeCommand (hostState.load() != Transport::stopped || hostCounting.load() ? desklink::stop : desklink::play);
+            else if (rollingOrCounting()) stopTape(); else console.deck.play();
             return true;
         }
         if ((k.getTextCharacter() == 'l' || k.getTextCharacter() == 'L') && ! k.getModifiers().isAnyModifierKeyDown())
@@ -747,6 +771,8 @@ public:
         autoB.setBounds (head.removeFromLeft (124));
         head.removeFromLeft (8);
         addSection.setBounds (head.removeFromLeft (110));
+        head.removeFromLeft (4);
+        desksB.setBounds (head.removeFromLeft (64));
         head.removeFromLeft (12);
         zoomOut.setBounds (head.removeFromLeft (38));
         zoomLabel.setBounds (head.removeFromLeft (52));
@@ -827,7 +853,7 @@ private:
     juce::Viewport frameViewport, bayViewport;
     juce::Rectangle<int> deskArea, mainArea;
     juce::Slider masterFader;
-    juce::TextButton settings { "Settings" }, latencyB { "Latency" }, addSection { "+ Section" };
+    juce::TextButton settings { "Settings" }, latencyB { "Latency" }, addSection { "+ Section" }, desksB { "Desks" };
     // a button with a right-click menu (the click itself doesn't toggle it)
     struct MenuButton final : juce::TextButton
     {
@@ -2293,7 +2319,7 @@ private:
 
     void handleNoteOn (juce::MidiKeyboardState*, int ch, int note, float vel) override { console.midiIn (juce::MidiMessage::noteOn (ch, note, vel)); }
     void handleNoteOff (juce::MidiKeyboardState*, int ch, int note, float vel) override { console.midiIn (juce::MidiMessage::noteOff (ch, note, vel)); }
-    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override { console.midiIn (m); }
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override { console.midiIn (m); forwardMidi (m); }
 
     // turns on every MIDI input (a keyboard plugged in later is picked up by the timer)
     // the ones turned off in Session settings stay off; a device never seen before turns on unless that is switched off
@@ -2467,8 +2493,14 @@ private:
         }
         const auto count = click.when.load() != mdaw::Metronome::off && ! console.deck.isRolling()
                          ? click.countInLength (ph.bpm.load(), ph.numerator.load(), ph.denominator.load()) : 0;
+        const bool desksArmed = ! deskMode() && desksOn.load() && prepareDesks();   // linked desks get their armed tracks ready
         if (! console.deck.record (count == 0))
         {
+            if (desksArmed)   // only desks have armed tracks: this tape rolls (and counts in) for them
+            {
+                if (count > 0) click.startCountIn (count); else console.deck.transport.state = Transport::recording;
+                return;
+            }
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Record",
                                                     "Arm at least one track first: press R on its channel strip.");
             return;
@@ -3113,6 +3145,7 @@ private:
     {
         // a block that crosses the loop end runs in two parts, so the jump back is on the exact sample
         if (probe.active()) { probe.process (in, numIn, out, numOut, n); return; }   // loopback calibration has the interface
+        if (! deskMode()) runDesks (in, numIn, n);   // linked desks first, into their returns on this mix
         auto& t = console.deck.transport;
         std::array<const float*, 64> ins {};
         std::array<float*, 64> outs {};
@@ -3140,7 +3173,7 @@ private:
             const int64_t at = t.position.load();
             console.engine.process (ins.data(), numIn, outs.data(), numOut, part);
             console.directMonitor (ins.data(), numIn, outs.data(), numOut, part, t.sampleRate.load());
-            click.process (outs.data(), numOut, part, at, t.state.load(), bpm, num, den);
+            if (! deskMode()) click.process (outs.data(), numOut, part, at, t.state.load(), bpm, num, den);   // the host's click is the one heard
             t.advance (part);
             t.wrapLoop (at);
             done += part;
@@ -3153,13 +3186,14 @@ private:
         console.click.prepare (d->getCurrentSampleRate());
         console.engine.prepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
         console.commit();
+        for (auto& dp : deskList) if (dp != nullptr && dp->main != nullptr) dp->main->linkPrepare (d->getCurrentSampleRate(), d->getCurrentBufferSizeSamples());
     }
 
     void audioDeviceStopped() override {}
 
     void timerCallback() override
     {
-        if (++midiScan % 60 == 0) { enableMidiInputs(); autoSaveTick(); }
+        if (++midiScan % 60 == 0) { if (! deskMode()) enableMidiInputs(); autoSaveTick(); }
         floatWindows();
         console.engine.collectGarbage();
         console.deck.collect();
@@ -3167,7 +3201,12 @@ private:
         updateTransport();
         frame->tick();
         if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); console.updateMonitoring(); }   // sends and cords decide which buses a solo keeps
-        if (midiScan % 15 == 0) console.deck.recordLatency = roundTrip() + console.engine.latency();
+        if (deskMode()) linkDeskTick();
+        else
+        {
+            if (midiScan % 15 == 0) console.deck.recordLatency = roundTrip() + console.engine.latency();
+            if (desksOn.load()) linkHostTick();
+        }
         if (probing && probe.finished()) loopbackDone();
         updateStatus();
     }
@@ -3175,7 +3214,9 @@ private:
     void updateStatus()
     {
         juce::String s;
-        if (auto* d = deviceManager.getCurrentAudioDevice())
+        if (linkHost != nullptr) s << "Desk in this app: plays through the host desk's interface   ";
+        else if (linkSlot >= 0) s << (hostGone ? "Linked desk: the host stopped answering   " : "Linked desk " + juce::String (linkSlot + 1) + ": plays through the host desk's interface   ");
+        else if (auto* d = deviceManager.getCurrentAudioDevice())
             s << d->getTypeName() << ": " << d->getName() << "   " << juce::String (d->getCurrentSampleRate() / 1000.0, 1) << " kHz, "
               << d->getCurrentBufferSizeSamples() << " samples   ";
         else
@@ -3240,6 +3281,8 @@ private:
             xml->writeTo (stateFile());
         }
     }
+
+#include "LinkDesks.inc"
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

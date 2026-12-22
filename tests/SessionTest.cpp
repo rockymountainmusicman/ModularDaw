@@ -2,6 +2,7 @@
 // fresh console, and check everything came back. Then route a channel through the aux sends and buses.
 #include <JuceHeader.h>
 #include "app/Session.h"
+#include "app/Link.h"
 #include "app/TrackClipboard.h"
 #include "app/MidiTools.h"
 #include "app/History.h"
@@ -111,6 +112,57 @@ static void inputMonitoring()
     c.bay.apply();
     c.updateMonitoring();
     CHECK (ch.tape->liveInput.load(), "unpatched: device input 1 again");
+}
+
+// linked desks: a desk's return feeds the mix bus; a linked app's block comes back one callback later, a desk that
+// doesn't answer is never waited for, and Cut silences it
+static void linkedDesks()
+{
+    constexpr int N = 256;
+    Console c;
+    c.engine.prepare (48000.0, N);
+    auto ret = std::make_shared<desklink::Return>();
+    const int node = c.engine.add (ret, "Desk return");
+    c.engine.graph().connect ({ { node, 0 }, { c.mixSum, 0 } });
+    c.commit();
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::fill (ins[0].begin(), ins[0].end(), 0.25f);
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    auto shared = std::make_unique<desklink::Shared>();
+    auto& slot = shared->slots[0];
+    desklink::Clock clock;
+    // the "desk": doubles its input 1 into both sides
+    auto deskTurn = [&]
+    {
+        const auto job = slot.jobSeq.load();
+        for (int i = 0; i < N; ++i) slot.out[job & 1][0][i] = slot.out[job & 1][1][i] = 2.0f * slot.in[job & 1][0][i];
+        slot.doneSeq = job;
+    };
+    auto block = [&]
+    {
+        const bool sent = desklink::exchange (slot, *ret, in.data(), (int) in.size(), N, clock);
+        c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage();
+        return sent;
+    };
+    CHECK (block(), "the first block goes to the desk");
+    CHECK (std::abs (l[N - 1]) < 1e-6f, "nothing back yet: silence (%g)", l[N - 1]);
+    deskTurn();
+    CHECK (block(), "the next block goes once the last came back");
+    CHECK (std::abs (l[N - 1] - 0.5f) < 1e-3f && std::abs (r[N - 1] - 0.5f) < 1e-3f, "the desk's block plays one callback later, into the mix (%g)", l[N - 1]);
+    CHECK (! block(), "a desk still busy is skipped, not waited for");
+    CHECK (std::abs (l[N - 1]) < 1e-6f, "and is silent meanwhile (%g)", l[N - 1]);
+    deskTurn();
+    CHECK (block(), "it catches up");
+    ret->cut = true;
+    deskTurn();
+    block();
+    CHECK (std::abs (l[N - 1]) < 1e-6f, "Cut silences the desk (%g)", l[N - 1]);
+    ret->cut = false;
+    ret->levelDb = -6.0f;
+    deskTurn();
+    block();
+    CHECK (std::abs (l[N - 1] - 0.5f * juce::Decibels::decibelsToGain (-6.0f)) < 1e-3f, "the return level (%g)", l[N - 1]);
 }
 
 static void soloEverywhere()
@@ -1926,6 +1978,7 @@ int main()
     ultimateInsert (dir);
     clickTrack();
     inputMonitoring();
+    linkedDesks();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
     return fails ? 1 : 0;

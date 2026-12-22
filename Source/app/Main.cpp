@@ -9,11 +9,29 @@ class ModularDawApp final : public juce::JUCEApplication
 public:
     const juce::String getApplicationName() override    { return edition::name(); }
     const juce::String getApplicationVersion() override { return MDAW_VERSION; }
-    bool moreThanOneInstanceAllowed() override          { return false; }
+    // a linked desk (Desks > New linked app desk) is a second copy of the app on purpose
+    bool moreThanOneInstanceAllowed() override          { return linkDeskSlot() >= 0; }
+    static int linkDeskSlot()
+    {
+        const auto args = juce::StringArray::fromTokens (juce::JUCEApplicationBase::getCommandLineParameters(), true);
+        const int i = args.indexOf ("--link-desk");
+        return i >= 0 && i + 1 < args.size() ? args[i + 1].getIntValue() : -1;
+    }
+    static int linkDeskModel()
+    {
+        const auto args = juce::StringArray::fromTokens (juce::JUCEApplicationBase::getCommandLineParameters(), true);
+        const int i = args.indexOf ("--model");
+        return i >= 0 && i + 1 < args.size() ? args[i + 1].getIntValue() : 0;
+    }
 
     void initialise (const juce::String& commandLine) override
     {
         crashlog::install();
+        if (linkDeskSlot() >= 0)   // a linked desk: no splash, no crash report of the host's, straight to its console
+        {
+            window = std::make_unique<Window> (linkDeskSlot(), linkDeskModel());
+            return;
+        }
         const auto last = crashlog::takeLastReport();
         splash = std::make_unique<Splash>();
         splash->onGone = [this] { splash.reset(); if (window != nullptr) window->toFront (true); };
@@ -48,10 +66,13 @@ private:
     struct Window final : juce::DocumentWindow
     {
         void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
-        Window() : DocumentWindow (edition::title(), juce::Colour (0xff1b1d20), allButtons)
+        explicit Window (int linkSlot = -1, int model = 0)
+            : DocumentWindow (linkSlot >= 0 ? edition::title() + " - Linked desk " + juce::String (linkSlot + 1) + ": " + MainComponent::modelName (model) + " (linked app)"
+                                            : edition::title(), juce::Colour (0xff1b1d20), allButtons)
         {
             setUsingNativeTitleBar (true);
-            auto* main = new MainComponent();
+            auto* main = new MainComponent (nullptr, linkSlot);
+            if (linkSlot >= 0) main->setDeskModel (model);
             main->onShowDesktop = [this] { showDesktop(); };
             main->onBackdrop = [this] (bool on) { Backdrop::setEnabled (on); if (on) showBackdrop(); else backdrops.hide(); };
             main->backdropOn = [] { return Backdrop::enabled(); };
