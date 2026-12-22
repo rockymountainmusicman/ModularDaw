@@ -1,6 +1,6 @@
 ; Modular DAW by uFx Audio: the Windows installer (Inno Setup 6).
 ; The GitHub build makes Setup.exe from this; to make it by hand after a Release build:
-;   iscc /DMyVersion=0.1.0 /DDist=..\dist /DIcon=path\to\icon.ico installer\ModularDAW.iss
+;   iscc /DMyVersion=0.1.0 /DDist=..\dist installer\ModularDAW.iss
 ; Before installing, it runs the System Check: a performance test of this computer with suggested Windows settings,
 ; which you can apply (after a yes) and undo. Installs to Program Files, with Start menu shortcuts, an optional desktop
 ; shortcut, .mdaw sessions that open in Modular DAW with a double-click, and an uninstaller under Apps.
@@ -36,9 +36,8 @@ WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyExe}
 UninstallDisplayName={#MyApp}
 MinVersion=10.0
-#ifdef Icon
-SetupIconFile={#Icon}
-#endif
+SetupIconFile=uFx.ico
+WizardSmallImageFile=uFx-wizard.bmp,uFx-wizard-2x.bmp
 
 [Tasks]
 Name: "desktopicon"; Description: "Put a Modular DAW shortcut on the desktop"; GroupDescription: "Shortcuts:"
