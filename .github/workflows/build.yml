@@ -1,16 +1,29 @@
 name: Build
 
-on: [push, pull_request]
+# Windows and Linux. The Mac has its own workflow (build-mac.yml), so a shortage of GitHub's Mac machines cannot hold this up.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# a newer push to the same branch cancels the older run that is still going
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - { os: windows-latest, name: Windows }
+          - { os: ubuntu-24.04, name: Linux }
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Linux deps
         if: runner.os == 'Linux'
@@ -24,7 +37,7 @@ jobs:
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 4   # without a number Linux starts every compile at once and runs out of memory
 
       - name: Engine tests
         run: ctest --test-dir build -C Release --output-on-failure
@@ -44,6 +57,12 @@ jobs:
           cp "$b" dist/
           cp -r build/SystemCheck_artefacts/Release/. dist/
 
+      - name: Linux package
+        if: runner.os == 'Linux'
+        run: |
+          bash installer/linux/make-tar.sh build/ModularDAW_artefacts/Release ModularDAW
+          mkdir -p linux && mv dist/ModularDAW-Linux.tar.gz linux/
+
       - name: Installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -57,13 +76,19 @@ jobs:
           & $iscc @defs installer\ModularDAW.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: runner.os == 'Windows'
         with:
-          name: ModularDAW-Setup
+          name: ModularDAW-Windows
           path: installer/Output/*.exe
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: ModularDAW-${{ matrix.os }}
+          name: ModularDAW-${{ matrix.name }}-files
           path: dist
+
+      - uses: actions/upload-artifact@v6
+        if: runner.os == 'Linux'
+        with:
+          name: ModularDAW-Linux
+          path: linux
