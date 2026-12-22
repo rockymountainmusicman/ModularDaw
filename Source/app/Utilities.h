@@ -102,6 +102,7 @@ private:
 #include "DynamoUnit.h"
 #include "RaqUnit.h"
 #include "UltimateUnit.h"
+#include "WorkshopUnit.h"
 
 inline std::shared_ptr<InsertUnit> makeUtility (const juce::String& kind)
 {
@@ -110,5 +111,6 @@ inline std::shared_ptr<InsertUnit> makeUtility (const juce::String& kind)
     if (kind == "Dynamo") return std::make_shared<DynamoUnit>();
     if (kind == "RaQ") return std::make_shared<RaqUnit>();
     if (kind == "UltimateFX") return std::make_shared<UltimateUnit>();
+    if (kind == "Workshop") return std::make_shared<WorkshopUnit>();
     return makeFiveHundred (kind);   // the 500-series modules (Lunchbox.h)
 }

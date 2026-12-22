@@ -20,6 +20,7 @@
 #include "Freeze.h"
 #include "Instrument.h"
 #include "InsertRack.h"
+#include "Utilities.h"   // makeUtility: The Workshop in slot one
 #include "Edition.h"
 
 #include <map>
@@ -407,6 +408,17 @@ struct Console
         buses.push_back (b);
         renumber();
         return true;
+    }
+
+    // The Workshop in slot one of every channel, instrument and bus, and in the Master insert, wherever that slot is
+    // empty: a placeholder that passes the sound through and costs nothing until its window is opened (WorkshopUnit.h)
+    void ensureWorkshops()
+    {
+        auto fill = [] (InsertRack& r) { if (r.units()[0] == nullptr) r.set (0, makeUtility ("Workshop")); };
+        for (auto& s : sections) for (auto& ch : s.channels) fill (*ch.rack);
+        for (auto& t : instruments) fill (*t.rack);
+        for (auto& b : buses) fill (*b.rack);
+        fill (*masterRack);
     }
 
     // ---- keys (sidechains) ----

@@ -1996,6 +1996,8 @@ private:
         }
         reelB.setToggleState (reelModule.shown, juce::dontSendNotification);
         rackB.setToggleState (rackModule.shown, juce::dontSendNotification);
+        // the outboard rack is retired (The Workshop in slot one does its job): it only shows for a session that has units in it
+        rackB.setVisible (! console.outboard.empty() || rackModule.shown);
         consoleB.setToggleState (consoleModule.shown, juce::dontSendNotification);
         resized();
     }
@@ -3330,6 +3332,8 @@ private:
 
     void structureChanged()
     {
+        console.ensureWorkshops();   // The Workshop waits in every empty slot one
+        rackB.setVisible (! console.outboard.empty() || rackModule.shown);   // the retired rack, for sessions that use it
         console.applyKeys();   // keys (sidechains) a paste or a new bus brought in
         console.commit();
         frame->rebuild();

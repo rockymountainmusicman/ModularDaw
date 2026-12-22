@@ -97,7 +97,7 @@ public:
         if (unit != nullptr)
         {
             m.addSectionHeader (unit->kind() + ": " + unit->name());
-            m.addItem (unit->kind() == "VST3" ? "Open editor" : "Settings", [this, unit] { openWindow (unit); });
+            m.addItem (unit->kind() == "VST3" ? "Open editor" : unit->kind() == "Workshop" ? "Open The Workshop" : "Settings", [this, unit] { openWindow (unit); });
             m.addItem ("Bypass", true, unit->bypassed.load(), [this, unit] { unit->bypassed = ! unit->bypassed.load(); changed(); });
             m.addItem ("Remove", [this, &rack, slot] { replace (rack, slot, nullptr); });
             if (rack.takesKey() || rack.keyBus.load() >= 0)
@@ -105,6 +105,13 @@ public:
             m.addSeparator();
             m.addSectionHeader ("Replace with");
         }
+        if (unit == nullptr || unit->kind() != "Workshop")
+            m.addItem ("The Workshop (28 effects in lanes, built in)", [this, &rack, slot]
+            {
+                auto u = makeUtility ("Workshop");
+                replace (rack, slot, u);
+                openWindow (u);
+            });
         m.addItem ("VST3 plugin...", [this, &rack, slot] { chooseVst3 (rack, slot); });
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent VST3 plugins", recent);
         m.addItem ("NAM capture...", [this, &rack, slot] { chooseFile (rack, slot, "nam"); });
@@ -213,7 +220,12 @@ public:
         x->setAttribute ("bypassed", u.bypassed.load());
         x->setAttribute ("autoGain", u.autoGain.load());
         x->setAttribute ("inDb", u.inDb.load()); x->setAttribute ("outDb", u.outDb.load()); x->setAttribute ("mix", u.mix.load());
-        if (auto* v = dynamic_cast<const Vst3Unit*> (&u))
+        if (auto* ws = dynamic_cast<const WorkshopUnit*> (&u))
+        {
+            const auto st = ws->state();
+            if (st.getSize() > 0) x->setAttribute ("state", st.toBase64Encoding());   // nothing while it is a placeholder
+        }
+        else if (auto* v = dynamic_cast<const Vst3Unit*> (&u))
         {
             x->addChildElement (v->desc.createXml().release());
             juce::MemoryBlock state;
@@ -250,6 +262,14 @@ public:
             juce::String err;
             unit = makeVst3 (x, rack.sampleRate(), rack.blockSize(), err);
             if (unit == nullptr) return err;
+        }
+        else if (kind == "Workshop")
+        {
+            auto ws = std::make_shared<WorkshopUnit>();
+            ws->prepare (rack.sampleRate(), rack.blockSize());
+            juce::MemoryBlock st;
+            if (st.fromBase64Encoding (x.getStringAttribute ("state"))) ws->setState (st);
+            unit = ws;
         }
         else if ((unit = makeUtility (kind)) != nullptr)
         {
