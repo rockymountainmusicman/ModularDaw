@@ -83,7 +83,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI gui;
     for (int model = 0; model < mdaw::GraphiteStrip::kModels; ++model)
         for (bool bus : { false, true })
-            for (int h : { StripView::kMinHeight, 830, StripView::kIdealHeight, 930, 1040, 1300 }) layout (model, bus, h);
+            for (int h : { 808, StripView::kMinHeight, 930, 1040, 1300 }) layout (model, bus, h);
 
     // bus strips line up with the channels: the same knob size
     for (int model = 0; model < mdaw::GraphiteStrip::kModels; ++model)

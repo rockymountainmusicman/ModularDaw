@@ -407,7 +407,7 @@ public:
     static constexpr int kWidth = 80, kIdealHeight = 860, kMinFader = 120;
     // the shortest a channel strip (with sends) can be before its fader gets squeezed; the console scrolls below this
     static constexpr int kTape = 22;   // the masking-tape name strip at the bottom
-    static constexpr int kMinHeight = 808;
+    static constexpr int kMinHeight = 860;
     std::function<void (InsertRack&, int slot, juce::Component& anchor)> onInsert;
     // an instrument track records MIDI onto the reel: its R arms that
     void setArm (std::atomic<bool>& flag, const juce::String& tip)
