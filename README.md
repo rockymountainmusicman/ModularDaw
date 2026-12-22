@@ -525,7 +525,8 @@ The clock on the transport shows where you are in the song as **BAR . BEAT . TIC
 time signature) in large lit digits, with the time, the song's length and a strip of the whole song under them. It
 turns red while recording and counts the beats of a count-in. Click it for the **big clock**, a window of its own that
 stays on top: the same readout across the room, the tempo and time signature, and the song strip with bar numbers;
-click the strip to put the tape there.
+click the strip to put the tape there. Bars or time can be the large reading: click the small reading (on the right of the
+transport clock, bottom left of the big clock) to swap them, and the choice is remembered on this computer.
 
 When you duplicate a MIDI section (Ctrl D, or Duplicate after it, on one clip or a selected group), the clock marks
 where the new copy ends: "Copy 3 ends, bar 25.1" on the transport clock for a few seconds, an amber line on the strip,
