@@ -471,6 +471,35 @@ public:
         replaceTake (tr, t, { left, right });
     }
 
+    // takes a..b out of a take: the rest stays where it is in time, with 3 ms fades at the cuts so they don't click.
+    // One step in the history (the split halves are put back in one go).
+    void cutRange (TapeTrack& tr, const Take* t, int64_t a, int64_t b)
+    {
+        a = std::max (a, t->start); b = std::min (b, t->end());
+        if (b - a < 64) return;
+        const int i = indexOf (tr, t);
+        if (i < 0) return;
+        const int64_t f = (int64_t) (transport.sampleRate.load() * 0.003);
+        std::vector<TakePtr> keep;
+        if (a > t->start + 64)
+        {
+            auto left = copyOf (*t);
+            left->length = a - t->start;
+            left->fadeIn = std::min<int64_t> (t->fadeIn, left->length / 2);
+            left->fadeOut = std::min<int64_t> (f, left->length / 2);
+            keep.push_back (left);
+        }
+        if (b < t->end() - 64)
+        {
+            auto right = copyOf (*t, true);
+            right->start = b; right->offset = t->offset + (b - t->start); right->length = t->end() - b;
+            right->fadeIn = std::min<int64_t> (f, right->length / 2);
+            right->fadeOut = std::min<int64_t> (t->fadeOut, right->length / 2);
+            keep.push_back (right);
+        }
+        replaceTake (tr, t, keep);
+    }
+
     // moves a take in time, and to another track if to is not the same; it lands on top there
     void move (TapeTrack& from, const Take* t, int64_t newStart, TapeTrack& to)
     {

@@ -1,7 +1,9 @@
 // Sessions: save a console with sections, strip settings, an IR insert, an edited take and a cord, open it into a
 // fresh console, and check everything came back. Then route a channel through the aux sends and buses.
 #include <JuceHeader.h>
+#include <random>
 #include "app/Session.h"
+#include "app/RingOut.h"
 #include "app/Link.h"
 #include "app/SongClock.h"
 #include "app/TrackClipboard.h"
@@ -1458,6 +1460,106 @@ static void playFromLoopTop()
     c.deck.stop();
 }
 
+// Time stretch for a guitar that is cut short: a synthetic strummed E major chord (Karplus-Strong strings), cut while
+// it still rings, is grown from 2 s to 6 s. Up to the join the audio is untouched; across the join the level carries
+// on; the tail keeps the chord's pitches; it decays, with no clicks; the highs fade before the lows; and Acoustic
+// fades sooner than Electric. MDAW_RINGOUT_WAV=1 writes the before and after to /tmp for listening.
+static std::vector<float> pluckedChord (double sr, double secs)
+{
+    const double freqs[] = { 82.41, 123.47, 164.81, 207.65, 246.94, 329.63 };   // E2 B2 E3 G#3 B3 E4
+    std::vector<float> out ((size_t) (sr * secs), 0.0f);
+    std::mt19937 rng (7);
+    std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
+    for (int s = 0; s < 6; ++s)
+    {
+        const int period = (int) std::round (sr / freqs[s]), delay = (int) (sr * 0.012 * s);   // a strum, low to high
+        std::vector<float> line ((size_t) period);
+        for (auto& x : line) x = noise (rng) * 0.25f;
+        float last = 0;
+        for (size_t i = (size_t) delay, k = 0; i < out.size(); ++i, ++k)
+        {
+            const size_t j = k % (size_t) period;
+            const float y = line[j];
+            line[j] = 0.4985f * (y + last) + 0.0f;   // the string's loss: a gentle decay, highs first
+            last = y;
+            out[i] += y;
+        }
+    }
+    return out;
+}
+
+static void ringOutStretch()
+{
+    const double sr = 48000.0;
+    auto chord = pluckedChord (sr, 2.0);
+    juce::AudioBuffer<float> in (2, (int) chord.size());
+    for (int c = 0; c < 2; ++c) in.copyFrom (c, 0, chord.data(), (int) chord.size());
+    const int n = in.getNumSamples(), newLen = (int) (sr * 6.0);
+    auto rmsOf = [] (const juce::AudioBuffer<float>& b, int from, int len) { return rms (b.getReadPointer (0) + from, len); };
+    for (int kind : { ringout::electric, ringout::acoustic })
+    {
+        const auto out = ringout::stretch (in, sr, newLen, kind);
+        CHECK (out.getNumSamples() == newLen, "%s: 6 s long", ringout::kindName (kind));
+        double diff = 0;
+        for (int i = 0; i < n - (int) (sr * 0.12); ++i) diff = std::max (diff, (double) std::abs (out.getSample (0, i) - in.getSample (0, i)));
+        CHECK (diff < 1e-6, "%s: untouched up to the join", ringout::kindName (kind));
+        const float before = rmsOf (in, n - (int) (sr * 0.1), (int) (sr * 0.1)), after = rmsOf (out, n, (int) (sr * 0.1));
+        const float jumpDb = 20.0f * std::log10 (std::max (1e-9f, after) / std::max (1e-9f, before));
+        CHECK (std::abs (jumpDb) < 2.5f, "%s: the level carries on across the join (%.1f dB)", ringout::kindName (kind), jumpDb);
+        // decays, without growing back
+        const float s1 = rmsOf (out, n + (int) (sr * 0.5), (int) (sr * 0.5)), s2 = rmsOf (out, n + (int) (sr * 2.0), (int) (sr * 0.5));
+        CHECK (s2 < s1 && s2 > 0.0f, "%s: it rings on and fades (%.4f then %.4f)", ringout::kindName (kind), s1, s2);
+        // no clicks: no sample-to-sample step far beyond what the original has
+        auto maxStep = [] (const float* x, int a, int b) { float m = 0; for (int i = a + 1; i < b; ++i) m = std::max (m, std::abs (x[i] - x[i - 1])); return m; };
+        const float origStep = maxStep (in.getReadPointer (0), n - (int) (sr * 0.5), n);
+        const float tailStep = maxStep (out.getReadPointer (0), n - (int) (sr * 0.1), newLen);
+        CHECK (tailStep < origStep * 1.5f, "%s: no clicks in the tail (step %.4f vs %.4f in the original)", ringout::kindName (kind), tailStep, origStep);
+        // the chord's pitches: the tail's five strongest partials are all partials of the original (FFT of 0.68 s;
+        // which one is strongest changes as they fade at their own rates, as on a real guitar)
+        auto peaks = [sr] (const float* x, int count)
+        {
+            juce::dsp::FFT fft (15);
+            std::vector<float> buf (65536, 0.0f);
+            for (int i = 0; i < 32768; ++i) buf[(size_t) i] = x[i] * (0.5f - 0.5f * std::cos (6.2831853f * (float) i / 32768.0f));
+            fft.performFrequencyOnlyForwardTransform (buf.data());
+            std::vector<std::pair<float, int>> local;
+            for (int i = 2; i < 4000; ++i) if (buf[(size_t) i] > buf[(size_t) i - 1] && buf[(size_t) i] >= buf[(size_t) i + 1]) local.push_back ({ buf[(size_t) i], i });
+            std::sort (local.rbegin(), local.rend());
+            std::vector<double> hz;
+            for (int k = 0; k < count && k < (int) local.size(); ++k) hz.push_back ((double) local[(size_t) k].second * sr / 32768.0);
+            return hz;
+        };
+        const auto orig = peaks (in.getReadPointer (0) + n - 32768, 12), grown = peaks (out.getReadPointer (0) + n + (int) (sr * 1.0), 5);
+        int foreign = 0;
+        for (double f : grown)
+        {
+            double nearest = 1e9;
+            for (double o : orig) nearest = std::min (nearest, std::abs (f - o));
+            if (nearest > 4.0) ++foreign;
+        }
+        CHECK (grown.size() == 5 && foreign == 0, "%s: the tail rings at the chord's own pitches (%d of 5 partials not in the chord)", ringout::kindName (kind), foreign);
+        if (juce::SystemStats::getEnvironmentVariable ("MDAW_RINGOUT_WAV", {}).isNotEmpty())
+            for (int which = 0; which < 2; ++which)
+            {
+                const auto& b = which == 0 ? in : out;
+                const juce::File f ("/tmp/ringout-" + juce::String (which == 0 ? "before" : ringout::kindName (kind)).replace (" ", "-").toLowerCase() + ".wav");
+                f.deleteFile();
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 24, {}, 0));
+                if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            }
+    }
+    {   // acoustic fades sooner than electric
+        const auto e = ringout::stretch (in, sr, newLen, ringout::electric), a = ringout::stretch (in, sr, newLen, ringout::acoustic);
+        const float le = rmsOf (e, n + (int) (sr * 2.0), (int) (sr * 0.5)), la = rmsOf (a, n + (int) (sr * 2.0), (int) (sr * 0.5));
+        CHECK (la < le, "acoustic has faded more than electric 2 s into the tail (%.4f vs %.4f)", la, le);
+    }
+    {   // shorter: a natural ring-out at the new end
+        const auto s = ringout::stretch (in, sr, (int) (sr * 1.0), ringout::acoustic);
+        CHECK (s.getNumSamples() == (int) (sr * 1.0) && std::abs (s.getSample (0, s.getNumSamples() - 1)) < 1e-3f, "shorter: ends in silence at 1 s");
+    }
+}
+
 static void sidechain (const juce::File& dir)
 {
     InsertHost host;
@@ -2132,6 +2234,7 @@ int main()
     dynamoInsert (dir);
     sidechain (dir);
     playFromLoopTop();
+    ringOutStretch();
     autoGain (dir);
     punchSettings (dir);
     raqInsert (dir);

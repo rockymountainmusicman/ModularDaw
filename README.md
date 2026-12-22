@@ -159,6 +159,24 @@ remove and show the file, and for tempo detection and quantize (below). Keys: S 
 remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop, I and O set the render range
 start and end at the playhead. Edits never change the WAV files.
 
+**The [ and ] handles.** Move the mouse to the start or end of a take, on the reel or in the waveform editor, and a
+**[** or **]** lights up there: grab it and drag. It **crops** by default (drag back out and the audio comes back), snapping
+to the beat (hold Alt to drag freely), with the new length shown in bars and beats as you drag. Right-click a handle to
+pick what the next drag does: **Crop**, **Time stretch** (Electric guitar or Acoustic guitar), **Fade** (the [ draws a
+fade in, the ] a fade out) or **Move wave** (the whole take moves). After one drag the handles go back to Crop.
+
+**Time stretch** is for a guitar that doesn't get to ring out, typically the last chord of a song. Drag the take's ]
+past its end, for example to the downbeat two bars later, and the chord keeps ringing at the same pitch. It learns the
+take's own ring from its last second: the lows, mids and highs, and how fast each was fading. Then it grows the tail
+from the take's own last moments in overlapping bell-curve (Gaussian) grains, each lined up wave for wave with the one
+before it. **Electric** holds its sustain longer, as an amp does; **Acoustic** fades at its natural rate, with the highs
+going first. Drag the ] in instead and it rings out sooner, with a natural fade. The result is a new WAV file beside the
+take's own, and Ctrl Z puts the take back as it was.
+
+**Fades on the reel:** right-click a take, then **Fades**: a fade in or out of 10 ms to 3 s, their curves, or remove both.
+**Highlight and Delete:** Shift drag across part of a take to highlight it, then press Delete to take out only that part.
+The rest stays where it was in time, with tiny fades at the cuts.
+
 **Waveform editor.** A window of its own for one take, with the whole track around it (the other pieces dimmer; click
 one to edit it instead). Click to place the cursor, drag to select (Shift click extends, double-click selects the whole
 take); the wheel zooms, Shift + wheel scrolls, and close up you see the samples themselves. The buttons: **Split** (at
