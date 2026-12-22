@@ -266,6 +266,31 @@ On the patchbay, **A*n* in** feeds a bus from any top jack (a channel's direct o
 is the bus's output, normalled into the mix; patch it elsewhere to take the bus out of the mix (for example to a
 channel's In to print the reverb to tape).
 
+### Keys (sidechains): duck the bass with the drums
+
+Any insert slot's plugin can listen to an aux bus instead of its own track, with no patching. The bus is the **key**:
+it sets when the plugin works, and the track is still the sound that passes through. TheDynamo, the Cascade Comp
+and VST3 plugins that have a sidechain input (often called "sidechain", "key" or "bus receive") all take it.
+
+1. **Drums:** turn **AUX 1** up on the drum channel (or channels). Light its **1** switch for a pre-fader send, so the
+   key keeps its level whatever the drum fader does.
+2. **Aux 1:** pull its fader all the way down (or mute it). The key still flows; only its sound leaves the mix.
+3. **Bass:** load TheDynamo (or your own sidechain plugin) in an insert slot.
+4. **Key:** click **Key: off** in the plugin window's top bar, or open the slot's menu and go to **Key (sidechain)**,
+   and pick **Aux 1**. The button now reads *Key: Aux 1* and is lit green. A masking-tape name on the bus shows there too.
+5. **Set it:** play the song and lower TheDynamo's **Threshold** until the bass dips on each hit. A higher **Ratio**
+   ducks deeper; **Attack** sets how fast it dips and **Release** how fast the bass comes back between hits.
+   Starting point: Snapline VCA, Threshold -20 dB, Ratio 4:1, Attack 3 ms, Release 150 ms.
+
+**Key listen** (in the same menu) lets you hear the key on that track instead of the track itself, to check what the
+plugin hears. Turn it off to hear the bass again; it isn't saved.
+
+The key is taken from the bus after its strip and inserts and before its fader, and the engine lines it up with the
+track, so plugin delay on either path never puts the duck early or late. A track can't be keyed by a bus it feeds itself
+(that would go round in a loop), and you'll be told so. The key is saved with the session; removing the bus turns it off.
+TheDynamo's compressor and gate styles follow a key (the gate's **Duck** mode is another way to duck); its multiband
+and transient styles always hear their own track.
+
 ### Freezing a bus, a track or an instrument
 
 A heavy reverb on a bus can be rendered once so it costs no CPU. Click the bus name (*Aux 1*) and choose **Freeze**. The

@@ -147,6 +147,7 @@ struct CascadeComp final : InsertUnit
                  { "thrust", "Thrust", &thrust, 0, 1, 0, 0, {}, true } };
     }
     void prepare (double sampleRate, int) override { sr = sampleRate; env = 0; lastOut = 0; sc.highpass (sr, 90); }
+    bool takesKey() const override { return true; }
     std::atomic<float> grDb { 0 };   // for a meter
     void process (float* l, float* r, int n) override
     {
@@ -159,7 +160,8 @@ struct CascadeComp final : InsertUnit
         for (int i = 0; i < n; ++i)
         {
             // the detector hears the input (New) or the output (Old); Thrust lets the lows through it more quietly
-            float d = feedback ? lastOut : std::max (std::abs (l[i]), std::abs (r[i]));
+            float d = keyL != nullptr ? std::max (std::abs (keyL[i]), std::abs (keyR[i]))   // keyed: the detector hears the key
+                     : feedback ? lastOut : std::max (std::abs (l[i]), std::abs (r[i]));
             if (tr) d = 0.5f * std::abs (sc.run (0, d)) + 0.5f * d;
             const float level = mdaw::gainToDb (std::max (d, 1e-6f));
             const float over = std::max (0.0f, level - t);

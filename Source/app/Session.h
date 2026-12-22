@@ -41,6 +41,7 @@ namespace session
     inline void saveInserts (InsertRack& rack, InsertHost& host, const juce::File& dir, juce::XmlElement& parent, Live* live = nullptr)
     {
         const auto& units = rack.units();
+        if (rack.keyBus.load() >= 0) parent.setAttribute ("key", rack.keyBus.load());   // the aux bus that keys it
         for (int i = 0; i < InsertRack::kSlots; ++i)
             if (auto& u = units[(size_t) i])
             {
@@ -64,6 +65,7 @@ namespace session
     // fills the rack's slots from the session; a slot the session leaves empty is emptied
     inline void restoreInserts (InsertRack& rack, InsertHost& host, const juce::File& dir, const juce::XmlElement& parent, juce::StringArray& warnings, const Live* live = nullptr)
     {
+        rack.keyBus = parent.getIntAttribute ("key", -1);   // wired by Console::applyKeys once the buses are there
         std::array<bool, InsertRack::kSlots> listed {};
         for (auto* ix : parent.getChildWithTagNameIterator ("Insert"))
         {
@@ -544,6 +546,7 @@ namespace session
             for (auto& cord : cords) c.bay.patch (cord);
         }
 
+        c.applyKeys();      // the keys (sidechains), now that every bus is there
         c.refreshNames();   // channel names from the reel
         for (auto& [ref, f] : frozen)
             if (! FreezeRender::freeze (c, ref, f)) warnings.add (f.getFileName() + ": frozen render not found, the track plays live");

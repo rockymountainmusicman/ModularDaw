@@ -20,6 +20,45 @@ class InsertHost
 public:
     std::function<void()> onChanged;   // a slot changed: recompile (latency) and refresh the strips
     std::function<InstrumentNode* (const InsertRack&)> instrumentFor;   // the instrument track this insert rack belongs to, if any
+    // keys (sidechains): the aux buses by name, wiring a rack's key (false: it would loop), and the rack a unit is in
+    std::function<juce::StringArray()> keyBusNames;
+    std::function<bool (InsertRack&, int bus)> setKey;
+    std::function<InsertRack* (const InsertUnit*)> rackOf;
+
+    juce::String keyText (const InsertRack& rack) const
+    {
+        const int k = rack.keyBus.load();
+        const auto names = keyBusNames ? keyBusNames() : juce::StringArray();
+        return k < 0 ? juce::String ("Key: off") : "Key: " + (k < names.size() ? names[k] : "Bus " + juce::String (k + 1));
+    }
+
+    // the Key menu: Off, each aux bus, and Key listen
+    juce::PopupMenu keyMenu (InsertRack& rack)
+    {
+        juce::PopupMenu k;
+        const int now = rack.keyBus.load();
+        k.addItem ("Off (the plugin hears its own track)", true, now < 0, [this, &rack] { chooseKey (rack, -1); });
+        const auto names = keyBusNames ? keyBusNames() : juce::StringArray();
+        if (names.isEmpty()) k.addItem ("(add an aux bus to key from)", false, false, [] {});
+        for (int b = 0; b < names.size(); ++b)
+            k.addItem (names[b], true, now == b, [this, &rack, b] { chooseKey (rack, b); });
+        k.addSeparator();
+        k.addItem ("Key listen (hear the key instead of the track)", now >= 0, rack.keyListen.load(), [&rack] { rack.keyListen = ! rack.keyListen.load(); });
+        return k;
+    }
+
+    void chooseKey (InsertRack& rack, int bus)
+    {
+        if (setKey && ! setKey (rack, bus))
+        {
+            const auto names = keyBusNames ? keyBusNames() : juce::StringArray();
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Key",
+                (bus < names.size() ? names[bus] : juce::String ("That bus")) + " can't key this track: the track already feeds it "
+                "(a send or a cord), so the signal would go round in a loop. Send a copy to another bus to key from.");
+            return;
+        }
+        changed();
+    }
 
     InsertHost()
     {
@@ -60,6 +99,8 @@ public:
             m.addItem (unit->kind() == "VST3" ? "Open editor" : "Settings", [this, unit] { openWindow (unit); });
             m.addItem ("Bypass", true, unit->bypassed.load(), [this, unit] { unit->bypassed = ! unit->bypassed.load(); changed(); });
             m.addItem ("Remove", [this, &rack, slot] { replace (rack, slot, nullptr); });
+            if (rack.takesKey() || rack.keyBus.load() >= 0)
+                m.addSubMenu (keyText (rack) + " (sidechain)", keyMenu (rack));
             m.addSeparator();
             m.addSectionHeader ("Replace with");
         }
@@ -465,13 +506,48 @@ public:
     };
 
     // a floating unit window's content: a bar with the Bypass and Auto gain keys above the unit's own editor
+    // the Key key for a unit's window, when the unit listens to a key: it names the bus keying it and opens the menu
+    struct KeyButton final : juce::TextButton, private juce::Timer
+    {
+        KeyButton (InsertHost& h, std::weak_ptr<InsertUnit> u) : host (h), unit (std::move (u))
+        {
+            setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff7fd1a8));
+            setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0f1012));
+            setTooltip ("Key (sidechain): pick an aux bus for this plugin to listen to instead of its own track. Send the "
+                        "drums to that bus and the bass ducks under them. Pull the bus fader down to keep the key out of the mix.");
+            onClick = [this]
+            {
+                if (auto* r = rack()) host.keyMenu (*r).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+            };
+            sync();
+            startTimerHz (4);
+        }
+        InsertRack* rack() const { auto p = unit.lock(); return p != nullptr && host.rackOf ? host.rackOf (p.get()) : nullptr; }
+        void sync()
+        {
+            auto* r = rack();
+            const auto t = r != nullptr ? host.keyText (*r) + (r->keyListen.load() ? "  (listen)" : "") : juce::String ("Key: off");
+            if (t != getButtonText()) setButtonText (t);
+            const bool on = r != nullptr && r->keyBus.load() >= 0;
+            if (on != getToggleState()) setToggleState (on, juce::dontSendNotification);
+        }
+        void timerCallback() override { sync(); }
+        InsertHost& host;
+        std::weak_ptr<InsertUnit> unit;
+    };
+
     struct WithBypass final : juce::Component
     {
         static constexpr int kBar = 28;
-        WithBypass (std::unique_ptr<juce::Component> ed, std::weak_ptr<InsertUnit> u, std::function<void()> toggled)
+        WithBypass (std::unique_ptr<juce::Component> ed, std::weak_ptr<InsertUnit> u, std::function<void()> toggled, InsertHost* keys = nullptr)
             : editor (std::move (ed)), bypass (u, std::move (toggled)), autoGain ([u] { return u.lock(); })
         {
             addAndMakeVisible (bypass); addAndMakeVisible (autoGain); addAndMakeVisible (*editor);
+            if (auto p = u.lock(); p != nullptr && keys != nullptr && p->takesKey())
+            {
+                key = std::make_unique<KeyButton> (*keys, u);
+                addAndMakeVisible (*key);
+            }
             fit();
         }
         void fit() { setSize (std::max (420, editor->getWidth()), editor->getHeight() + kBar); }
@@ -481,6 +557,7 @@ public:
             auto bar = r.removeFromTop (kBar).reduced (5, 3);
             bypass.setBounds (bar.removeFromLeft (90));
             autoGain.setBounds (bar.removeFromRight (150));
+            if (key != nullptr) key->setBounds (bar.removeFromRight (150).withTrimmedRight (6));
             editor->setTopLeftPosition (r.getX() + (r.getWidth() - editor->getWidth()) / 2, r.getY());
         }
         void childBoundsChanged (juce::Component* c) override { if (c == editor.get()) fit(); }   // a plugin that resizes itself
@@ -491,12 +568,13 @@ public:
             {
                 g.setColour (juce::Colour (0xffd18a2c));
                 g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                g.drawText ("BYPASSED", getLocalBounds().removeFromTop (kBar).withTrimmedLeft (104).withTrimmedRight (160), juce::Justification::centredLeft);
+                g.drawText ("BYPASSED", getLocalBounds().removeFromTop (kBar).withTrimmedLeft (104).withTrimmedRight (key != nullptr ? 310 : 160), juce::Justification::centredLeft);
             }
         }
         std::unique_ptr<juce::Component> editor;
         BypassButton bypass;
         AutoGainButton autoGain;
+        std::unique_ptr<KeyButton> key;
     };
 
 private:
@@ -589,7 +667,7 @@ public:
         {
             changed();   // the latency and the strips' plugin names follow
             for (auto& [k, win] : windows) if (win != nullptr) win->repaint();
-        });
+        }, this);
 
         auto w = std::make_unique<Window> (unit->kind() + ": " + unit->name(), [this, key] { dropEditors (key); });
         w->setContentOwned (content.release(), true);

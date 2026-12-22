@@ -200,6 +200,11 @@ public:
         preparedSplit = -1;
     }
 
+    // audio thread: an outside key (sidechain) for the next process() call, or nullptr for the processor's own signal.
+    // The compressor and gate styles listen to it (through the sidechain high-pass); multiband and transient styles
+    // always hear themselves.
+    void setKey (const float* l, const float* r) { keyL = l; keyR = r; }
+
     // audio thread: stereo in place
     void process (float* l, float* r, int n)
     {
@@ -215,12 +220,14 @@ public:
             const float dry[2] = { l[i], r[i] };
             ip = std::max (ip, std::max (std::abs (x[0]), std::abs (x[1])));
             float gr = 0;
+            const float key[2] = { keyL != nullptr ? keyL[i] : 0.0f, keyR != nullptr ? keyR[i] : 0.0f };
+            const float* k = keyL != nullptr && keyR != nullptr ? key : nullptr;
             switch (v.engine)
             {
-                case Engine::gate:      gr = gateSample (x, hpA); break;
+                case Engine::gate:      gr = gateSample (x, hpA, k); break;
                 case Engine::transient: gr = transientSample (x); break;
                 case Engine::multiband: gr = multibandSample (x, v); break;
-                default:                gr = compSample (x, v, hpA); break;
+                default:                gr = compSample (x, v, hpA, k); break;
             }
             grMax = std::max (grMax, gr);
             for (int c = 0; c < 2; ++c)
@@ -238,6 +245,8 @@ public:
 private:
     static constexpr double kPi = 3.14159265358979323846;
     double sr = 48000.0;
+    const float* keyL = nullptr;
+    const float* keyR = nullptr;
     std::array<float, 2> env {}, slow {}, rms {}, fb {}, hp {}, dc {}, dcx {};
     std::array<std::array<float, 2>, 3> bandEnv {};
     std::array<float, 2> gateGain {}, holdLeft {}, trFast {}, trSlow {};
@@ -289,7 +298,7 @@ private:
         return over > 0 ? s * over : 0.0f;
     }
 
-    float compSample (float* x, const Voice& v, float hpA)
+    float compSample (float* x, const Voice& v, float hpA, const float* key)
     {
         const int m = std::clamp (mode.load(), 0, 3);
         const int st = style.load();
@@ -312,7 +321,7 @@ private:
         float lev[2];
         for (int c = 0; c < 2; ++c)
         {
-            float d = feedback ? fb[(size_t) c] : x[c];
+            float d = key != nullptr ? key[c] : feedback ? fb[(size_t) c] : x[c];   // a key: the detector hears it instead
             if (hpA > 0) { const float h = d - hp[(size_t) c]; hp[(size_t) c] = d + hpA * (hp[(size_t) c] - d); d = h; }   // the sidechain high-pass
             if (thrust) d = d * 1.6f - hp[(size_t) c] * 0.6f;                                                            // listens less to the lows
             if (v.rms) { rms[(size_t) c] = rms[(size_t) c] * 0.999f + d * d * 0.001f; lev[c] = std::sqrt (rms[(size_t) c] * 2.0f); }
@@ -378,7 +387,7 @@ private:
         return grMax;
     }
 
-    float gateSample (float* x, float hpA)
+    float gateSample (float* x, float hpA, const float* key)
     {
         const bool duck = mode.load() == 1;
         const float t = thresholdDb.load(), range = std::max (0.0f, rangeDb.load());
@@ -387,7 +396,7 @@ private:
         float lev = 0;
         for (int c = 0; c < 2; ++c)
         {
-            float d = x[c];
+            float d = key != nullptr ? key[c] : x[c];
             if (hpA > 0) { const float h = d - hp[(size_t) c]; hp[(size_t) c] = d + hpA * (hp[(size_t) c] - d); d = h; }   // the key filter
             lev = std::max (lev, std::abs (d));
         }

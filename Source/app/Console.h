@@ -409,9 +409,74 @@ struct Console
         return true;
     }
 
+    // ---- keys (sidechains) ----
+    // Any insert rack can be keyed by an aux bus: the bus, after its strip and inserts and before its fader, is wired
+    // to the rack's key input, and TheDynamo, the Cascade Comp or a VST3 with a sidechain input there listens to it.
+    // Pull the bus fader down (or mute it) to keep a key bus out of the mix; the key still flows. The engine runs the bus
+    // first and lines it up with the track. A key that would close a loop (the track feeds the same bus) is refused.
+    struct KeyedRack { InsertRack* rack; int node; const mdaw::SendNode* sends = nullptr; };
+    std::vector<KeyedRack> keyableRacks()
+    {
+        std::vector<KeyedRack> v;
+        for (auto& s : sections) for (auto& ch : s.channels) v.push_back ({ ch.rack.get(), ch.rackNode, ch.sends.get() });
+        for (auto& b : buses) v.push_back ({ b.rack.get(), b.rackNode });
+        for (auto& t : instruments) v.push_back ({ t.rack.get(), t.rackNode, t.sends.get() });
+        for (auto& u : outboard) v.push_back ({ u.rack.get(), u.node });
+        for (auto& u : lunchbox) if (u.rack != nullptr) v.push_back ({ u.rack.get(), u.node });
+        return v;
+    }
+
+    // message thread: key the rack from bus (or -1 for none). false (nothing changes) if it would loop. Commit afterwards.
+    bool setKey (InsertRack& rack, int bus)
+    {
+        int node = -1;
+        const mdaw::SendNode* sends = nullptr;
+        for (auto& k : keyableRacks()) if (k.rack == &rack) { node = k.node; sends = k.sends; }
+        if (node < 0) return false;
+        if (bus >= 0 && bus < mdaw::SendNode::kSends && sends != nullptr && sends->levelDb[(size_t) bus].load() > -89.0f)
+            return false;   // the track's own send to that bus is up: it feeds the bus it would be keyed by
+        auto& g = engine.graph();
+        const int before = rack.keyBus.load();
+        std::vector<mdaw::Cable> old;
+        for (auto& c : g.wireCables()) if (c.to == mdaw::PortRef { node, 1 }) old.push_back (c);
+        for (auto& c : old) g.disconnect (c.from, c.to);
+        if (bus < 0 || bus >= (int) buses.size())
+        {
+            rack.keyBus = -1; rack.keyListen = false;
+            if (before >= 0) rewireSends();
+            return bus < 0;
+        }
+        rack.keyBus = bus;
+        rewireSends();
+        if (! g.connect ({ { buses[(size_t) bus].freezeNode, 0 }, { node, 1 } }))
+        {
+            rack.keyBus = before;
+            rewireSends();
+            for (auto& c : old) g.connect (c);
+            return false;
+        }
+        return true;
+    }
+
+    // wires every rack's key from its keyBus (after a session or a paste set them); one that would loop is turned off
+    void applyKeys()
+    {
+        for (auto& k : keyableRacks())
+        {
+            const int bus = k.rack->keyBus.load();
+            if (! setKey (*k.rack, bus)) setKey (*k.rack, -1);
+        }
+    }
+
     void removeBus (int i)
     {
         if (i < 0 || i >= (int) buses.size()) return;
+        for (auto& k : keyableRacks())   // keys from later buses move down with them; this bus's keys go
+        {
+            const int kb = k.rack->keyBus.load();
+            if (kb == i) { k.rack->keyBus = -1; k.rack->keyListen = false; }
+            else if (kb > i) k.rack->keyBus = kb - 1;
+        }
         auto& b = buses[(size_t) i];
         bay.removePair (b.inPair); bay.removePair (b.outPair);
         for (int id : { b.sumNode, b.stripNode, b.rackNode, b.freezeNode, b.node }) engine.graph().remove (id);
@@ -659,14 +724,15 @@ private:
     void rewireSends()
     {
         auto& g = engine.graph();
-        std::vector<int> senders;
-        for (auto& s : sections) for (auto& c : s.channels) senders.push_back (c.sendNode);
-        for (auto& t : instruments) senders.push_back (t.sendNode);
-        for (int node : senders)
+        std::vector<std::pair<int, const InsertRack*>> senders;
+        for (auto& s : sections) for (auto& c : s.channels) senders.push_back ({ c.sendNode, c.rack.get() });
+        for (auto& t : instruments) senders.push_back ({ t.sendNode, t.rack.get() });
+        for (auto [node, rack] : senders)
             for (int k = 0; k < mdaw::SendNode::kSends; ++k)
             {
                 for (auto& b : buses) g.disconnect ({ node, k }, { b.sumNode, 0 });
-                if (k < (int) buses.size()) g.connect ({ { node, k }, { buses[(size_t) k].sumNode, 0 } });
+                // a track keyed by bus k can't also feed it (that would be a loop): that one send is left unwired
+                if (k < (int) buses.size() && rack->keyBus.load() != k) g.connect ({ { node, k }, { buses[(size_t) k].sumNode, 0 } });
             }
     }
 

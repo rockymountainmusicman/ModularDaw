@@ -1416,6 +1416,98 @@ static void dynamoInsert (const juce::File& dir)
                  && std::abs (d->values[dynamo::pRatio].load() - 8.0f) < 1e-3f, "TheDynamo's style and controls back from the session");
 }
 
+// keys (sidechains): channel 2 (the drums) sends to Aux 1, Aux 1 keys TheDynamo on channel 1 (the bass). The bass ducks
+// only while the drums play, the key bus stays out of the mix with its fader down, loops are refused, and the key
+// comes back with the session and goes when its bus does
+static float rms (const float* x, int n);
+static float duckLevel (Console& c, float bass, float drums)
+{
+    constexpr int N = 256;
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    c.commit();
+    for (int k = 0; k < 200; ++k)
+    {
+        for (int i = 0; i < N; ++i)   // a 110 Hz bass and a 200 Hz "drum" tone
+        {
+            const float t = (float) (k * N + i) / 48000.0f;
+            ins[0][(size_t) i] = bass * std::sin (2.0f * 3.14159265f * 110.0f * t);
+            ins[1][(size_t) i] = drums * std::sin (2.0f * 3.14159265f * 200.0f * t);
+        }
+        c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); c.collect();
+    }
+    return rms (l.data(), N) + rms (r.data(), N);
+}
+
+static void sidechain (const juce::File& dir)
+{
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("sidechain").getChildFile ("Session.mdaw");
+    {
+        Console c;
+        c.engine.prepare (48000.0, 256);
+        armAll (c);
+        auto& bass = c.sections[0].channels[0];
+        auto& drums = c.sections[0].channels[1];
+        CHECK (c.addBus(), "a bus for the key");
+        drums.sends->levelDb[0] = 0.0f; drums.sends->pre[0] = true;   // the drums to Aux 1, pre-fader
+        drums.dsp->faderDb = -90.0f;                                   // only the bass in the mix
+        c.buses[0].dsp->faderDb = -90.0f;                              // the key bus out of the mix
+        auto u = makeUtility ("Dynamo");
+        auto* d = dynamic_cast<DynamoUnit*> (u.get());
+        CHECK (d != nullptr && u->takesKey(), "TheDynamo takes a key");
+        if (d == nullptr) return;
+        d->pickStyle (dynamo::kSnapline);
+        d->values[dynamo::pThreshold] = -20.0f;
+        d->values[dynamo::pRatio] = 10.0f;
+        d->values[dynamo::pMakeup] = 0.0f;
+        bass.rack->set (0, u);
+        CHECK (bass.rack->takesKey(), "the bass's rack takes a key");
+        const float dry = duckLevel (c, 0.003f, 0.0f);   // under the threshold on its own
+        CHECK (dry > 1e-3f && d->engine.grDb.load() < 0.5f, "the bass is heard, and on its own TheDynamo leaves it alone (%g, GR %.1f dB)", dry, d->engine.grDb.load());
+        CHECK (c.setKey (*bass.rack, 0) && bass.rack->keyBus.load() == 0, "Aux 1 keys the bass");
+        if (juce::SystemStats::getEnvironmentVariable ("MDAW_KEY_PNG", {}).isNotEmpty())   // a look at TheDynamo's window, keyed
+        {
+            c.buses[0].name = "Drums";
+            host.keyBusNames = [] { return juce::StringArray { "Aux 1 (Drums)" }; };
+            host.rackOf = [&bass] (const InsertUnit*) { return bass.rack.get(); };
+            InsertHost::WithBypass w (host.makeEditor (*u), std::weak_ptr<InsertUnit> (u), [] {}, &host);
+            w.resized();
+            auto img = w.createComponentSnapshot (w.getLocalBounds(), true, 1.0f);
+            juce::File ("/tmp/key-dynamo.png").deleteFile();
+            juce::FileOutputStream os (juce::File ("/tmp/key-dynamo.png"));
+            juce::PNGImageFormat().writeImageToStream (img, os);
+            host.closeAll();
+        }
+        const float quiet = duckLevel (c, 0.003f, 0.0f);
+        CHECK (std::abs (quiet - dry) < dry * 0.05f, "no drums: the bass is untouched (%g vs %g)", quiet, dry);
+        const float ducked = duckLevel (c, 0.003f, 0.5f);
+        CHECK (ducked < dry * 0.5f, "the drums duck the bass (%g vs %g)", ducked, dry);
+        bass.rack->keyListen = true;
+        const float listen = duckLevel (c, 0.003f, 0.5f);
+        CHECK (listen > 0.3f, "Key listen hears the drums (%g)", listen);
+        bass.rack->keyListen = false;
+        CHECK (! c.setKey (*drums.rack, 0) && drums.rack->keyBus.load() < 0, "the drums can't be keyed by the bus they feed (a loop)");
+        CHECK (! c.setKey (*c.buses[0].rack, 0), "a bus can't key itself");
+        CHECK (duckLevel (c, 0.003f, 0.5f) < dry * 0.5f, "the bass's key still works after the refusals");
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console c; juce::StringArray warnings;
+    c.engine.prepare (48000.0, 256);
+    CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    armAll (c);
+    auto& bass = c.sections[0].channels[0];
+    CHECK (bass.rack->keyBus.load() == 0, "the key comes back with the session");
+    const float dry = duckLevel (c, 0.003f, 0.0f);
+    CHECK (duckLevel (c, 0.003f, 0.5f) < dry * 0.5f, "and ducks the bass again");
+    c.removeBus (0);
+    CHECK (bass.rack->keyBus.load() < 0, "removing the bus turns the key off");
+    bass.rack->prepare (48000.0, 256);   // TheDynamo starts afresh (its program release remembers the long squeeze)
+    { const float after = duckLevel (c, 0.003f, 0.5f); CHECK (std::abs (after - dry) < dry * 0.05f, "and the drums no longer duck the bass (%g vs %g)", after, dry); }
+}
+
 // the 500 lunchbox and the tape machines: each module and machine is sane, a tone through the lunchbox reaches the
 // mix, and the lunchbox slots and the machine come back with the session
 static float rms (const float* x, int n) { double a = 0; for (int i = 0; i < n; ++i) a += (double) x[i] * x[i]; return (float) std::sqrt (a / juce::jmax (1, n)); }
@@ -2020,6 +2112,7 @@ int main()
     rackLoop();
     joinClips();
     dynamoInsert (dir);
+    sidechain (dir);
     autoGain (dir);
     punchSettings (dir);
     raqInsert (dir);

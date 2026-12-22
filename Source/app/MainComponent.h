@@ -591,6 +591,24 @@ public:
             for (auto& t : console.instruments) if (t.rack.get() == &r) return t.src.get();
             return nullptr;
         };
+        inserts.keyBusNames = [this]
+        {
+            juce::StringArray v;
+            for (size_t b = 0; b < console.buses.size(); ++b)
+            {
+                const juce::String n (console.buses[b].name);
+                const juce::String plain ("Aux " + juce::String ((int) b + 1));
+                v.add (n.isEmpty() || n == plain ? plain : plain + " (" + n + ")");
+            }
+            return v;
+        };
+        inserts.setKey = [this] (InsertRack& r, int bus) { return console.setKey (r, bus); };
+        inserts.rackOf = [this] (const InsertUnit* u) -> InsertRack*
+        {
+            for (auto& k : console.keyableRacks())
+                for (auto& slot : k.rack->units()) if (slot.get() == u) return k.rack;
+            return nullptr;
+        };
         inserts.onChanged = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp) sp->structureChanged(); }); };
         frame = std::make_unique<FrameView> (console, inserts);
         frame->onChange = [this] { structureChanged(); };
@@ -3176,6 +3194,7 @@ private:
 
     void structureChanged()
     {
+        console.applyKeys();   // keys (sidechains) a paste or a new bus brought in
         console.commit();
         frame->rebuild();
         refreshRack();
