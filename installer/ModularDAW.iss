@@ -46,11 +46,14 @@ Name: "assoc"; Description: "Open .mdaw session files with Modular DAW"; GroupDe
 [Files]
 Source: "{#Dist}\{#MyExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Dist}\{#CheckExe}"; DestDir: "{app}"; Flags: ignoreversion
+; one uninstaller for all uFx Audio products: the newest version stays, and it goes with the last product
+Source: "uninstaller\windows\Output\uFx Uninstaller.exe"; DestDir: "{commonpf64}\uFx Audio"; Flags: sharedfile uninsnosharedfileprompt
 
 [Dirs]
 Name: "{userdocs}\Modular DAW\Sessions"
 
 [Icons]
+Name: "{commonprograms}\uFx Audio\uFx Uninstaller"; Filename: "{commonpf64}\uFx Audio\uFx Uninstaller.exe"; Comment: "Remove uFx Audio products"; Flags: uninsneveruninstall
 Name: "{group}\{#MyApp}"; Filename: "{app}\{#MyExe}"
 Name: "{group}\{#MyApp} System Check"; Filename: "{app}\{#CheckExe}"; Comment: "Test this computer and tune Windows for audio"
 Name: "{group}\Uninstall {#MyApp}"; Filename: "{uninstallexe}"
@@ -121,4 +124,16 @@ begin
   { runs by itself the first time the page shows (not in a silent install) }
   if (CurPageID = CheckPage.ID) and (not CheckRan) and (not WizardSilent()) then
     RunCheck();
+end;
+
+// uFx Uninstaller is shared by all uFx Audio products. Windows counts them, and takes the program away with the last one; its Start
+// menu entry goes here.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usPostUninstall) and not FileExists(ExpandConstant('{commonpf64}\uFx Audio\uFx Uninstaller.exe')) then
+  begin
+    DeleteFile(ExpandConstant('{commonprograms}\uFx Audio\uFx Uninstaller.lnk'));
+    RemoveDir(ExpandConstant('{commonprograms}\uFx Audio'));
+    RemoveDir(ExpandConstant('{commonpf64}\uFx Audio'));
+  end;
 end;
