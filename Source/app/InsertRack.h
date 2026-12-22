@@ -82,6 +82,10 @@ struct InsertUnit
     virtual void process (float* l, float* r, int n) = 0;        // audio thread
     virtual int latency() const { return 0; }
     virtual juce::File file() const { return {}; }
+    // a unit with a window of its own (TheDynamo): the editor, and the few controls the rack's faceplate shows
+    virtual bool hasOwnEditor() const { return false; }
+    virtual std::unique_ptr<juce::Component> createEditor() { return nullptr; }
+    virtual std::vector<UnitParam> panelParams() { return params(); }
 
     std::atomic<bool> bypassed { false };
     std::atomic<float> inDb { 0.0f }, outDb { 0.0f }, mix { 1.0f };   // what each kind uses is listed in its settings

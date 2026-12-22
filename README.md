@@ -468,6 +468,15 @@ To move a module while it is docked, grab its tab or anywhere along its top rail
 
 The Main output stands at the right of the top row. Detach pops it out into its own window at the right edge of the screen, kept inside the screen so its title bar can always be grabbed (every window the app opens is kept that way), and Dock or closing the window puts it back.
 
+## TheDynamo
+
+TheDynamo is uFx Audio's 23-in-one dynamics unit: tube vari-mu, optical, FET, diode-bridge and VCA compressors,
+broadcast limiters, a three-band optical, a twin gate and a transient shaper. Load it in any insert slot, the rack or
+the master insert from the Load menu ("TheDynamo"). Its window is the full faceplate, with the style list, mode keys,
+the knobs for that style and a gain-reduction VU. In the rack it shows In, Thr, Out and Mix, plus Edit to open the
+window. Every control is saved with the session. The same engine is the TheDynamo VST3 plugin and The Workshop's
+TheDynamo, so a setting sounds the same in each.
+
 ## Layouts
 
 **Layout** (in the top bar, also on a right-click of any module's tab) has:

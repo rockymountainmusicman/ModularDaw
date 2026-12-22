@@ -1073,6 +1073,45 @@ static void masterInsert (const juce::File& dir)
     CHECK (d.masterRack->units()[0] != nullptr && d.masterRack->units()[0]->bypassed.load(), "master plugin back from the session");
 }
 
+// TheDynamo as an insert: it compresses, its style and every control come back with the session, and the faceplate
+// in the rack shows only In, Thr, Out and Mix
+static void dynamoInsert (const juce::File& dir)
+{
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("dynamo").getChildFile ("Session.mdaw");
+    {
+        auto u = makeUtility ("Dynamo");
+        auto* d = dynamic_cast<DynamoUnit*> (u.get());
+        CHECK (d != nullptr && u->hasOwnEditor() && u->panelParams().size() == 4, "TheDynamo unit with its own window and a 4-knob faceplate");
+        if (d == nullptr) return;
+        d->pickStyle (dynamo::kSnapline);
+        d->values[dynamo::pThreshold] = -30.0f;
+        d->values[dynamo::pRatio] = 8.0f;
+        u->prepare (48000.0, 256);
+        std::vector<float> l (256), r (256);
+        float peak = 0;
+        for (int b = 0; b < 200; ++b)
+        {
+            for (int i = 0; i < 256; ++i) l[(size_t) i] = r[(size_t) i] = 0.5f * std::sin (2.0f * 3.14159265f * 220.0f * (float) (b * 256 + i) / 48000.0f);
+            u->process (l.data(), r.data(), 256);
+            if (b > 150) for (float x : l) peak = juce::jmax (peak, std::abs (x));
+        }
+        CHECK (peak < 0.35f && d->engine.grDb.load() > 3.0f, "TheDynamo compresses in an insert (peak %.3f, GR %.1f dB)", peak, d->engine.grDb.load());
+
+        Console c;
+        c.sections[0].channels[0].rack->set (0, u);
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console c; juce::StringArray warnings;
+    CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    auto* d = dynamic_cast<DynamoUnit*> (c.sections[0].channels[0].rack->units()[0].get());
+    CHECK (d != nullptr, "TheDynamo back in its slot");
+    if (d != nullptr)
+        CHECK ((int) d->values[dynamo::pStyle].load() == dynamo::kSnapline && std::abs (d->values[dynamo::pThreshold].load() + 30.0f) < 1e-3f
+                 && std::abs (d->values[dynamo::pRatio].load() - 8.0f) < 1e-3f, "TheDynamo's style and controls back from the session");
+}
+
 // the 500 lunchbox and the tape machines: each module and machine is sane, a tone through the lunchbox reaches the
 // mix, and the lunchbox slots and the machine come back with the session
 static float rms (const float* x, int n) { double a = 0; for (int i = 0; i < n; ++i) a += (double) x[i] * x[i]; return (float) std::sqrt (a / juce::jmax (1, n)); }
@@ -1654,6 +1693,7 @@ int main()
     routing();
     rackLoop();
     joinClips();
+    dynamoInsert (dir);
     clickTrack();
     soloEverywhere();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);

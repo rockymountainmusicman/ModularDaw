@@ -24,6 +24,7 @@ namespace rackui
         if (k == "NAM")   return juce::Colour (0xffcfc6b0);
         if (k == "IR")    return juce::Colour (0xff3e4c5c);
         if (k == "Tone")  return juce::Colour (0xff4a5a48);
+        if (k == "Dynamo") return juce::Colour (0xff24272c);   // dark steel, like its own face
         return juce::Colour (0xff6b6e73);
     }
     inline juce::Colour ink (const InsertUnit* u) { return u != nullptr && u->kind() == "NAM" ? juce::Colour (0xff23211c) : juce::Colour (0xffe6e8eb); }
@@ -79,7 +80,7 @@ public:
             bypass.setTooltip ("Bypass: the input passes straight through");
             bypass.onClick = [this] { unit->bypassed = bypass.getToggleState(); };
             addAndMakeVisible (bypass);
-            if (unit->kind() == "VST3")
+            if (unit->kind() == "VST3" || unit->hasOwnEditor())
             {
                 edit.setTooltip ("Open the plugin's own window (or click anywhere on its faceplate)");
                 edit.onClick = [this] { if (onEdit) onEdit (unit); else host.openWindow (unit); };
@@ -87,7 +88,7 @@ public:
             }
             const juce::Colour caps[] = { graphite::red, graphite::grey, graphite::blue, graphite::green };
             int ci = 0;
-            for (auto& p : unit->params())
+            for (auto& p : unit->panelParams())
             {
                 if (p.isSwitch)
                 {
@@ -113,7 +114,7 @@ public:
 
     // a click anywhere on the faceplate (not on a knob or button) opens a plugin's own window, or the Load menu in an
     // empty space
-    bool opensOnClick() const { return unit == nullptr || unit->kind() == "VST3"; }
+    bool opensOnClick() const { return unit == nullptr || unit->kind() == "VST3" || unit->hasOwnEditor(); }
     void mouseMove (const juce::MouseEvent&) override { setMouseCursor (opensOnClick() ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor); }
     void mouseUp (const juce::MouseEvent& e) override
     {

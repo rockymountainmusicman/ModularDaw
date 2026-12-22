@@ -65,6 +65,12 @@ public:
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent VST3 plugins", recent);
         m.addItem ("NAM capture...", [this, &rack, slot] { chooseFile (rack, slot, "nam"); });
         m.addItem ("Impulse response (IR)...", [this, &rack, slot] { chooseFile (rack, slot, "ir"); });
+        m.addItem ("TheDynamo (23 compressors, limiters, a gate and a shaper)", [this, &rack, slot]
+        {
+            auto u = makeUtility ("Dynamo");
+            replace (rack, slot, u);
+            openWindow (u);
+        });
         juce::PopupMenu util;
         util.addItem ("Tone generator", [this, &rack, slot] { replace (rack, slot, makeUtility ("Tone")); });
         util.addItem ("Phase / align", [this, &rack, slot] { replace (rack, slot, makeUtility ("Align")); });
@@ -237,6 +243,7 @@ public:
             if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*v->plugin);
             return std::unique_ptr<juce::Component> (ed);
         }
+        if (unit.hasOwnEditor()) if (auto e = unit.createEditor()) return e;
         return std::make_unique<Settings> (unit);
     }
     void embed (InsertUnit* unit, std::function<void()> close) { dropEditors (unit); embedded[unit] = std::move (close); }
