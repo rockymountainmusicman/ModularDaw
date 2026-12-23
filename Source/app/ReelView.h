@@ -56,9 +56,11 @@ public:
     int64_t sampleAt (float x) const { return std::max<int64_t> (0, (int64_t) ((double) (x - (float) kNames) / pps * sr())); }
 
     // width to cover everything recorded plus room to the right
+    double reach = 0;   // seconds the zoom bar has been pulled out to, past the end of what's recorded
+
     void updateSize (int minW, int minH)
     {
-        const double secs = std::max ({ 120.0, (double) deck.lastSample() / sr() + 30.0, deck.seconds() + 30.0 });
+        const double secs = std::max ({ 120.0, (double) deck.lastSample() / sr() + 30.0, deck.seconds() + 30.0, reach });
         const int w = std::max (minW, kNames + (int) (secs * pps));
         const int h = std::max (minH, kRuler + kLane * lanes() + 8);
         if (w != getWidth() || h != getHeight()) setSize (w, h);
@@ -312,7 +314,7 @@ public:
             }
         }
         g.setColour (juce::Colour (0xff8e959d)); g.setFont (juce::FontOptions (11.0f));
-        const double step = pps >= 80 ? 1 : pps >= 30 ? 5 : pps >= 10 ? 10 : 30;
+        const double step = pps >= 80 ? 1 : pps >= 30 ? 5 : pps >= 10 ? 10 : pps >= 4 ? 30 : pps >= 1.5 ? 60 : pps >= 0.6 ? 300 : pps >= 0.25 ? 600 : 1800;
         const double s0 = std::floor ((double) sampleAt ((float) vis.getX()) / sr() / step) * step;
         for (double s = s0; xOf ((int64_t) (s * sr())) < (float) vis.getRight(); s += step)
         {
@@ -631,7 +633,7 @@ public:
             auto* vp = findParentComponentOfClass<juce::Viewport>();
             const int64_t at = sampleAt ((float) e.x);
             const float screenX = (float) e.x - (float) (vp != nullptr ? vp->getViewPositionX() : 0);
-            pps = std::clamp (pps * (w.deltaY > 0 ? 1.25 : 0.8), 2.0, 2000.0);
+            pps = std::clamp (pps * (w.deltaY > 0 ? 1.25 : 0.8), 0.1, 2000.0);
             updateSize (getWidth(), getHeight());
             if (vp != nullptr) vp->setViewPosition ((int) (xOf (at) - screenX), vp->getViewPositionY());
             repaint();
@@ -1614,10 +1616,10 @@ private:
 // The bar under the reel: the whole tape from left to right, with the part on screen as a blue thumb. Drag the thumb to
 // scroll, drag either end of it to zoom in or out (the other end stays put), double-click the bar to see the whole
 // tape, click outside the thumb to jump there. The white line is the playhead and the green band the loop area.
-class ReelZoomBar final : public juce::Component, public juce::SettableTooltipClient
+class ReelZoomBar final : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
-    static constexpr int kHeight = 16, kGrip = 7;
+    static constexpr int kHeight = 22, kGrip = 9;
 
     ReelZoomBar (ReelContent& c, juce::Viewport& v, TapeDeck& d) : content (c), viewport (v), deck (d) {}
 
@@ -1644,8 +1646,8 @@ public:
         g.setColour (juce::Colour (0xff3a7bd5).withAlpha (hover ? 0.95f : 0.8f));
         g.fillRoundedRectangle (thumb, 4.0f);
         g.setColour (juce::Colour (0xffcfe0f7));
-        for (auto x : { thumb.getX() + 3.0f, thumb.getRight() - 4.0f })   // the zoom grips
-            g.fillRect (juce::Rectangle<float> (x, thumb.getY() + 4, 1.5f, thumb.getHeight() - 8));
+        for (auto x : { thumb.getX() + 4.0f, thumb.getRight() - 6.0f })   // the zoom grips
+            g.fillRect (juce::Rectangle<float> (x, thumb.getY() + 5, 2.0f, thumb.getHeight() - 10));
         const float ph = xOf ((double) t.position.load() / std::max (1.0, t.sampleRate.load()));
         g.setColour (deck.isRecording() ? juce::Colour (0xffff5b4f) : juce::Colour (0xffe8ebef));
         g.fillRect (ph - 0.75f, 0.0f, 1.5f, r.getHeight());
@@ -1664,7 +1666,7 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         zone = zoneAt (e.position.x);
-        dragging = true; dragTotal = total(); a0 = leftSec(); b0 = rightSec();
+        dragging = true; dragTotal = dragScale = total(); a0 = leftSec(); b0 = rightSec(); lastX = e.position.x; lastD = 0;
         if (zone == Zone::outside)   // centre the view on the click, then drag on from there
         {
             const double len = b0 - a0, at = secAt (e.position.x);
@@ -1675,18 +1677,21 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        const double d = (double) e.getDistanceFromDragStartX() / std::max (1, getWidth()) * dragTotal;
-        const double minLen = viewW() / 2000.0;   // the reel's closest zoom
-        switch (zone)
-        {
-            case Zone::thumb: show (a0 + d, b0 + d); break;
-            case Zone::left:  show (std::min (a0 + d, b0 - minLen), b0); break;
-            case Zone::right: show (a0, std::max (b0 + d, a0 + minLen)); break;
-            case Zone::outside: break;
-        }
+        lastX = e.position.x;
+        lastD = (double) e.getDistanceFromDragStartX() / std::max (1, getWidth()) * dragScale;
+        apply();
+        // held at (or past) the right end: keep the tape running out, faster the further past
+        if ((zone == Zone::thumb || zone == Zone::right) && lastX >= (float) getWidth() - 8.0f) { if (! isTimerRunning()) startTimer (30); }
+        else stopTimer();
     }
 
-    void mouseUp (const juce::MouseEvent&) override { dragging = false; repaint(); }
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        stopTimer(); dragging = false;
+        content.reach = rightSec();   // zoomed back in: the extra tape folds away again
+        content.updateSize (viewport.getMaximumVisibleWidth(), viewport.getMaximumVisibleHeight());
+        repaint();
+    }
 
     void mouseDoubleClick (const juce::MouseEvent&) override
     {
@@ -1694,6 +1699,7 @@ public:
         const double sr = std::max (1.0, deck.transport.sampleRate.load());
         const double end = std::max ({ 30.0, (double) deck.lastSample() / sr * 1.05, deck.seconds() * 1.05 });
         dragging = false;
+        content.reach = 0;   // back to the tape that's actually used
         show (0.0, end);
     }
 
@@ -1702,7 +1708,7 @@ public:
     {
         a = std::max (0.0, a);
         if (b <= a) return;
-        const double pps = std::clamp (viewW() / (b - a), 2.0, 2000.0);
+        const double pps = std::clamp (viewW() / (b - a), 0.1, 2000.0);
         if (std::abs (pps - content.pps) > 1e-9) content.pps = pps;
         content.updateSize (viewport.getMaximumVisibleWidth(), viewport.getMaximumVisibleHeight());
         viewport.setViewPosition ((int) std::lround (a * content.pps), viewport.getViewPositionY());
@@ -1717,7 +1723,36 @@ private:
     TapeDeck& deck;
     Zone zone = Zone::outside;
     bool hover = false, dragging = false;
-    double dragTotal = 1, a0 = 0, b0 = 1;
+    double dragTotal = 1, dragScale = 1, a0 = 0, b0 = 1, lastD = 0;
+    float lastX = 0;
+    static constexpr double kMaxReach = 6.0 * 3600.0;   // six hours of tape is as far as it goes
+
+    void apply()
+    {
+        const double d = lastD, minLen = viewW() / 2000.0;   // the reel's closest zoom
+        double a = a0, b = b0;
+        switch (zone)
+        {
+            case Zone::thumb: a = a0 + d; b = b0 + d; break;
+            case Zone::left:  a = std::min (a0 + d, b0 - minLen); break;
+            case Zone::right: b = std::max (b0 + d, a0 + minLen); break;
+            case Zone::outside: return;
+        }
+        if (b > kMaxReach) { if (zone == Zone::thumb) a -= b - kMaxReach; b = kMaxReach; }
+        if (b > total()) content.reach = std::max (content.reach, b);
+        show (a, b);
+        dragTotal = std::max (dragTotal, b);   // the bar's own scale grows with the tape
+    }
+
+    void timerCallback() override
+    {
+        if (! dragging) { stopTimer(); return; }
+        const double over = std::max (0.0f, lastX - ((float) getWidth() - 8.0f));
+        const double step = (b0 - a0) * (0.02 + 0.004 * std::min (over, 200.0));   // 2% of the view per tick, up to ~80%
+        if (zone == Zone::thumb) a0 += step;
+        b0 += step;
+        apply();
+    }
 
     double secAt (float x) const { return (double) x / std::max (1, getWidth()) * (dragging ? dragTotal : total()); }
 
