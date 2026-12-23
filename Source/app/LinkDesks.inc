@@ -635,13 +635,12 @@ private:
 
     void showDesksPanel()
     {
-        if (desksPanel == nullptr)
-        {
-            desksPanel = std::make_unique<DeskWindow> ("Desks and safety switches", new DesksPanel (*this), [this] { desksPanel->setVisible (false); }, true);
-            desksPanel->centreWithSize (980, 300);
-        }
-        if (auto* p = dynamic_cast<DesksPanel*> (desksPanel->getContentComponent())) p->rebuild();
-        desksPanel->setVisible (true);
+        // A fresh window every time it opens, and closing it deletes it: the first opening always closed, but a
+        // window hidden and shown again could stop answering its close button on Windows.
+        if (desksPanel != nullptr && desksPanel->isVisible()) { desksPanel->toFront (true); return; }
+        desksPanel.reset();
+        desksPanel = std::make_unique<DeskWindow> ("Desks and safety switches", new DesksPanel (*this), [this] { desksPanel.reset(); }, true);
+        desksPanel->centreWithSize (980, 300);
         desksPanel->toFront (true);
     }
 

@@ -6,6 +6,7 @@
 //   expanded   the plugin's own editor at full size over the console's desk, with Minimise (scrolls if bigger)
 #include "InsertHost.h"
 #include "InsertRack.h"
+#include "WorkshopUnit.h"
 
 class MasterInsert final : private juce::Timer
 {
@@ -185,6 +186,8 @@ private:
         if (u.get() == seen) return;
         seen = u.get();
         dropEditor (shown != nullptr && shown != u.get() ? true : false);
-        setExpanded (u != nullptr);
+        // the empty Workshop every session starts with waits in the slot, folded: it opens when it's clicked
+        const auto* w = dynamic_cast<const WorkshopUnit*> (u.get());
+        setExpanded (u != nullptr && (w == nullptr || w->used()));
     }
 };
