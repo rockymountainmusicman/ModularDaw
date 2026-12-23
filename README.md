@@ -272,6 +272,16 @@ real time with a progress bar, and the status line says if the bounce clipped. I
 When it is done you can **Import it as a new track**: it lands on a new one-track section, lined up where it was bounced
 from (WAV, AIFF and FLAC; an MP3 bounce just opens its folder).
 
+### Importing audio
+
+Drag audio files from Explorer, Finder or your file manager onto the Reel: onto a track (several files go onto that
+track and the ones below it), or below the last track for new tracks. The spot it will land on is lit while you drag.
+It lands on the song's start when let go near it, otherwise on the playhead when near that, otherwise on the nearest
+beat; hold Alt to drop it exactly where you let go. **File > Import audio...** and **Import audio here...** (right-click
+an empty spot on the Reel) do the same from a file dialog. Every file is converted to the session's sample rate and
+recording format as it comes in (stereo stays stereo, mono stays mono), with a progress bar; files that can't be read
+are listed. Which formats can be read depends on the system (see *Windows, Mac and Linux side by side*).
+
 ## Aux sends and buses
 
 **+** on the *Aux buses* header (to the right of the sections) adds a bus; **-** removes the last one. Each bus is a
@@ -511,9 +521,33 @@ It then checks the Windows settings that matter for audio: power plan, USB selec
 ## Installing on a Mac or on Linux
 
 - **Mac**: the *Build Mac* run makes **ModularDAW-Mac**, a `.pkg` for Intel and Apple Silicon (macOS 11 or later). It puts Modular DAW in Applications / uFx Audio, with a Desktop shortcut if you want one. It is not signed with an Apple developer account, so macOS blocks it the first time: open System Settings > Privacy & Security and click Open Anyway. The first time you record, macOS asks to use the microphone, which means any audio input.
-- **Linux**: the *Build* run makes **ModularDAW-Linux**. Unpack it and run `./install.sh` (`--uninstall` removes it). Built on Ubuntu 24.04 (needs glibc 2.39 or later).
+- **Linux**: the *Build* run makes **ModularDAW-Linux**. Unpack it and run `./install.sh` (`--uninstall` removes it, your sessions stay). It installs for your own user, no root needed: the app in `~/.local/share/uFx Audio/Modular DAW` with an entry in the applications menu, and a Desktop shortcut if you want one. Built on Ubuntu 24.04 (needs glibc 2.39 or later).
+- The **uFx Uninstaller** comes with every uFx product on all three: it removes any or all of them.
 
 Sessions open on all three. A session folder holds its takes, IRs and NAM captures; VST3 plugins must be installed on the other computer, and are found there wherever they are.
+
+### Windows, Mac and Linux side by side
+
+| | Windows | Mac | Linux |
+|---|---|---|---|
+| Audio drivers (Settings) | ASIO (your interface's driver), WASAPI, DirectSound | Core Audio (every interface) | ALSA |
+| VST3 plugins are looked for in | `C:\Program Files\Common Files\VST3` (and its uFx Audio folder) | `/Library/Audio/Plug-Ins/VST3` and `~/Library/Audio/Plug-Ins/VST3` | `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` |
+| Sessions (default) | Documents\Modular DAW | Documents/Modular DAW | ~/Documents/Modular DAW |
+| Settings, layout, plugin list | %APPDATA%\uFx Audio\Modular DAW | ~/Library/uFx Audio/Modular DAW | ~/.config/uFx Audio/Modular DAW |
+| Shortcuts written Ctrl here | Ctrl | Cmd (Ctrl S is Cmd S, and so on) | Ctrl |
+| Audio files you can import | WAV, AIFF, FLAC, Ogg, MP3, and WMA, M4A / AAC and video sound (by Windows' own decoder) | WAV, AIFF, FLAC, Ogg, MP3, and M4A / AAC, CAF (by macOS's own decoder) | WAV, AIFF, FLAC, Ogg, MP3 |
+| System Check (before installing) | yes | no | no |
+| Black title bars | yes | the system's own | the system's own |
+
+Everything else, the consoles, the Reel, the patchbay, The Workshop and every built-in unit, works the same on all three.
+On a Mac, Windows key + M in *Backdrop and Show desktop* is Cmd + H or the yellow minimise button.
+
+**Which build has what (as of December 23).** Windows and Linux are on the newest build (6a5e805). The Mac build is
+one step behind (0ef1c31, December 22). It has everything up to and including importing audio, the Reel's [ ] handles,
+the ring-out stretch and the bigger knobs, but not yet: The Workshop built in, naming the bounce and choosing its
+folder, the bounce without a pop at the top, the welcome screen, the mini transport in the editors, the selection menu
+in the waveform editor, the mono check, dropped files snapping into place, and moved plugins being found again
+(Rescan plugins). They come to the Mac with its next build.
 
 ## Swapping modules
 
