@@ -938,6 +938,10 @@ private:
             hideK ({ 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 16 }); hideS ({ 1, 2, 3, 4, 6, 7, 8 });
             label (9, "12K"); label (14, "MID"); label (15, "kHz"); label (17, "LOW"); label (18, "Hz");
             knobs[15]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kMarlowMidHz, (float) v)); };
+            // its knob reaches every step (the shared range stopped at 2.5 kHz, so 4.8 and 7.2 kHz were out of reach)
+            knobs[15]->setRange (300.0, 8000.0, 0.0); knobs[15]->setSkewFactorFromMidPoint (1600.0);
+            knobs[15]->setDoubleClickReturnValue (true, 1600.0);
+            knobs[18]->setDoubleClickReturnValue (true, 110.0);
             knobs[18]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kMarlowLfHz, (float) v)); };
             knobs[1]->textFn = [] (double v) { return v < 16 ? juce::String ("Out") : graphite::hz (M::nearest (M::kMarlowHpfHz, (float) v)); };
         }
@@ -951,6 +955,11 @@ private:
             for (int k : { 9, 14, 17 }) knobs[(size_t) k]->textFn = stepDb;
             knobs[10]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kRidgeHfHz, (float) v)); };
             knobs[15]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kRidgeMidHz, (float) v)); };
+            // every step in reach: the shared ranges stopped at 2.5 kHz (mid) and 16 kHz (HF)
+            knobs[15]->setRange (150.0, 6000.0, 0.0); knobs[15]->setSkewFactorFromMidPoint (800.0);
+            knobs[15]->setDoubleClickReturnValue (true, 800.0);
+            knobs[10]->setRange (2000.0, 21000.0, 0.0); knobs[10]->setSkewFactorFromMidPoint (10000.0);
+            knobs[10]->setDoubleClickReturnValue (true, 10000.0);
             knobs[18]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kRidgeLfHz, (float) v)); };
             knobs[1]->textFn = [] (double v) { return v < 16 ? juce::String ("Out") : graphite::hz (M::nearest (M::kRidgeHpfHz, (float) v)); };
             knobs[1]->setTooltip ("High-pass filter, 12 dB/oct, stepped 50, 80, 120, 200 Hz (fully left = out)");
