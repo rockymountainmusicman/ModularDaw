@@ -81,14 +81,14 @@ namespace umbrella::ir
     {
         Report r;
         const bool loop = from == From::outboard;
-        if (! checkLevel (r, rec, loop, false)) return r;
+        if (! checkLevel (r, rec, from, false)) return r;
         const auto h = divide (rec, sent);
         long peak = 0;
         for (long i = 0; i < (long) at (1.5); ++i) if (std::abs (h[(size_t) i]) > std::abs (h[(size_t) peak])) peak = i;
         // a sound that isn't the sweep is smeared evenly over all of it
         if (rmsAround (h, peak - (long) at (0.01), peak + (long) at (0.1)) < 5.0 * rmsAround (h, peak - (long) at (5.0), peak - (long) at (3.5)))
         {
-            r.add (Check::problem, "Delay", "Not found", loop ? "What came back doesn't match the sweep. Is another sound on this input?" : "The chain changes the sound too much. Turn off any modulation or pitch effect.");
+            r.add (Check::problem, "Delay", "Not found", from == From::daw ? "This recording doesn't match the sweep. Is it the right file, and the same kind of IR as the sweep was saved for?" : loop ? "What came back doesn't match the sweep. Is another sound on this input?" : "The chain changes the sound too much. Turn off any modulation or pitch effect.");
             return r;
         }
         r.delay = (int) peak; r.inverted = h[(size_t) peak] < 0;
@@ -123,7 +123,7 @@ namespace umbrella::ir
         return r;
     }
 
-    struct Impulse { Mono sound; long onset = 0; };
+    struct Impulse { Mono sound; long onset = 0; float gain = 1; };   // gain: what brought it to its level
 
     // `rec`: a sweep lined up by analyseSweep, or a mix of them. `onset`: where to start it, to keep several in step.
     inline Impulse impulse (const Mono& rec, const Mono& sent, bool space, const long* onset = nullptr)
@@ -154,14 +154,30 @@ namespace umbrella::ir
             const double in = std::min (1.0, (double) (i + 1) / lead), out = std::min (1.0, (double) (n - i) / (double) fade);
             r.sound[(size_t) i] = around (h, r.onset - lead + i) * (float) (in * (0.5 - 0.5 * std::cos (juce::MathConstants<double>::pi * out)));
         }
-        if (const float p = peakOf (r.sound); p > 0) for (auto& s : r.sound) s *= 0.89f / p;
+        if (const float p = peakOf (r.sound); p > 0) { r.gain = 0.89f / p; for (auto& s : r.sound) s *= r.gain; }
         return r;
+    }
+
+    // a left and a right one, in step and at one common gain. `onset`: as in impulse().
+    inline Pair impulses (const Pair& rec, const Mono& sent, bool space, const long* onset = nullptr)
+    {
+        auto l = impulse (rec.left, sent, space, onset);
+        const long start = l.onset;
+        auto r = impulse (rec.right, sent, space, &start);
+        const float g = std::min (l.gain, r.gain);
+        for (auto& s : l.sound) s *= g / l.gain;
+        for (auto& s : r.sound) s *= g / r.gain;
+        const size_t n = std::max (l.sound.size(), r.sound.size());
+        l.sound.resize (n, 0.0f); r.sound.resize (n, 0.0f);
+        return { std::move (l.sound), std::move (r.sound) };
     }
 
     inline juce::File home() { return edition::documentsFor ("TheUmbrella IRs"); }
 
     // "Name.wav", and "Name - SM57.wav" for each mic when there are several. Never over an earlier one.
-    inline juce::File save (const juce::File& parent, const juce::String& wanted, const Mono& rec, const Mono& sent, bool space, const XRay* x, const std::vector<LayerSetting>& set, juce::String& err)
+    // With `sides` (a ring): "Name stereo.wav" for what loads stereo, and "Name L.wav" and "Name R.wav" for what doesn't.
+    inline juce::File sideOf (const juce::File& f, const char* side) { return f.getSiblingFile (f.getFileNameWithoutExtension() + " " + side + ".wav"); }
+    inline juce::File save (const juce::File& parent, const juce::String& wanted, const Mono& rec, const Mono& sent, bool space, const XRay* x, const std::vector<LayerSetting>& set, juce::String& err, const Pair* sides = nullptr)
     {
         auto name = juce::File::createLegalFileName (wanted).trim();
         if (name.isEmpty()) name = "IR";
@@ -169,6 +185,11 @@ namespace umbrella::ir
         for (int i = 2; f.exists(); ++i) f = parent.getChildFile (name + " " + juce::String (i) + ".wav");
         const auto all = impulse (rec, sent, space);
         bool ok = writeWav (f, all.sound);
+        if (sides != nullptr)
+        {
+            const auto two = impulses (*sides, sent, space, &all.onset);
+            ok &= writeWav (sideOf (f, "L"), two.left) && writeWav (sideOf (f, "R"), two.right) && writeWav (sideOf (f, "stereo"), two.left, &two.right);
+        }
         if (x != nullptr) for (size_t i = 0; i < x->size(); ++i)
         {
             std::vector<LayerSetting> one (x->size());
