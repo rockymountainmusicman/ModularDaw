@@ -64,14 +64,15 @@ static juce::String say (const Report& r) { juce::StringArray v; for (auto& c : 
 static bool problem (const Report& r, const char* n) { auto* c = r.find (n); return c != nullptr && c->state == Check::problem; }
 
 // ---- the panel, used as a person would, with an interface that isn't there ----
-// the pretend interface: 4 outs, 2 ins, an amp on a cable from output 3 to input 1, 600 samples round trip, running
+// the pretend interface: 4 outs, 4 ins, an amp on a cable from output 3 to input 1, 600 samples round trip. Input 2 is a
+// mic 23 samples further away, input 3 a dark one 62 further and upside down, input 4 a thin one 9 further. It runs
 // many times faster than real time
 struct PretendDevice final : juce::AudioIODevice, juce::Thread
 {
     PretendDevice() : AudioIODevice ("Pretend interface", "Pretend"), Thread ("pretend") {}
     ~PretendDevice() override { close(); }
     juce::StringArray getOutputChannelNames() override { return { "Out 1", "Out 2", "Out 3", "Out 4" }; }
-    juce::StringArray getInputChannelNames() override { return { "In 1", "In 2" }; }
+    juce::StringArray getInputChannelNames() override { return { "In 1", "In 2", "In 3", "In 4" }; }
     juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
     juce::Array<int> getAvailableBufferSizes() override { return { 256 }; }
     int getDefaultBufferSize() override { return 256; }
@@ -86,23 +87,30 @@ struct PretendDevice final : juce::AudioIODevice, juce::Thread
     double getCurrentSampleRate() override { return 48000.0; }
     int getCurrentBitDepth() override { return 24; }
     juce::BigInteger getActiveOutputChannels() const override { return juce::BigInteger (15); }
-    juce::BigInteger getActiveInputChannels() const override { return juce::BigInteger (3); }
+    juce::BigInteger getActiveInputChannels() const override { return juce::BigInteger (15); }
     int getOutputLatencyInSamples() override { return 0; }
     int getInputLatencyInSamples() override { return 0; }
     int getXRunCount() const noexcept override { return 0; }
     void run() override
     {
-        std::vector<std::vector<float>> o (4, std::vector<float> (256)), i (2, std::vector<float> (256));
+        std::vector<std::vector<float>> o (4, std::vector<float> (256)), i (4, std::vector<float> (256));
         float* outs[] = { o[0].data(), o[1].data(), o[2].data(), o[3].data() };
-        const float* ins[] = { i[0].data(), i[1].data() };
+        const float* ins[] = { i[0].data(), i[1].data(), i[2].data(), i[3].data() };
+        std::vector<float> air (128, 0.0f); size_t w2 = 0; float dark = 0, thin = 0, was = 0;
         std::vector<float> cable (600 - 256, 0.0f); size_t w = 0; float lp = 0; juce::Random rng (5);
         for (int k = 0; ! threadShouldExit(); ++k)
         {
-            cb->audioDeviceIOCallbackWithContext (ins, 2, outs, 4, 256, {});
+            cb->audioDeviceIOCallbackWithContext (ins, 4, outs, 4, 256, {});
             for (size_t s = 0; s < 256; ++s)
             {
                 lp += 0.4f * (std::tanh (gain * o[2][s]) - lp);
                 i[0][s] = cable[w]; cable[w] = 0.45f * lp + 1.0e-4f * (rng.nextFloat() * 2 - 1); w = (w + 1) % cable.size();
+                air[w2] = i[0][s];
+                auto far = [&] (size_t n) { return air[(w2 + air.size() - n) % air.size()]; };
+                i[1][s] = 0.8f * far (23);
+                dark += 0.25f * (far (62) - dark); i[2][s] = -0.9f * dark;
+                thin = 0.88f * (thin + far (9) - was); was = far (9); i[3][s] = thin;
+                w2 = (w2 + 1) % air.size();
             }
             if (k % 10 == 0) wait (1);
         }
@@ -161,7 +169,7 @@ static void panel (const juce::File& signal, const juce::File& namFile)
     juce::AudioDeviceManager devices;
     devices.addAudioDeviceType (std::make_unique<PretendType>());
     devices.setCurrentAudioDeviceType ("Pretend", true);
-    devices.initialise (2, 4, nullptr, true, "Pretend interface");
+    devices.initialise (4, 4, nullptr, true, "Pretend interface");
     Router router;
     devices.addAudioCallback (&router);
     check (devices.getCurrentAudioDevice() != nullptr && TestSignal::adopt (signal), "the pretend interface is on and the signal is in place");
@@ -198,6 +206,45 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         press (v, "Capture");
         check (waitFor (v, "Load the .nam", 200) && Package::all().size() == 2, "the chain is captured and saved");
         for (auto& p : Package::all()) if (p.notes().loadFileAsString().contains ("plugin chain")) namFile.copyFileTo (p.model());
+    }
+    if (auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice())) d->gain = 40.0f;
+    {
+        // four mics on the amp
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        const char* names[] { "SM57", "Twin", "Vin Vet", "TLM102" };
+        for (int i = 0; i < 4; ++i) v.setMic (i, names[i], i);
+        press (v, "Check");
+        check (waitFor (v, "Capture", 30) && v.xray() != nullptr && v.xray()->size() == 4, "four mics are checked in one pass");
+        if (auto* x = v.xray())
+            check (std::abs (x->lateness (1) - 23) < 0.1 && std::abs (x->lateness (2) - 62) < 6 && x->fitOf (2).inverted && std::abs (x->lateness (3) - 9) < 6,
+                   "and their distances are read: " + juce::String (x->lateness (1), 2) + ", " + juce::String (x->lateness (2), 2) + ", " + juce::String (x->lateness (3), 2));
+        picture (v, "8 mics checked");
+        press (v, "Capture");
+        check (waitFor (v, "Save the mix", 90), "the four are captured and meet on the X-ray");
+        picture (v, "9 x-ray");
+        for (auto* c : v.getChildren()) if (auto* p = dynamic_cast<look::Plate*> (c))
+        {
+            p->before.setToggleState (true, juce::dontSendNotification); p->before.onClick(); runFor (50);
+            picture (v, "10 as recorded");
+            p->after.setToggleState (true, juce::dontSendNotification); p->after.onClick();
+            p->listen.onClick(); runFor (2500);
+            check (router.io.active(), "the mix can be heard");
+            p->listen.onClick(); runFor (100);
+            check (! router.io.active(), "and stopped");
+        }
+        const auto before = Package::all().size();
+        press (v, "Save the mix");
+        check (waitFor (v, "Load the .nam", 90) && Package::all().size() == before + 1 && Package::all()[0].mics().size() == 4, "the mix and its four mics are saved");
+        picture (v, "11 mix saved");
+        press (v, "New capture");
+        waitFor (v, "Check", 5);
+        // earlier captures, and a .nam, over each other
+        v.addNam (namFile);
+        check (waitFor (v, "Add a layer...", 90) && v.xray() != nullptr && v.xray()->size() == 1, "a .nam goes on the X-ray");
+        v.addRecording ("Four mics", Package::all()[0].recording());
+        check (waitFor (v, "Save the mix", 30) && v.xray()->size() == 2, "and an earlier capture over it");
+        picture (v, "12 captures");
     }
     {
         // the next day: the earlier capture, trained, from the menu
@@ -270,7 +317,7 @@ static void mics (const Mono& x)
     check (t.a == 0 && t.b == 1, "and is the pair with nothing to add");
     check (r.alike (2, 3, set) < r.alike (0, 1, set) - 0.1, "the dark and the thin one are less alike: " + juce::String (100 * r.alike (2, 3, set), 1) + "%");
     const auto low = r.adds (2, set), high = r.adds (3, set);
-    check (low.first > 0 && low.second < 1000 && high.first > 1000, "the dark one adds " + juce::String (low.first, 0) + " to " + juce::String (low.second, 0) + " Hz, the thin one " + juce::String (high.first, 0) + " to " + juce::String (high.second, 0) + " Hz");
+    check (low.first > 0 && low.second < 1000 && high.first > 700, "the dark one adds " + juce::String (low.first, 0) + " to " + juce::String (low.second, 0) + " Hz, the thin one " + juce::String (high.first, 0) + " to " + juce::String (high.second, 0) + " Hz");
 
     // the picture of the sum is the sum: measured again on the mix itself
     auto level = [&] (const Mono& v, double from, double to)

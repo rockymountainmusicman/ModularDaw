@@ -228,6 +228,31 @@ namespace umbrella
 
     enum class From { outboard, plugins };
 
+    // where `other` matches `ref` when every frequency's phase has the same say. A held note matches a cycle away nearly as
+    // well as in place, but its attack and its upper harmonics don't, so this settles which it is.
+    inline int sharpLag (const Mono& ref, const Mono& other, int maxLag)
+    {
+        int order = 1;
+        while ((size_t) (1 << order) < std::max (ref.size(), other.size()) + (size_t) maxLag) ++order;
+        const int n = 1 << order;
+        juce::dsp::FFT fft (order);
+        std::vector<float> a ((size_t) n * 2, 0.0f), b ((size_t) n * 2, 0.0f);
+        std::copy (ref.begin(), ref.end(), a.begin()); std::copy (other.begin(), other.end(), b.begin());
+        fft.performRealOnlyForwardTransform (a.data()); fft.performRealOnlyForwardTransform (b.data());
+        for (int k = 0; k < n; ++k)
+        {
+            const double hz = std::min (k, n - k) * kRate / n;
+            const auto r = (size_t) (2 * k), i = r + 1;
+            const float re = a[r] * b[r] + a[i] * b[i], im = a[r] * b[i] - a[i] * b[r], size = std::sqrt (re * re + im * im);
+            const bool in = hz > 80 && hz < 8000 && size > 0;
+            a[r] = in ? re / size : 0.0f; a[i] = in ? im / size : 0.0f;
+        }
+        fft.performRealOnlyInverseTransform (a.data());
+        int best = 0;
+        for (int t = 0; t <= maxLag; ++t) if (std::abs (a[(size_t) t]) > std::abs (a[(size_t) best])) best = t;
+        return best;
+    }
+
     // The passage a quick check plays: silence, the blips, chirps, noise and a little playing
     inline constexpr double kQuickFrom = 9.0, kQuickTo = 21.0;
 
@@ -289,7 +314,7 @@ namespace umbrella
             const int d = w.lag - (int) at (0.05);
             // steady notes match almost as well a whole cycle away, so it has moved only if the old place is clearly worse
             const auto stay = latency::correlate (s, there, (int) at (0.05) - 3, (int) at (0.05) + 3);
-            if (stay.score > 0.9f * w.score) continue;
+            if (stay.score > 0.9f * w.score || std::abs (sharpLag (s, there, (int) at (0.1)) - (int) at (0.05)) <= 3) continue;
             if (std::abs (d) > std::abs (worst)) worst = d;
         }
         const auto delayText = juce::String (r.delay) + (r.delay == 1 ? " sample" : " samples");

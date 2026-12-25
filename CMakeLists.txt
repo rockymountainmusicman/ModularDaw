@@ -144,6 +144,7 @@ set(MDAW_APP_SOURCES
     Source/app/UmbrellaSignal.h
     Source/app/UmbrellaXray.h
     Source/app/UmbrellaCapture.h
+    Source/app/UmbrellaLook.h
     Source/app/UmbrellaView.h
     Source/app/Loupe.h
     Source/app/TapeMachine.h
