@@ -993,8 +993,8 @@ private:
         else if (model == M::hartwell80)
         {
             hideK ({ 2, 3, 4, 5, 6, 7, 8 }); hideS ({ 1, 2, 3, 4, 6 });
-            label (9, "HF"); label (10, "kHz"); label (11, "HI MID"); label (12, "kHz"); label (13, "HI Q");
-            label (14, "LO MID"); label (15, "kHz"); label (16, "HI Q"); label (17, "LF"); label (18, "Hz");
+            label (9, "HF"); label (10, "kHz"); label (11, "HMF"); label (12, "kHz"); label (13, "HI Q");
+            label (14, "LMF"); label (15, "kHz"); label (16, "HI Q"); label (17, "LF"); label (18, "Hz");
             switches[7]->setButtonText ("PK"); switches[7]->setTooltip ("HF band: peak (on) or shelf");
             switches[8]->setButtonText ("PK"); switches[8]->setTooltip ("LF band: peak (on) or shelf");
             auto stepDb = [] (double v) { return graphite::db (M::hartStep ((float) v)); };
