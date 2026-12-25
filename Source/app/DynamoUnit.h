@@ -56,7 +56,8 @@ struct DynamoUnit final : InsertUnit
     }
 
     void prepare (double sampleRate, int) override { push(); engine.prepare (sampleRate); }
-    void process (float* l, float* r, int n) override { push(); engine.process (l, r, n); }
+    void process (float* l, float* r, int n) override { push(); engine.setKey (keyL, keyR); engine.process (l, r, n); }
+    bool takesKey() const override { return true; }
 
     // a style's own settings onto every control (the style combo on its face)
     void pickStyle (int style)

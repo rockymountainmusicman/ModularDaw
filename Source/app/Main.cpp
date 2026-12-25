@@ -1,4 +1,4 @@
-// Modular DAW by uFx Audio: standalone app (phase 1 shell).
+// Modular DAW by Umberfield Audio: standalone app (phase 1 shell).
 #include "MainComponent.h"
 #include "CrashLog.h"
 #include "Backdrop.h"

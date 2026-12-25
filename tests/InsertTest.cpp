@@ -2,6 +2,7 @@
 // and the rack must swap units while "audio" runs.
 #include <JuceHeader.h>
 #include "app/InsertRack.h"
+#include "app/Vst3Picker.h"
 #include <cstdio>
 
 static int fails = 0;
@@ -89,6 +90,37 @@ int main()
     CHECK (err < 1e-3, "an empty rack should pass audio");
 
     wav.deleteFile();
+
+    {   // the VST3 chooser's search: every word in the name, maker or type, any order, any case
+        auto make = [] (juce::String name, juce::String maker, juce::String type)
+        {
+            Vst3Picker::Entry e; e.path = "/p/" + name + ".vst3"; e.name = name; e.maker = maker; e.type = type;
+            Vst3Picker::finish (e);
+            return e;
+        };
+        Vst3Picker p ({ make ("Pro-Q 3", "FabFilter", "Fx|EQ"), make ("VintageVerb", "Valhalla DSP", "Fx|Reverb"),
+                        make ("Pro-C 2", "FabFilter", "Fx|Dynamics"), make ("Supermassive", "Valhalla DSP", "Fx|Reverb|Delay") });
+        CHECK (p.shown().size() == 4, "everything listed before typing");
+        p.setQuery ("reverb");
+        CHECK (p.shown().size() == 2, "by type: two reverbs (%d)", (int) p.shown().size());
+        p.setQuery ("FAB eq");
+        CHECK (p.shown().size() == 1 && p.shown()[0]->name == "Pro-Q 3", "maker and type together find Pro-Q 3");
+        p.setQuery ("valhalla delay");
+        CHECK (p.shown().size() == 1 && p.shown()[0]->name == "Supermassive", "maker and a second type find Supermassive");
+        p.setQuery ("pro-c");
+        CHECK (p.shown().size() == 1 && p.shown()[0]->type == "Dynamics", "by name, with its type cleaned up (%s)", p.shown().empty() ? "-" : p.shown()[0]->type.toRawUTF8());
+        if (juce::SystemStats::getEnvironmentVariable ("MDAW_PICKER_PNG", {}).isNotEmpty())
+        {
+            p.setQuery ("fab");
+            p.resized();
+            auto img = p.createComponentSnapshot (p.getLocalBounds(), true, 1.0f);
+            juce::File ("/tmp/vst3-picker.png").deleteFile();
+            juce::FileOutputStream os (juce::File ("/tmp/vst3-picker.png"));
+            juce::PNGImageFormat().writeImageToStream (img, os);
+        }
+        p.setQuery ("nothing like it");
+        CHECK (p.shown().empty(), "no match, empty list");
+    }
     std::printf (fails ? "InsertTest FAILED (%d)\n" : "InsertTest passed\n", fails);
     return fails ? 1 : 0;
 }

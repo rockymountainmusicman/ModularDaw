@@ -86,6 +86,11 @@ struct InsertUnit
     virtual bool hasOwnEditor() const { return false; }
     virtual std::unique_ptr<juce::Component> createEditor() { return nullptr; }
     virtual std::vector<UnitParam> panelParams() { return params(); }
+    // a unit whose detector can listen to the rack's key input (sidechain) instead of its own signal
+    virtual bool takesKey() const { return false; }
+    // audio thread: the rack's key for this block (a bus, lined up with the track), or nullptr when nothing keys it
+    const float* keyL = nullptr;
+    const float* keyR = nullptr;
 
     std::atomic<bool> bypassed { false };
     std::atomic<float> inDb { 0.0f }, outDb { 0.0f }, mix { 1.0f };   // what each kind uses is listed in its settings
@@ -147,8 +152,18 @@ struct Vst3Unit final : InsertUnit
         st.outputBuses.add (juce::AudioChannelSet::stereo());
         for (int b = 1; b < plugin->getBusCount (true); ++b)  st.inputBuses.add (juce::AudioChannelSet::disabled());
         for (int b = 1; b < plugin->getBusCount (false); ++b) st.outputBuses.add (juce::AudioChannelSet::disabled());
-        plugin->setBusesLayout (st);
+        // a plugin with a second input (its sidechain) gets it, stereo or mono, so the rack's key can reach it
+        bool keyed = false;
+        if (plugin->getBusCount (true) > 1)
+            for (auto set : { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::mono() })
+            {
+                auto withKey = st;
+                withKey.inputBuses.getReference (1) = set;
+                if (plugin->setBusesLayout (withKey)) { keyed = true; break; }
+            }
+        if (! keyed) plugin->setBusesLayout (st);
     }
+    bool takesKey() const override { return plugin->getBusCount (true) > 1 && plugin->getChannelCountOfBus (true, 1) > 0; }
     ~Vst3Unit() override { plugin->releaseResources(); }
 
     // Every output of a multi-out instrument (a drum sampler's kick, snare, toms... outs), for rendering them to
@@ -218,6 +233,8 @@ struct Vst3Unit final : InsertUnit
         plugin->setRateAndBufferSizeDetails (sr, block);
         plugin->prepareToPlay (sr, block);
         channels = std::max (2, std::max (plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()));
+        keyFirst = plugin->getBusCount (true) > 0 ? plugin->getChannelCountOfBus (true, 0) : 0;
+        keyCount = plugin->getBusCount (true) > 1 ? plugin->getChannelCountOfBus (true, 1) : 0;
         scratch.setSize (channels, block, false, true, false);
         lat.store (plugin->getLatencySamples());
         crashlog::step (name() + ": first audio block (" + juce::String (plugin->getTotalNumInputChannels()) + " in, "
@@ -238,6 +255,11 @@ struct Vst3Unit final : InsertUnit
         scratch.clear (0, n);
         scratch.copyFrom (0, 0, l, n);
         scratch.copyFrom (1, 0, r, n);
+        if (keyL != nullptr && keyCount > 0 && keyFirst + keyCount <= channels)
+        {
+            if (keyCount == 1) { scratch.copyFrom (keyFirst, 0, keyL, n, 0.5f); scratch.addFrom (keyFirst, 0, keyR, n, 0.5f); }
+            else { scratch.copyFrom (keyFirst, 0, keyL, n); scratch.copyFrom (keyFirst + 1, 0, keyR, n); }
+        }
         juce::AudioBuffer<float> view (scratch.getArrayOfWritePointers(), channels, n);
         plugin->processBlock (view, events);
         if (firstBlock) { firstBlock = false; crashlogPassedFirstBlock(); }
@@ -262,7 +284,7 @@ struct Vst3Unit final : InsertUnit
 private:
     juce::AudioBuffer<float> scratch;
     juce::MidiBuffer midi;
-    int channels = 2;
+    int channels = 2, keyFirst = 0, keyCount = 0;
     std::atomic<int> lat { 0 };
     std::atomic<bool> firstBlock { false };
     void crashlogPassedFirstBlock() { std::strcat (crashlog::stepText, ": passed"); }   // audio thread, once
@@ -428,13 +450,37 @@ public:
         for (auto& u : units()) if (u != nullptr) u->prepare (sr, block);
     }
 
+    // port 0: the signal; port 1: the key (sidechain), a bus the console wires in (Console::setKey). The engine lines
+    // the two up, so plugin delay on either path never puts the key early or late.
+    int numInputs() const override { return 2; }
+
     void process (const mdaw::StereoBuf* in, mdaw::StereoBuf* out, int n) override
     {
         std::memcpy (out[0].l, in[0].l, sizeof (float) * (size_t) n);
         std::memcpy (out[0].r, in[0].r, sizeof (float) * (size_t) n);
+        const bool keyed = keyBus.load() >= 0;
         if (auto* u = slots.current())
             for (auto& unit : *u)
-                if (unit != nullptr && ! unit->bypassed.load()) unit->run (out[0].l, out[0].r, n, sr);
+                if (unit != nullptr && ! unit->bypassed.load())
+                {
+                    unit->keyL = keyed ? in[1].l : nullptr;
+                    unit->keyR = keyed ? in[1].r : nullptr;
+                    unit->run (out[0].l, out[0].r, n, sr);
+                }
+        if (keyed && keyListen.load())   // Key listen: hear what the detectors hear
+        {
+            std::memcpy (out[0].l, in[1].l, sizeof (float) * (size_t) n);
+            std::memcpy (out[0].r, in[1].r, sizeof (float) * (size_t) n);
+        }
+    }
+
+    // the bus that keys this rack (-1: none). Set it through Console::setKey, which wires the bus in.
+    std::atomic<int> keyBus { -1 };
+    std::atomic<bool> keyListen { false };   // not saved: a monitoring aid
+    bool takesKey() const
+    {
+        for (auto& u : units()) if (u != nullptr && u->takesKey()) return true;
+        return false;
     }
 
     bool empty() const

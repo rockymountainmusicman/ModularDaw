@@ -4,6 +4,7 @@
 #include "Edition.h"
 #include "PortablePath.h"
 #include "Vst3Find.h"
+#include "Vst3Picker.h"
 
 // Loads VST3 plugins, NAM captures and IRs into insert slots, and shows their editors and settings.
 // Plugins you have loaded once are remembered (AppData/uFx Audio/Modular DAW/plugins.xml) and listed in the slot menu.
@@ -20,6 +21,45 @@ class InsertHost
 public:
     std::function<void()> onChanged;   // a slot changed: recompile (latency) and refresh the strips
     std::function<InstrumentNode* (const InsertRack&)> instrumentFor;   // the instrument track this insert rack belongs to, if any
+    // keys (sidechains): the aux buses by name, wiring a rack's key (false: it would loop), and the rack a unit is in
+    std::function<juce::StringArray()> keyBusNames;
+    std::function<bool (InsertRack&, int bus)> setKey;
+    std::function<InsertRack* (const InsertUnit*)> rackOf;
+
+    juce::String keyText (const InsertRack& rack) const
+    {
+        const int k = rack.keyBus.load();
+        const auto names = keyBusNames ? keyBusNames() : juce::StringArray();
+        return k < 0 ? juce::String ("Key: off") : "Key: " + (k < names.size() ? names[k] : "Bus " + juce::String (k + 1));
+    }
+
+    // the Key menu: Off, each aux bus, and Key listen
+    juce::PopupMenu keyMenu (InsertRack& rack)
+    {
+        juce::PopupMenu k;
+        const int now = rack.keyBus.load();
+        k.addItem ("Off (the plugin hears its own track)", true, now < 0, [this, &rack] { chooseKey (rack, -1); });
+        const auto names = keyBusNames ? keyBusNames() : juce::StringArray();
+        if (names.isEmpty()) k.addItem ("(add an aux bus to key from)", false, false, [] {});
+        for (int b = 0; b < names.size(); ++b)
+            k.addItem (names[b], true, now == b, [this, &rack, b] { chooseKey (rack, b); });
+        k.addSeparator();
+        k.addItem ("Key listen (hear the key instead of the track)", now >= 0, rack.keyListen.load(), [&rack] { rack.keyListen = ! rack.keyListen.load(); });
+        return k;
+    }
+
+    void chooseKey (InsertRack& rack, int bus)
+    {
+        if (setKey && ! setKey (rack, bus))
+        {
+            const auto names = keyBusNames ? keyBusNames() : juce::StringArray();
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Key",
+                (bus < names.size() ? names[bus] : juce::String ("That bus")) + " can't key this track: the track already feeds it "
+                "(a send or a cord), so the signal would go round in a loop. Send a copy to another bus to key from.");
+            return;
+        }
+        changed();
+    }
 
     InsertHost()
     {
@@ -27,7 +67,111 @@ public:
         if (auto xml = juce::XmlDocument::parse (knownFile())) known.recreateFromXml (*xml);
     }
 
-    ~InsertHost() { windows.clear(); }
+    ~InsertHost() { checker.removeAllJobs (true, 4000); windows.clear(); }
+
+    // ---- the plugin list kept fresh, never at startup and never as a full scan: every so often at a quiet moment (the app
+    // calls checkKnownSoon when the tape is stopped and nothing renders), in the background at low priority, the plugins whose file has
+    // gone are looked for by file name in the VST3 folders (an installer moved them, say into a uFx Audio folder);
+    // the few found are then read again here and the list is saved. New plugins need nothing: the VST3 picker lists
+    // the folders themselves.
+    juce::ThreadPool checker { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withDesiredThreadPriority (juce::Thread::Priority::background) };
+    std::function<bool()> isQuiet;   // the app: stopped, not recording, not rendering
+    void checkKnownSoon()
+    {
+        auto types = known.getTypes();
+        if (types.isEmpty() || checker.getNumJobs() > 0) return;
+        checker.addJob ([this, types, alive = std::weak_ptr<int> (aliveFlag)]
+        {
+            std::vector<std::pair<juce::PluginDescription, juce::String>> moved;   // the old entry, the file of the same name
+            juce::StringArray installed;
+            bool listed = false;
+            for (auto& d : types)
+            {
+                if (alive.expired()) return;
+                if (vst3find::isThere (d)) continue;
+                if (! listed) { juce::VST3PluginFormat vst3; installed = vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false); listed = true; }
+                const auto wanted = vst3find::fileNameOf (d.fileOrIdentifier);
+                for (auto& path : installed) if (vst3find::fileNameOf (path).equalsIgnoreCase (wanted)) { moved.push_back ({ d, path }); break; }
+            }
+            if (moved.empty()) return;
+            juce::MessageManager::callAsync ([this, moved, alive]
+            {
+                if (alive.expired() || (isQuiet && ! isQuiet())) return;   // not now: the next quiet check finds them again
+                for (auto& [old, path] : moved) relocate (old, path);
+            });
+        });
+    }
+    std::shared_ptr<int> aliveFlag = std::make_shared<int> (0);
+
+    // Rescan plugins, from any slot's menu: the moved and missing ones are looked for now (new ones the picker lists by
+    // itself, from the VST3 folders), then the slot's picker opens with the fresh list
+    void rescanThen (std::function<void()> then)
+    {
+        auto types = known.getTypes();
+        checker.addJob ([this, types, then, alive = std::weak_ptr<int> (aliveFlag)]
+        {
+            std::vector<std::pair<juce::PluginDescription, juce::String>> moved;
+            juce::VST3PluginFormat vst3;
+            const auto installed = vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false);
+            int missing = 0;
+            for (auto& d : types)
+            {
+                if (vst3find::isThere (d)) continue;
+                ++missing;
+                const auto wanted = vst3find::fileNameOf (d.fileOrIdentifier);
+                for (auto& path : installed) if (vst3find::fileNameOf (path).equalsIgnoreCase (wanted)) { moved.push_back ({ d, path }); break; }
+            }
+            juce::MessageManager::callAsync ([this, moved, missing, then, n = installed.size(), alive]
+            {
+                if (alive.expired()) return;
+                for (auto& [old, path] : moved) relocate (old, path);
+                for (auto& t : known.getTypes())   // gone for good: off the list, so the picker doesn't offer them
+                    if (! vst3find::isThere (t) && ! isWorkshopVst3 (t)) known.removeType (t);
+                if (auto xml = known.createXml()) { dataFolder().createDirectory(); xml->writeTo (knownFile()); }
+                rescanNote = juce::String (n) + " VST3 plugins in the folders"
+                           + (missing > 0 ? ", " + juce::String ((int) moved.size()) + " of " + juce::String (missing) + " moved ones found again" : juce::String());
+                if (then) then();
+            });
+        });
+    }
+    juce::String rescanNote;   // what the last rescan found (the picker's caller can show it)
+
+    void relocate (const juce::PluginDescription& old, const juce::String& path)
+    {
+        juce::OwnedArray<juce::PluginDescription> found;
+        juce::VST3PluginFormat().findAllTypesForFile (found, path);
+        for (auto* f : found)
+            if (vst3find::samePlugin (old, *f))
+            {
+                known.removeType (old);
+                known.addType (*f);
+                dataFolder().createDirectory();
+                if (auto xml = known.createXml()) xml->writeTo (knownFile());
+                return;
+            }
+    }
+
+    // the plugin's file as it is on this computer now (moved, or picked from an old list), and why not if it isn't
+    juce::PluginDescription findHere (const juce::PluginDescription& d)
+    {
+        if (vst3find::isThere (d)) return d;
+        juce::VST3PluginFormat vst3;
+        auto r = vst3find::resolve (d, known.getTypes(), vst3, [&] { return vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false); });
+        if (vst3find::isThere (r) && r.fileOrIdentifier != d.fileOrIdentifier)
+        {
+            known.removeType (d); known.addType (r);
+            dataFolder().createDirectory();
+            if (auto xml = known.createXml()) xml->writeTo (knownFile());
+        }
+        return r;
+    }
+    static juce::String missingText (const juce::PluginDescription& d)
+    {
+        return d.name + " is no longer at " + d.fileOrIdentifier + ", and no file of that name is in the VST3 folders. "
+               "Reinstall it, or pick its .vst3 file again with VST3 plugin... (Browse).";
+    }
+    // The Workshop as a VST3 (from an old list or session): the built-in one is the same thing, so that is used instead
+    static bool isWorkshopVst3 (const juce::PluginDescription& d) { return d.name.equalsIgnoreCase ("The Workshop"); }
 
     // puts a unit in a slot (or empties it), closing the old one's editor first
     void setUnit (InsertRack& rack, int slot, std::shared_ptr<InsertUnit> u) { replace (rack, slot, std::move (u)); }
@@ -57,13 +201,23 @@ public:
         if (unit != nullptr)
         {
             m.addSectionHeader (unit->kind() + ": " + unit->name());
-            m.addItem (unit->kind() == "VST3" ? "Open editor" : "Settings", [this, unit] { openWindow (unit); });
+            m.addItem (unit->kind() == "VST3" ? "Open editor" : unit->kind() == "Workshop" ? "Open The Workshop" : "Settings", [this, unit] { openWindow (unit); });
             m.addItem ("Bypass", true, unit->bypassed.load(), [this, unit] { unit->bypassed = ! unit->bypassed.load(); changed(); });
             m.addItem ("Remove", [this, &rack, slot] { replace (rack, slot, nullptr); });
+            if (rack.takesKey() || rack.keyBus.load() >= 0)
+                m.addSubMenu (keyText (rack) + " (sidechain)", keyMenu (rack));
             m.addSeparator();
             m.addSectionHeader ("Replace with");
         }
+        if (unit == nullptr || unit->kind() != "Workshop")
+            m.addItem ("The Workshop (built in: all its effects, in lanes)", [this, &rack, slot]
+            {
+                auto u = makeUtility ("Workshop");
+                replace (rack, slot, u);
+                openWindow (u);
+            });
         m.addItem ("VST3 plugin...", [this, &rack, slot] { chooseVst3 (rack, slot); });
+        m.addItem ("Rescan plugins (new, moved, missing), then pick one", [this, &rack, slot] { rescanThen ([this, &rack, slot] { chooseVst3 (rack, slot); }); });
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent VST3 plugins", recent);
         m.addItem ("NAM capture...", [this, &rack, slot] { chooseFile (rack, slot, "nam"); });
         m.addItem ("Impulse response (IR)...", [this, &rack, slot] { chooseFile (rack, slot, "ir"); });
@@ -119,13 +273,17 @@ public:
             m.addSectionHeader ("Replace with");
         }
         m.addItem ("VST3 instrument...", [this, &node] { chooseVst3File ([this, &node] (const juce::PluginDescription& d) { loadInstrument (node, d); }); });
+        m.addItem ("Rescan plugins (new, moved, missing), then pick one", [this, &node]
+                   { rescanThen ([this, &node] { chooseVst3File ([this, &node] (const juce::PluginDescription& d) { loadInstrument (node, d); }); }); });
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent instruments", recent);
         if (extra) extra (m);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
     }
 
-    void loadInstrument (InstrumentNode& node, const juce::PluginDescription& d)
+    void loadInstrument (InstrumentNode& node, const juce::PluginDescription& picked)
     {
+        const auto d = findHere (picked);
+        if (! vst3find::isThere (d)) { fail ("VST3", missingText (d)); return; }
         juce::String err;
         crashlog::step (d.name + ": creating the instrument (" + d.fileOrIdentifier + ")");
         auto inst = formats.createPluginInstance (d, node.sampleRate(), node.blockSize(), err);
@@ -171,7 +329,12 @@ public:
         x->setAttribute ("bypassed", u.bypassed.load());
         x->setAttribute ("autoGain", u.autoGain.load());
         x->setAttribute ("inDb", u.inDb.load()); x->setAttribute ("outDb", u.outDb.load()); x->setAttribute ("mix", u.mix.load());
-        if (auto* v = dynamic_cast<const Vst3Unit*> (&u))
+        if (auto* ws = dynamic_cast<const WorkshopUnit*> (&u))
+        {
+            const auto st = ws->state();
+            if (st.getSize() > 0) x->setAttribute ("state", st.toBase64Encoding());   // nothing while it is a placeholder
+        }
+        else if (auto* v = dynamic_cast<const Vst3Unit*> (&u))
         {
             x->addChildElement (v->desc.createXml().release());
             juce::MemoryBlock state;
@@ -203,11 +366,29 @@ public:
     {
         const auto kind = x.getStringAttribute ("kind");
         std::shared_ptr<InsertUnit> unit;
-        if (kind == "VST3")
+        const auto* plug = x.getChildByName ("PLUGIN");
+        if (kind == "VST3" && plug != nullptr && plug->getStringAttribute ("name").equalsIgnoreCase ("The Workshop"))
+        {
+            // a session from before The Workshop was built in: the same Workshop, with its settings, without the VST3
+            auto ws = std::make_shared<WorkshopUnit>();
+            ws->prepare (rack.sampleRate(), rack.blockSize());
+            juce::MemoryBlock st;
+            if (st.fromBase64Encoding (x.getStringAttribute ("state"))) ws->setState (st);
+            unit = ws;
+        }
+        else if (kind == "VST3")
         {
             juce::String err;
             unit = makeVst3 (x, rack.sampleRate(), rack.blockSize(), err);
             if (unit == nullptr) return err;
+        }
+        else if (kind == "Workshop")
+        {
+            auto ws = std::make_shared<WorkshopUnit>();
+            ws->prepare (rack.sampleRate(), rack.blockSize());
+            juce::MemoryBlock st;
+            if (st.fromBase64Encoding (x.getStringAttribute ("state"))) ws->setState (st);
+            unit = ws;
         }
         else if ((unit = makeUtility (kind)) != nullptr)
         {
@@ -260,6 +441,8 @@ public:
             crashlog::step (v->name() + ": opening its window");
             juce::AudioProcessorEditor* ed = v->plugin->hasEditor() ? v->plugin->createEditorIfNeeded() : nullptr;
             if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*v->plugin);
+            // an editor that comes up with no size would open as a window too small to see: it looked as if nothing loaded
+            if (ed->getWidth() < 60 || ed->getHeight() < 40) ed->setSize (std::max (ed->getWidth(), 480), std::max (ed->getHeight(), 320));
             return std::unique_ptr<juce::Component> (ed);
         }
         if (unit.hasOwnEditor()) if (auto e = unit.createEditor()) return e;
@@ -277,6 +460,7 @@ public:
 private:
     juce::AudioPluginFormatManager formats;
     juce::KnownPluginList known;
+    std::unique_ptr<juce::DialogWindow> pickerWindow;
     std::unique_ptr<juce::FileChooser> chooser;
     std::map<InsertUnit*, std::unique_ptr<juce::DocumentWindow>> windows;
     std::map<InsertUnit*, std::function<void()>> embedded;
@@ -311,7 +495,42 @@ private:
 
     void chooseVst3 (InsertRack& rack, int slot) { chooseVst3File ([this, &rack, slot] (const juce::PluginDescription& d) { loadPlugin (rack, slot, d); }); }
 
+    // the plugin list with a search (Vst3Picker.h); Browse... there opens the system's file chooser
     void chooseVst3File (std::function<void (const juce::PluginDescription&)> then)
+    {
+        auto* p = new Vst3Picker (Vst3Picker::list (known.getTypes()));
+        p->onClose = [this] { juce::MessageManager::callAsync ([this] { pickerWindow.reset(); }); };
+        p->onBrowse = [this, then] { juce::MessageManager::callAsync ([this, then] { pickerWindow.reset(); browseVst3File (then); }); };
+        p->onPick = [this, then] (const juce::String& path)
+        {
+            juce::MessageManager::callAsync ([this, then, path] { pickerWindow.reset(); useVst3File (juce::File (path), then); });
+        };
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (p);
+        o.dialogTitle = "Choose a VST3 plugin";
+        o.dialogBackgroundColour = juce::Colour (0xff1b1d20);
+        o.useNativeTitleBar = true;
+        o.resizable = true;
+        pickerWindow.reset (o.create());
+        pickerWindow->setAlwaysOnTop (floatOnTop);
+        pickerWindow->setVisible (true);
+        darkTitleBar (*pickerWindow);
+    }
+
+    void useVst3File (const juce::File& f, const std::function<void (const juce::PluginDescription&)>& then)
+    {
+        lastFolder["vst3"] = f.getParentDirectory();
+        juce::OwnedArray<juce::PluginDescription> found;
+        for (auto* fmt : formats.getFormats()) fmt->findAllTypesForFile (found, f.getFullPathName());
+        if (found.isEmpty()) { fail ("VST3", "No VST3 plugin was found in " + f.getFileName() + "."); return; }
+        const juce::PluginDescription d = *found[0];
+        known.addType (d);
+        dataFolder().createDirectory();
+        if (auto xml = known.createXml()) xml->writeTo (knownFile());
+        then (d);
+    }
+
+    void browseVst3File (std::function<void (const juce::PluginDescription&)> then)
     {
         auto start = lastFolder.count ("vst3") ? lastFolder["vst3"]
                                                : vst3find::usualFolder();
@@ -322,20 +541,13 @@ private:
         {
             const auto f = fc.getResult();
             if (f == juce::File()) return;
-            lastFolder["vst3"] = f.getParentDirectory();
-            juce::OwnedArray<juce::PluginDescription> found;
-            for (auto* fmt : formats.getFormats()) fmt->findAllTypesForFile (found, f.getFullPathName());
-            if (found.isEmpty()) { fail ("VST3", "No VST3 plugin was found in " + f.getFileName() + "."); return; }
-            const juce::PluginDescription d = *found[0];
-            known.addType (d);
-            dataFolder().createDirectory();
-            if (auto xml = known.createXml()) xml->writeTo (knownFile());
-            then (d);
+            useVst3File (f, then);
         });
     }
 
-    void loadPlugin (InsertRack& rack, int slot, const juce::PluginDescription& d)
+    void loadPlugin (InsertRack& rack, int slot, const juce::PluginDescription& picked)
     {
+        const auto d = isWorkshopVst3 (picked) ? picked : findHere (picked);
         if (auto* node = instrumentFor ? instrumentFor (rack) : nullptr; node != nullptr && d.isInstrument)
         {
             loadInstrument (*node, d);   // picked in an instrument track's insert slot: it is meant as the track's instrument
@@ -346,6 +558,14 @@ private:
             fail ("VST3", d.name + " is an instrument. Add an instrument track (+ on the Instruments header), then click the track's name (Inst 1, Inst 2...) to load it.");
             return;
         }
+        if (isWorkshopVst3 (d))
+        {
+            auto u = makeUtility ("Workshop");
+            replace (rack, slot, u);
+            openWindow (u);
+            return;
+        }
+        if (! vst3find::isThere (d)) { fail ("VST3", missingText (d)); return; }
         juce::String err;
         crashlog::step (d.name + ": creating the plugin (" + d.fileOrIdentifier + ")");
         auto inst = formats.createPluginInstance (d, rack.sampleRate(), rack.blockSize(), err);
@@ -465,13 +685,48 @@ public:
     };
 
     // a floating unit window's content: a bar with the Bypass and Auto gain keys above the unit's own editor
+    // the Key key for a unit's window, when the unit listens to a key: it names the bus keying it and opens the menu
+    struct KeyButton final : juce::TextButton, private juce::Timer
+    {
+        KeyButton (InsertHost& h, std::weak_ptr<InsertUnit> u) : host (h), unit (std::move (u))
+        {
+            setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff7fd1a8));
+            setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0f1012));
+            setTooltip ("Key (sidechain): pick an aux bus for this plugin to listen to instead of its own track. Send the "
+                        "drums to that bus and the bass ducks under them. Pull the bus fader down to keep the key out of the mix.");
+            onClick = [this]
+            {
+                if (auto* r = rack()) host.keyMenu (*r).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+            };
+            sync();
+            startTimerHz (4);
+        }
+        InsertRack* rack() const { auto p = unit.lock(); return p != nullptr && host.rackOf ? host.rackOf (p.get()) : nullptr; }
+        void sync()
+        {
+            auto* r = rack();
+            const auto t = r != nullptr ? host.keyText (*r) + (r->keyListen.load() ? "  (listen)" : "") : juce::String ("Key: off");
+            if (t != getButtonText()) setButtonText (t);
+            const bool on = r != nullptr && r->keyBus.load() >= 0;
+            if (on != getToggleState()) setToggleState (on, juce::dontSendNotification);
+        }
+        void timerCallback() override { sync(); }
+        InsertHost& host;
+        std::weak_ptr<InsertUnit> unit;
+    };
+
     struct WithBypass final : juce::Component
     {
         static constexpr int kBar = 28;
-        WithBypass (std::unique_ptr<juce::Component> ed, std::weak_ptr<InsertUnit> u, std::function<void()> toggled)
+        WithBypass (std::unique_ptr<juce::Component> ed, std::weak_ptr<InsertUnit> u, std::function<void()> toggled, InsertHost* keys = nullptr)
             : editor (std::move (ed)), bypass (u, std::move (toggled)), autoGain ([u] { return u.lock(); })
         {
             addAndMakeVisible (bypass); addAndMakeVisible (autoGain); addAndMakeVisible (*editor);
+            if (auto p = u.lock(); p != nullptr && keys != nullptr && p->takesKey())
+            {
+                key = std::make_unique<KeyButton> (*keys, u);
+                addAndMakeVisible (*key);
+            }
             fit();
         }
         void fit() { setSize (std::max (420, editor->getWidth()), editor->getHeight() + kBar); }
@@ -481,6 +736,7 @@ public:
             auto bar = r.removeFromTop (kBar).reduced (5, 3);
             bypass.setBounds (bar.removeFromLeft (90));
             autoGain.setBounds (bar.removeFromRight (150));
+            if (key != nullptr) key->setBounds (bar.removeFromRight (150).withTrimmedRight (6));
             editor->setTopLeftPosition (r.getX() + (r.getWidth() - editor->getWidth()) / 2, r.getY());
         }
         void childBoundsChanged (juce::Component* c) override { if (c == editor.get()) fit(); }   // a plugin that resizes itself
@@ -491,12 +747,13 @@ public:
             {
                 g.setColour (juce::Colour (0xffd18a2c));
                 g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                g.drawText ("BYPASSED", getLocalBounds().removeFromTop (kBar).withTrimmedLeft (104).withTrimmedRight (160), juce::Justification::centredLeft);
+                g.drawText ("BYPASSED", getLocalBounds().removeFromTop (kBar).withTrimmedLeft (104).withTrimmedRight (key != nullptr ? 310 : 160), juce::Justification::centredLeft);
             }
         }
         std::unique_ptr<juce::Component> editor;
         BypassButton bypass;
         AutoGainButton autoGain;
+        std::unique_ptr<KeyButton> key;
     };
 
 private:
@@ -589,7 +846,7 @@ public:
         {
             changed();   // the latency and the strips' plugin names follow
             for (auto& [k, win] : windows) if (win != nullptr) win->repaint();
-        });
+        }, this);
 
         auto w = std::make_unique<Window> (unit->kind() + ": " + unit->name(), [this, key] { dropEditors (key); });
         w->setContentOwned (content.release(), true);
@@ -597,6 +854,7 @@ public:
         w->centreWithSize (w->getWidth(), w->getHeight());
         w->setAlwaysOnTop (floatOnTop);
         w->setVisible (true);
+        w->toFront (true);   // never behind the console, where it looks as if nothing happened
         windows[key] = std::move (w);
         if (dynamic_cast<Vst3Unit*> (key) != nullptr) crashlog::step (unit->name() + ": window open");
     }

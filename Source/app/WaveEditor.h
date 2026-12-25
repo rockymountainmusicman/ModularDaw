@@ -12,6 +12,8 @@
 #include "TapeDeck.h"
 #include "StripView.h"
 #include "WaveTools.h"
+#include "RingOut.h"
+#include "MiniTransport.h"
 #include <map>
 
 class WaveEditor final : public juce::Component, private juce::Timer
@@ -56,6 +58,23 @@ public:
         loopB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff3fb8d9));
         loopB.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         button (zoomSelB, "Zoom in on the selection", [this] { zoomToSelection(); });
+        // the mini transport: |< plays from the take's start (the loop's when Loop is on), Play from the selection
+        playB.setVisible (false); loopB.setVisible (false);
+        mini.onTop = [this]
+        {
+            auto& t = deck.transport;
+            if (t.loopOn.load() && t.hasArea()) deck.locate (t.loopStart.load());
+            else if (take != nullptr && valid()) deck.locate (take->start);
+            deck.play();
+        };
+        mini.onPlay = [this] { if (deck.isRolling()) deck.stop(); else playSelection(); };
+        mini.onStop = [this] { deck.stop(); repaint(); };
+        mini.onLoop = [this] { toggleLoop(); };
+        mini.isRolling = [this] { return deck.isRolling(); };
+        mini.isLooping = [this] { return deck.transport.loopOn.load() && deck.isRolling(); };
+        mini.setPlayTooltip ("Play from the start of the selection (or the cursor); Stop when playing");
+        mini.setLoopTooltip (loopB.getTooltip());
+        addAndMakeVisible (mini);
         gain.setSliderStyle (juce::Slider::LinearHorizontal);
         gain.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 20);
         gain.setRange (-24.0, 12.0, 0.1);
@@ -183,7 +202,7 @@ public:
         bar.removeFromLeft (8);
         // second row: listening and the view
         bar = getLocalBounds().removeFromTop (kBar).withTrimmedTop (kBar / 2 - 2).reduced (6, 3);
-        put (playB, 56); put (loopB, 56); put (soloB, 56);
+        put (mini, MiniTransport::kWidth); put (soloB, 56);
         bar.removeFromLeft (8);
         put (rangeB, 108);
         bar.removeFromLeft (8);
@@ -202,6 +221,13 @@ public:
         }
         grabKeyboardFocus();
         if (take == nullptr || ! valid() || e.y < kBar) return;
+        if (e.mods.isPopupMenu() && edgeAt ((float) e.x) != 0) { showHandleMenu(); return; }   // what the [ ] do
+        if (e.mods.isPopupMenu() && hasSel()) { showSelectionMenu(); return; }
+        if (! e.mods.isPopupMenu() && ! deck.isRecording() && (edgeDrag = edgeAt ((float) e.x)) != 0)
+        {
+            edgeTo = edgeDrag < 0 ? take->start : take->end();   // the [ or ] under the mouse: drag it to trim
+            return;
+        }
         const int64_t p = sampleAt ((float) e.x);
         if (p < take->start || p >= take->end())   // a click on another piece of the track: edit that one
             for (auto& o : track->takes->takes)
@@ -220,16 +246,170 @@ public:
     {
         if (e.eventComponent != this) return;
         if (take == nullptr || ! valid() || e.mouseDownPosition.y < (float) kBar) return;
+        if (edgeDrag != 0)
+        {
+            // the edge snaps to the beat (Alt: free); the audio stays where it is, only the edge moves, within the recording
+            const int64_t fileStart = take->start - take->offset, fileEnd = fileStart + take->fileLength;
+            int64_t at = sampleAt ((float) e.x);
+            edgeFree = e.mods.isAltDown();
+            if (! edgeFree) { const int64_t b = beatLen(); at = (int64_t) std::llround ((double) at / (double) b) * b; }
+            if (handleMode == 2)        // Fade: the edge stays, the drag draws the fade from it
+                edgeTo = edgeDrag < 0 ? std::clamp (at, take->start, take->start + take->length / 2)
+                                      : std::clamp (at, take->end() - take->length / 2, take->end());
+            else if (handleMode == 3)   // Move wave: the whole take, by the edge
+                edgeTo = std::max<int64_t> (edgeDrag < 0 ? 0 : take->length, at);
+            else if (handleMode == 1 && edgeDrag > 0)   // Time stretch: past the recording's end too, up to four times
+                edgeTo = std::clamp (at, take->start + (int64_t) (rate() * 0.05), take->start + std::max<int64_t> (take->length * 4, (int64_t) (rate() * 8)));
+            else
+                edgeTo = edgeDrag < 0 ? std::clamp (at, std::max<int64_t> (0, fileStart), take->end() - 64)
+                                      : std::clamp (at, take->start + 64, fileEnd);
+            repaint();
+            return;
+        }
         const int64_t p = sampleAt ((float) e.x);
         selA = std::max<int64_t> (take->start, std::min (anchor, p));
         selB = std::min<int64_t> (take->end(), std::max (anchor, p));
         if (selB - selA < 2) selA = selB = -1;
-        // past the edges: scroll along
+        // past the edges: scroll along, and keep scrolling while the mouse is held there (selecting beyond the view)
         const auto w = waveArea();
         if (e.x > w.getRight()) scrollBy ((double) (v1 - v0) * 0.04);
         if (e.x < w.getX()) scrollBy (-(double) (v1 - v0) * 0.04);
+        dragX = e.x; selecting = true;
         repaint();
     }
+    int dragX = 0;
+    bool selecting = false;
+    void scrollWhileHeld()
+    {
+        if (! selecting || ! juce::ModifierKeys::currentModifiers.isLeftButtonDown() || take == nullptr || ! valid()) { selecting = false; return; }
+        const auto w = waveArea();
+        const int over = dragX > w.getRight() ? dragX - w.getRight() : dragX < w.getX() ? dragX - w.getX() : 0;
+        if (over == 0) return;
+        scrollBy ((double) (v1 - v0) * 0.02 * std::clamp (over / 20.0, -4.0, 4.0));
+        const int64_t p = sampleAt ((float) std::clamp (dragX, w.getX(), w.getRight()));
+        selA = std::max<int64_t> (take->start, std::min (anchor, p));
+        selB = std::min<int64_t> (take->end(), std::max (anchor, p));
+        repaint();
+    }
+
+    // right-click in a selection: everything that works on it
+    void showSelectionMenu()
+    {
+        juce::PopupMenu m;
+        const double secs = (double) (selB - selA) / rate();
+        m.addSectionHeader ("Selection: " + juce::String (secs, secs < 1.0 ? 3 : 2) + " s (" + juce::String (selB - selA) + " samples)");
+        m.addItem ("Play it", [this] { playSelection(); });
+        m.addItem ("Loop it", [this] { toggleLoop(); });
+        m.addItem ("Zoom to it", [this] { zoomToSelection(); });
+        m.addItem ("Make it the render range", [this] { selectionToRange(); });
+        m.addSeparator();
+        m.addItem ("Cut it out  (Delete)", [this] { cutSelection (false); });
+        m.addItem ("Silence it", [this] { cutSelection (true); });
+        m.addItem ("Keep only this (trim)", [this] { trimToSelection(); });
+        m.addItem ("Split at both ends", [this] { split(); });
+        m.addItem ("Fade in to its end", [this] { fade (true); });
+        m.addItem ("Fade out from its start", [this] { fade (false); });
+        m.addItem ("Normalize it", [this] { normalize(); });
+        m.addItem ("Reverse it", [this] { reverseSelection(); });
+        m.addSeparator();
+        m.addItem ("Find clicks in it", [this] { findClicks(); });
+        m.addItem ("Repair clicks in it", [this] { repairClicks (1.0f); });
+        m.addItem ("Clear the selection", [this] { selA = selB = -1; repaint(); });
+        m.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent != this || edgeDrag == 0) return;
+        const int side = edgeDrag;
+        edgeDrag = 0;
+        if (! valid()) return;
+        const int mode = handleMode;
+        handleMode = 0;   // back to Crop after one use
+        if (deck.isRecording()) return;
+        if (mode == 2)
+        {
+            deck.setFades (*track, take, side < 0 ? edgeTo - take->start : take->fadeIn, side > 0 ? take->end() - edgeTo : take->fadeOut);
+            refind (take->start + take->length / 2);
+            repaint();
+            return;
+        }
+        if (mode == 3)
+        {
+            const int64_t newStart = side < 0 ? edgeTo : edgeTo - take->length;
+            if (newStart != take->start) { const int64_t len = take->length; deck.move (*track, take, newStart, *track); refind (newStart + len / 2); }
+            repaint();
+            return;
+        }
+        if (mode == 1 && side > 0)
+        {
+            const int64_t start = take->start, len = edgeTo - take->start;
+            juce::String err;
+            if (! ringout::stretchTake (deck, *track, take, len, stretchKind, err) && err.isNotEmpty())
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Time stretch", err);
+            refind (start + len / 2);
+            if (take != nullptr) { file = take->file; openFile(); }
+            dirty = true;
+            repaint();
+            return;
+        }
+        const int64_t a = side < 0 ? edgeTo : take->start, b = side > 0 ? edgeTo : take->end();
+        if (a == take->start && b == take->end()) { repaint(); return; }
+        deck.trim (*track, take, a, b);
+        refind ((a + b) / 2);
+        selA = selB = -1;
+        repaint();
+    }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent != this) return;
+        const int h = take != nullptr && valid() && e.y >= kBar ? edgeAt ((float) e.x) : 0;
+        if (h != hoverEdge) { hoverEdge = h; repaint(); }
+        setMouseCursor (h != 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+    }
+    bool menuOpen = false;
+    // leaving the wave puts the [ ] back to Crop (a Fade, Time stretch or Move wave is for the next drag only)
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        if (handleMode != 0 && edgeDrag == 0 && ! menuOpen) { handleMode = 0; repaint(); }
+        if (hoverEdge != 0) { hoverEdge = 0; repaint(); }
+    }
+
+    // the [ at the take's start and the ] at its end, lit when the mouse is near; while dragged, the new length in bars
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        if (take == nullptr || ! valid()) return;
+        const int side = edgeDrag != 0 ? edgeDrag : hoverEdge;
+        if (side == 0) return;
+        const int64_t at = edgeDrag != 0 ? edgeTo : side < 0 ? take->start : take->end();
+        const auto w = waveArea().toFloat();
+        const float x = xOf (at), d = side < 0 ? 9.0f : -9.0f;
+        juce::Path br;
+        br.startNewSubPath (x + d, w.getY() + 2); br.lineTo (x, w.getY() + 2); br.lineTo (x, w.getBottom() - 2); br.lineTo (x + d, w.getBottom() - 2);
+        g.setColour (handleMode == 0 ? juce::Colour (0xffffd36b) : juce::Colour (0xff7fd1a8));
+        g.strokePath (br, juce::PathStrokeType (3.0f));
+        if (handleMode != 0 && edgeDrag == 0)
+        {
+            static const char* names[] = { "Crop", "Time stretch", "Fade", "Move wave" };
+            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            g.drawText (juce::String (names[handleMode]) + (handleMode == 1 ? juce::String (": ") + ringout::kindName (stretchKind) : juce::String()),
+                        juce::Rectangle<float> (side < 0 ? x + 12 : x - 192, w.getY() + 4, 180, 14), side < 0 ? juce::Justification::centredLeft : juce::Justification::centredRight);
+        }
+        if (edgeDrag != 0)
+        {
+            const int64_t len = handleMode == 2 ? (side < 0 ? edgeTo - take->start : take->end() - edgeTo)
+                              : handleMode == 3 ? take->length
+                              : side < 0 ? take->end() - edgeTo : edgeTo - take->start;
+            const double beats = (double) len / (double) beatLen();
+            const int num = std::max (1, HostPlayHead::get().numerator.load());
+            const juce::String what = handleMode == 1 ? "rings " : handleMode == 2 ? "fade " : handleMode == 3 ? "move: " : "";
+            const juce::String txt = what + juce::String (beats / num, 2) + " bars (" + juce::String (beats, 1) + " beats)" + (edgeFree ? "  free" : "");
+            juce::Rectangle<float> box (side < 0 ? x + 8 : x - 188, w.getY() + 6, 180, 20);
+            g.setColour (juce::Colour (0xe0111214)); g.fillRoundedRectangle (box, 3);
+            g.setColour (juce::Colour (0xffffd36b)); g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            g.drawText ((side < 0 ? "[ " : "") + txt + (side > 0 ? " ]" : ""), box, juce::Justification::centred);
+        }
+    }
+
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         if (e.eventComponent != this) return;
@@ -414,12 +594,41 @@ private:
                      fitB { "Whole take" }, zoomSelB { "Zoom selection" }, reverseB { "Reverse" }, findB { "Find clicks" },
                      repairB { "Repair clicks" }, smoothB { "Smooth" }, loopB { "Loop" }, soloB { "Solo" }, zoomOutB { "-" },
                      zoomInB { "+" }, samplesB { "Samples" };
+public:
+    MiniTransport mini;   // its clock is filled in by the app (the song clock's reading)
+private:
     std::vector<int64_t> clicks;   // found by Find clicks, on the tape's timeline
     juce::String note;             // what the last tool did
     juce::Slider gain;
     juce::Label gainLabel;
 
     double rate() const { return std::max (8000.0, deck.transport.sampleRate.load()); }
+    int edgeDrag = 0, hoverEdge = 0;   // -1 the take's start [, +1 its end ]
+    int handleMode = 0, stretchKind = ringout::electric;   // what the [ ] do: 0 Crop, 1 Time stretch, 2 Fade, 3 Move wave
+    void showHandleMenu()
+    {
+        juce::PopupMenu m, st;
+        m.addSectionHeader ("The [ and ] handles");
+        m.addItem ("Crop  (drag an edge in or back out)", true, handleMode == 0, [this] { handleMode = 0; repaint(); });
+        for (int k : { ringout::electric, ringout::acoustic })
+            st.addItem (ringout::kindName (k), true, handleMode == 1 && stretchKind == k, [this, k] { handleMode = 1; stretchKind = k; repaint(); });
+        m.addSubMenu ("Time stretch  (drag the ] to let it ring on)", st, true, nullptr, handleMode == 1);
+        m.addItem ("Fade  (drag the [ for a fade in, the ] for a fade out)", true, handleMode == 2, [this] { handleMode = 2; repaint(); });
+        m.addItem ("Move wave  (drag an edge to move the whole take)", true, handleMode == 3, [this] { handleMode = 3; repaint(); });
+        menuOpen = true;
+        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int) { menuOpen = false; });
+    }
+    int64_t edgeTo = 0;
+    bool edgeFree = false;
+    int64_t beatLen() const { return std::max<int64_t> (1, (int64_t) std::llround (60.0 / std::clamp (HostPlayHead::get().bpm.load(), 20.0, 400.0) * rate())); }
+    // -1 / +1 when x is within 8 px of the take's start or end (on screen)
+    int edgeAt (float x) const
+    {
+        if (take == nullptr) return 0;
+        if (std::abs (x - xOf (take->start)) <= 8.0f) return -1;
+        if (std::abs (x - xOf (take->end())) <= 8.0f) return 1;
+        return 0;
+    }
     juce::Rectangle<int> waveArea() const { return getLocalBounds().withTrimmedTop (kBar + kRuler).reduced (0, 2); }
     float xOf (int64_t s) const { const auto w = waveArea(); return (float) w.getX() + (float) ((double) (s - v0) / (double) std::max<int64_t> (1, v1 - v0) * w.getWidth()); }
     int64_t sampleAt (float x) const { const auto w = waveArea(); return v0 + (int64_t) std::llround ((double) (x - (float) w.getX()) / std::max (1, w.getWidth()) * (double) (v1 - v0)); }
@@ -793,6 +1002,7 @@ private:
         else if (take != nullptr && (take->start != lastStart || take->end() != lastEnd)) { remember(); dirty = true; repaint(); }
         for (auto& [path, src] : sources)
             if (src.thumb != nullptr && ! src.thumb->isFullyLoaded()) { dirty = true; repaint(); break; }
+        scrollWhileHeld();
         if (deck.isRolling()) repaint();
         const bool looping = deck.transport.loopOn.load() && deck.isRolling();
         if (loopB.getToggleState() != looping) loopB.setToggleState (looping, juce::dontSendNotification);

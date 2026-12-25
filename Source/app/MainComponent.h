@@ -15,20 +15,25 @@
 #include "RackView.h"
 #include "Session.h"
 #include "Render.h"
+#include "AudioImport.h"
 #include "TrackClipboard.h"
 #include "LevelMeter.h"
 #include "ModuleFrame.h"
 #include "MasterInsert.h"
 #include "History.h"
 #include "Latency.h"
+#include "UmbrellaView.h"
 #include "Groove.h"
 #include "Loupe.h"
 #include "DarkTitle.h"
 #include "WaveEditor.h"
 #include "RenderTracksDialog.h"
 #include "LunchboxView.h"
+#include "PerfMonitor.h"
+#include "BounceDialog.h"
 #include "Link.h"
 #include "SongClock.h"
+#include "Welcome.h"
 #include <thread>
 
 // One section: its name (double-click to rename), + / - channel, remove, and its strips.
@@ -50,6 +55,29 @@ namespace freezeui
         if (! FreezeRender::frozen (c, r)) return;
         v.setTitleColour (juce::Colour (0xff7fd4ff));
         v.setTitleTooltip ("Frozen: plays " + c.target (r).player->file.getFileName() + " in place of its plugins. Click for its menu.");
+    }
+}
+
+// the interface's inputs, for every track's input menu: names, which are turned on, and turning one on. Set by the app
+// that has the interface; a linked app desk gets 16 from its host, named by number.
+namespace deviceinputs
+{
+    inline std::function<juce::StringArray()>& names() { static std::function<juce::StringArray()> f; return f; }
+    inline std::function<juce::BigInteger()>& active() { static std::function<juce::BigInteger()> f; return f; }
+    inline std::function<void (int)>& enable() { static std::function<void (int)> f; return f; }
+    inline juce::StringArray list()
+    {
+        auto n = names() ? names()() : juce::StringArray();
+        if (n.isEmpty()) for (int i = 0; i < 16; ++i) n.add ("Input " + juce::String (i + 1));
+        while (n.size() > Console::kDeviceInputs) n.remove (n.size() - 1);
+        return n;
+    }
+    inline bool isOn (int i) { return ! active() || ! names() || names()().isEmpty() || active()()[i]; }   // no interface: nothing to turn on
+    // "In 3" or "In 1+2", short enough for the strip
+    inline juce::String shortText (std::pair<int, int> in)
+    {
+        if (in.first < 0) return "No in";
+        return "In " + juce::String (in.first + 1) + (in.second >= 0 ? "+" + juce::String (in.second + 1) : juce::String());
     }
 }
 
@@ -87,6 +115,8 @@ public:
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
             strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { trackMenu ((int) k, anchor); };
             strips.back()->setTitleTooltip ("Click to copy this track's settings, paste them here, or freeze the track");
+            strips.back()->setInput ([this, k] { return deviceinputs::shortText (console.inputsOf (firstChannel() + (int) k)); },
+                                     [this, k] (juce::Component& anchor) { inputMenu ((int) k, anchor); });
             strips.back()->setScribble ([this, k]
             {
                 if ((size_t) section >= console.sections.size() || k >= console.sections[(size_t) section].channels.size()) return juce::String();
@@ -131,6 +161,46 @@ private:
 
     // the copied track settings, shared by every section
     static std::unique_ptr<juce::XmlElement>& clipboard() { static std::unique_ptr<juce::XmlElement> c; return c; }
+
+    // every input of the interface for track k: one on its own, or two summed into the track
+    void inputMenu (int k, juce::Component& anchor)
+    {
+        const int index = firstChannel() + k;
+        const auto now = console.inputsOf (index);
+        const auto names = deviceinputs::list();
+        auto label = [&names] (int i)
+        {
+            return juce::String (i + 1) + "   " + names[i] + (deviceinputs::isOn (i) ? juce::String() : juce::String ("   (off: picking it turns it on)"));
+        };
+        juce::PopupMenu m, pairs, plus;
+        m.addSectionHeader ("Track " + juce::String (index + 1) + " input");
+        for (int i = 0; i < names.size(); ++i)
+            m.addItem (label (i), true, now.first == i && now.second < 0, [this, index, i] { pickInput (index, i, -1); });
+        for (int i = 0; i + 1 < names.size(); i += 2)
+            pairs.addItem (juce::String (i + 1) + " + " + juce::String (i + 2) + "   " + names[i] + " + " + names[i + 1], true,
+                           now.first == i && now.second == i + 1, [this, index, i] { pickInput (index, i, i + 1); });
+        if (now.first >= 0)
+            for (int i = 0; i < names.size(); ++i)
+                if (i != now.first)
+                    plus.addItem (label (i), true, now.second == i, [this, index, a = now.first, i] { pickInput (index, a, i); });
+        m.addSeparator();
+        m.addSubMenu ("A pair, summed into this track (stereo to mono)", pairs);
+        m.addSubMenu ("Add a second input to In " + juce::String (now.first + 1), plus, now.first >= 0);
+        m.addSeparator();
+        m.addItem ("Its own number (In " + juce::String (index + 1) + ")", true, console.sections[(size_t) section].channels[(size_t) k].inA == -1 && console.sections[(size_t) section].channels[(size_t) k].inB < 0,
+                   [this, index] { pickInput (index, -1, -1); });
+        m.addItem ("No input", true, now.first < 0, [this, index] { pickInput (index, -2, -1); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
+    }
+
+    void pickInput (int index, int a, int b)
+    {
+        for (int i : { a, b })
+            if (i >= 0 && ! deviceinputs::isOn (i) && deviceinputs::enable()) deviceinputs::enable() (i);
+        console.setInput (index, a, b);
+        for (auto& st : strips) st->refreshInput();
+        perf::monitor().event (0, "track " + juce::String (index + 1) + " input: " + deviceinputs::shortText (console.inputsOf (index)));
+    }
 
     void trackMenu (int k, juce::Component& anchor)
     {
@@ -581,14 +651,34 @@ public:
         clock.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         clock.setJustificationType (juce::Justification::centred);
         addChildComponent (clock);   // the floating transport copies its text; the song clock shows it here
-        songClock.setTooltip ("Song clock: bar, beat and tick, the time and the song's length. Click for the big clock.");
+        songClock.setTooltip ("Song clock: bar, beat and tick, the time and the song's length. Click the small reading on the right to swap which one is large; click the rest for the big clock.");
         songClock.onClick = [this] { showBigClock(); };
+        songClock.onSwap = [this] (bool t) { setClockTimeLarge (t); };
+        songClock.setTimeLarge (loadClockTimeLarge());
         addAndMakeVisible (songClock);
         setWantsKeyboardFocus (true);
 
         inserts.instrumentFor = [this] (const InsertRack& r) -> InstrumentNode*
         {
             for (auto& t : console.instruments) if (t.rack.get() == &r) return t.src.get();
+            return nullptr;
+        };
+        inserts.keyBusNames = [this]
+        {
+            juce::StringArray v;
+            for (size_t b = 0; b < console.buses.size(); ++b)
+            {
+                const juce::String n (console.buses[b].name);
+                const juce::String plain ("Aux " + juce::String ((int) b + 1));
+                v.add (n.isEmpty() || n == plain ? plain : plain + " (" + n + ")");
+            }
+            return v;
+        };
+        inserts.setKey = [this] (InsertRack& r, int bus) { return console.setKey (r, bus); };
+        inserts.rackOf = [this] (const InsertUnit* u) -> InsertRack*
+        {
+            for (auto& k : console.keyableRacks())
+                for (auto& slot : k.rack->units()) if (slot.get() == u) return k.rack;
             return nullptr;
         };
         inserts.onChanged = [this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp) sp->structureChanged(); }); };
@@ -608,6 +698,14 @@ public:
         masterFader.setValue (0.0); masterFader.setDoubleClickReturnValue (true, 0.0);
         masterFader.onValueChange = [this] { console.master->faderDb = (float) masterFader.getValue(); };
         mainPanel.addAndMakeVisible (masterFader);
+        monoB.setClickingTogglesState (true);
+        monoB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xfff2cf4a));
+        monoB.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        monoB.setTooltip ("Mono check: hear the mix summed to mono (L + R) / 2. For listening only, bounces stay stereo. The bar beside it: how alike L and R are (+1 the same, 0 unrelated, below 0 cancelling in mono)");
+        monoB.onClick = [this] { monoOn = monoB.getToggleState(); };
+        corrMeter.setTooltip ("Correlation: +1 the same in both sides (mono), 0 unrelated, below 0 parts cancel when summed to mono");
+        mainPanel.addAndMakeVisible (monoB);
+        mainPanel.addAndMakeVisible (corrMeter);
         mainMeter = std::make_unique<MainOutMeter> (*console.master);
         mainPanel.addAndMakeVisible (*mainMeter);
         busComp = std::make_unique<MainComp> (mainCompEngine());
@@ -652,10 +750,19 @@ public:
         zoomLabel.setJustificationType (juce::Justification::centred);
         zoomLabel.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         for (auto* c : { (juce::Component*) &zoomOut, (juce::Component*) &zoomLabel, (juce::Component*) &zoomIn }) addAndMakeVisible (*c);
-        juce::MessageManager::callAsync ([this] { setZoom (loadZoom()); });
+        juce::MessageManager::callAsync ([this]
+        {   // the zoom is the whole app's: a desk shows it and leaves it alone
+            if (deskMode())
+            {
+                zoom = juce::Desktop::getInstance().getGlobalScaleFactor();
+                zoomLabel.setText (juce::String (juce::roundToInt (zoom * 100.0f)) + "%", juce::dontSendNotification);
+                for (auto* b : { &zoomOut, &zoomIn }) b->setTooltip ("The size of every window is set on the main desk (Ctrl + and Ctrl - there)");
+            }
+            else setZoom (loadZoom());
+        });
         for (auto* b : { &settings, &addSection }) addAndMakeVisible (*b);
         for (auto* l : { &status, &brand }) { l->setColour (juce::Label::textColourId, juce::Colour (0xffb8bec6)); addAndMakeVisible (*l); }
-        brand.setText (juce::String (edition::name()) + "  by uFx Audio", juce::dontSendNotification);
+        brand.setText (juce::String (edition::name()) + "  by Umberfield Audio", juce::dontSendNotification);
         brand.setFont (juce::FontOptions (16.0f, juce::Font::bold));
 
         patchbay = std::make_unique<PatchbayView> (console);
@@ -674,12 +781,31 @@ public:
             deviceManager.addAudioCallback (this);
             enableMidiInputs();
             deviceManager.addMidiInputDeviceCallback ({}, this);   // every enabled MIDI input plays the instrument tracks
+            deviceinputs::names() = [this] { auto* d = deviceManager.getCurrentAudioDevice(); return d != nullptr ? d->getInputChannelNames() : juce::StringArray(); };
+            deviceinputs::active() = [this] { auto* d = deviceManager.getCurrentAudioDevice(); return d != nullptr ? d->getActiveInputChannels() : juce::BigInteger(); };
+            deviceinputs::enable() = [this] (int i)
+            {
+                auto setup = deviceManager.getAudioDeviceSetup();
+                setup.useDefaultInputChannels = false;
+                setup.inputChannels.setBit (i);
+                const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+                if (err.isNotEmpty()) info ("Input", "Could not turn on input " + juce::String (i + 1) + ": " + err);
+                else saveDeviceState();
+            };
         }
         // linked desks: a desk plays through its host's interface and transport (Link.h)
         desksB.setTooltip (deskMode() ? "This is a linked desk: it plays on its host's transport, into the host's mix"
                                       : "Desks: more consoles on this transport, each feeding this desk's mix (A: windows in this app, B: linked apps)");
         desksB.onClick = [this] { if (deskMode()) info ("Desks", "This is a linked desk. Open and close desks, and use the safety switches, on the host desk."); else desksMenu(); };
         addAndMakeVisible (desksB);
+        addChildComponent (inUseMark);
+        if (linkHost == nullptr)   // once in each app: the main desk, or a linked app desk
+        {
+            perf::monitor().named (0, linkSlot >= 0 ? "linked app desk " + juce::String (linkSlot + 2) : "this app's own desk");
+            perf::monitor().frozenFolder = perfFolder();
+            juce::Desktop::getInstance().addGlobalMouseListener (&clickLog);
+            juce::Desktop::getInstance().addFocusChangeListener (&focusGuard);
+        }
         keyState.addListener (this);
         startTimerHz (30);
         masterInsert = std::make_unique<MasterInsert> (*console.masterRack, inserts);
@@ -687,6 +813,8 @@ public:
         mainPanel.addAndMakeVisible (masterInsert->plateView());
         addChildComponent (masterInsert->panelView());
         setupModules();
+        console.ensureWorkshops();   // a new session: The Workshop waits in every slot one and the Master insert
+        console.commit();
         blankSession = session::toXml (console, inserts, juce::File::getSpecialLocation (juce::File::tempDirectory));
         history.onRestored = [this] (bool rebuilt)
         {
@@ -699,10 +827,30 @@ public:
         };
         setSize (1500, 980);
         if (linkSlot >= 0) joinAppDesk();
+        if (! deskMode() && linkHost == nullptr && Welcome::showAtStartup())
+            juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp != nullptr) sp->showWelcome(); });
+    }
+
+    // ---- the welcome card (Welcome.h) ----
+    std::unique_ptr<Welcome> welcome;
+    void showWelcome()
+    {
+        welcome = std::make_unique<Welcome> (recentList());
+        welcome->onClose = [this] { if (welcome != nullptr) { welcome->setVisible (false); juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MainComponent> (this)] { if (sp != nullptr) sp->welcome.reset(); }); } };
+        welcome->onNew = [this] { if (sessionNamed) askNewProject(); else saveSessionAs(); };   // a fresh start is named (and given its folder) right away
+        welcome->onOpen = [this] { openSession(); };
+        welcome->onOpenRecent = [this] (const juce::File& f) { openSessionFile (f); };
+        welcome->onSessionSettings = [this] { showSessionSettings(); };
+        welcome->onAudioSettings = [this] { showAudioSettings(); };
+        addAndMakeVisible (*welcome);
+        welcome->setBounds (getLocalBounds());
+        welcome->grabKeyboardFocus();
     }
 
     ~MainComponent() override
     {
+        if (linkHost == nullptr)   // while every desk is still open, so the report lists them
+            writePerfReport (perfFolder().getChildFile (linkSlot >= 0 ? "Last run, linked app desk.txt" : "Last run.txt"));
         if (! deskMode()) closeAllDesks();
         if (linkSlot >= 0)
         {
@@ -714,12 +862,20 @@ public:
         {
             saveDeviceState();
             saveLayout();
+            deviceinputs::names() = nullptr; deviceinputs::active() = nullptr; deviceinputs::enable() = nullptr;
         }
+        if (linkHost == nullptr)
+        {
+            juce::Desktop::getInstance().removeGlobalMouseListener (&clickLog);
+            juce::Desktop::getInstance().removeFocusChangeListener (&focusGuard);
+        }
+        if (inUsePtr() == this) inUsePtr() = nullptr;
         masterFader.setLookAndFeel (nullptr);
         history.onRestored = nullptr;
         loupe.setPower (0);
         masterInsert.reset();   // its editor goes before the plugins do
         editors.clear();
+        umbrellaWindow.reset();   // its chain and their windows too
         inserts.closeAll();   // plugin windows close before their plugins
         keyState.removeListener (this);
         deviceManager.removeMidiInputDeviceCallback ({}, this);
@@ -730,6 +886,7 @@ public:
 
     bool keyPressed (const juce::KeyPress& k) override
     {
+        perf::monitor().event (perfSlot, "key " + k.getTextDescription() + (isInUse() ? "" : "   (this desk was not the one in use)"));
         if (k.getModifiers().isCommandDown())
         {
             if (undoKey (k)) return true;
@@ -770,6 +927,7 @@ public:
 
     void resized() override
     {
+        if (welcome != nullptr) { welcome->setBounds (getLocalBounds()); welcome->toFront (false); }   // over every grip tab
         auto r = getLocalBounds();
         auto head = r.removeFromTop (40).reduced (8, 6);
         brand.setBounds (head.removeFromLeft (230));
@@ -790,6 +948,7 @@ public:
         addSection.setBounds (head.removeFromLeft (110));
         head.removeFromLeft (4);
         desksB.setBounds (head.removeFromLeft (64));
+        if (inUseMark.isVisible()) { head.removeFromLeft (4); inUseMark.setBounds (head.removeFromLeft (64)); }
         head.removeFromLeft (12);
         zoomOut.setBounds (head.removeFromLeft (38));
         zoomLabel.setBounds (head.removeFromLeft (52));
@@ -929,6 +1088,9 @@ private:
                             [this, f] { if (! console.deck.isRecording()) openSessionFile (f); });
         }
         if (recent.getNumItems() > 0) { recent.addSeparator(); recent.addItem ("Clear the list", [] { recentFile().deleteFile(); }); }
+        m.addItem ("Opening screen (new or open a project)", [this] { showWelcome(); });
+        m.addItem ("Save performance report (for lag or freezing)...", [this] { savePerfReport(); });
+        m.addItem ("Start the performance figures over", [this] { perf::monitor().reset(); flash ("Performance figures start over from now"); });
         m.addItem ("New project", [this] { askNewProject(); });
         m.addItem ("Open...    Ctrl O", [this] { openSession(); });
         m.addSubMenu ("Open recent", recent, recent.getNumItems() > 0);
@@ -937,11 +1099,13 @@ private:
         m.addItem ("Save as...    Ctrl Shift S", [this] { saveSessionAs(); });
         m.addItem ("Show the session folder", sessionFile.existsAsFile(), false, [this] { sessionFile.revealToUser(); });
         m.addItem ("Session settings (sample rate, recording format, MIDI)...", [this] { showSessionSettings(); });
+        m.addItem ("Import audio...  (onto new tracks, at the playhead)", [this] { chooseAudioToImport (-1, console.deck.transport.position.load()); });
         m.addSeparator();
         m.addItem ("Clean up unused recordings...", [this] { cleanUpRecordings(); });
         m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });
         m.addSeparator();
         m.addItem ("Bounce...", [this] { bounceMenu(); });
+        m.addItem ("TheUmbrella (capture gear or plugins as a NAM)...", [this] { showUmbrella(); });
         m.addSeparator();
         m.addItem ("Exit", [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileB));
@@ -1146,12 +1310,51 @@ private:
 
 public:
     // opens a session file: from Open, or a .mdaw file double-clicked in Explorer (the installer links them to the app)
+    // Any project opens on any desk: one mixed on another desk asks whether to open it on this one (the strips read
+    // their settings this desk's way, and the project keeps the desk it is saved with) or on the desk it was mixed on.
     void openSessionFile (const juce::File& f)
     {
         if (! f.existsAsFile()) return;
         if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
+        int mixedOn = -1;
+        {
+            juce::XmlDocument doc (f);
+            if (auto top = doc.getDocumentElement (true); top != nullptr && top->hasTagName ("ModularDawSession"))
+                mixedOn = juce::jlimit (0, mdaw::GraphiteStrip::kModels - 1, top->getIntAttribute ("console", Console::kDefaultModel));
+        }
+        const int here = console.model;
+        if (mixedOn < 0 || mixedOn == here) { openSessionOn (f, -1); return; }
+        const auto hereName = graphite::theme (here).name, thereName = graphite::theme (mixedOn).name;
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Open " + f.getFileNameWithoutExtension(),
+            f.getFileNameWithoutExtension() + " was mixed on the " + thereName + ".\n\n"
+            "Open it on this desk, the " + hereName + "? Every strip keeps its settings and reads them the " + hereName
+            + "'s way, and the fader levels, sends, plugins and takes stay as they are. It is saved on the " + hereName + " from then on.\n\n"
+            "Or open it on the " + thereName + ", the way it was mixed.",
+            "Open on the " + hereName, "Open on the " + thereName, "Cancel", this,
+            juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), f, here] (int r)
+            {
+                if (safe == nullptr || r == 0) return;
+                safe->openSessionOn (f, r == 1 ? here : -1);
+            }));
+    }
+private:
+    void openSessionOn (const juce::File& f, int onModel)
+    {
+        if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
         juce::String err; juce::StringArray warnings;
         if (! session::load (console, inserts, f, err, warnings)) { info ("Open", err); return; }
+        if (onModel >= 0 && onModel != console.model)
+        {
+            const auto was = graphite::theme (console.model).name;
+            console.setModel (onModel);
+            flash ("Opened on the " + graphite::theme (onModel).name + " (it was mixed on the " + was + ")");
+        }
+        if (! kWith500)
+        {
+            bool used = false;
+            for (auto& u : console.lunchbox) used = used || (u.rack != nullptr && ! u.rack->empty());
+            if (used) warnings.add ("It has modules in the 500 lunchbox from Ridgeline 16. They are kept and still play where they are patched, but you can only change them in Ridgeline 16.");
+        }
         matchSessionRate();
         history.reset();
         sessionFile = f;
@@ -1189,6 +1392,17 @@ private:
     };
     std::unique_ptr<BigClockWindow> bigClock;
 
+    // which reading the clocks show large: bars (the default) or time; remembered on this computer
+    static juce::File clockFile() { return edition::dataFolder().getChildFile ("clock.txt"); }
+    static bool loadClockTimeLarge() { return clockFile().loadFileAsString().trim() == "time"; }
+    void setClockTimeLarge (bool t)
+    {
+        songClock.setTimeLarge (t);
+        if (bigClock != nullptr) bigClock->face.setTimeLarge (t);
+        clockFile().getParentDirectory().createDirectory();
+        clockFile().replaceWithText (t ? "time" : "bars");
+    }
+
     void showBigClock()
     {
         if (bigClock == nullptr)
@@ -1196,10 +1410,39 @@ private:
             bigClock = std::make_unique<BigClockWindow>();
             bigClock->face.onLocate = [this] (int64_t at) { tapeLocate (at); };
             bigClock->face.onClear = [this] { clockMarks.clear(); pushClockMarks(); };
+            bigClock->face.onSwap = [this] (bool t) { setClockTimeLarge (t); };
+            bigClock->face.setTimeLarge (songClock.isTimeLarge());
             pushClockMarks();
         }
         bigClock->setVisible (true);
         bigClock->toFront (true);
+    }
+
+    // ---- TheUmbrella, the NAM capture tool (UmbrellaView.h) ----
+    umbrella::DevicePass umbrellaIo;   // the audio callback hands it every block while it is working
+    std::unique_ptr<umbrella::Window> umbrellaWindow;
+    void showUmbrella()
+    {
+        if (umbrellaWindow == nullptr)
+        {
+            umbrellaWindow = std::make_unique<umbrella::Window> (inserts, deviceManager, umbrellaIo);
+            umbrellaWindow->view.stopTape = [this] { console.deck.stop(); };
+            umbrellaWindow->view.tracks = [this]
+            {
+                std::vector<umbrella::View::Track> v;
+                for (auto& sec : console.sections)
+                    for (size_t k = 0; k < sec.channels.size(); ++k)
+                        if (auto& ch = sec.channels[k]; ! ch.rack->empty())
+                            v.push_back ({ juce::String (sec.name) + " " + juce::String ((int) k + 1) + (ch.label.empty() ? "" : "   " + juce::String (ch.label)), ch.rack.get() });
+                for (auto& t : console.instruments) if (! t.rack->empty()) v.push_back ({ juce::String (t.name), t.rack.get() });
+                for (auto& b : console.buses) if (! b.rack->empty()) v.push_back ({ juce::String (b.name), b.rack.get() });
+                if (! console.masterRack->empty()) v.push_back ({ "Master", console.masterRack.get() });
+                return v;
+            };
+        }
+        umbrellaWindow->setVisible (true);
+        darkTitleBar (*umbrellaWindow);
+        umbrellaWindow->toFront (true);
     }
 
     void pushClockMarks()
@@ -1545,6 +1788,13 @@ private:
         mainMeter->setBounds (masterArea.removeFromRight (std::min (76, masterArea.getWidth() / 2)));
         masterArea.removeFromRight (4);
         mainPanel.label = masterArea.removeFromTop (22);
+        {
+            auto row = masterArea.removeFromBottom (22);
+            monoB.setBounds (row.removeFromLeft (std::min (52, row.getWidth() / 2)));
+            row.removeFromLeft (3);
+            corrMeter.setBounds (row);
+            masterArea.removeFromBottom (4);
+        }
         masterFader.setBounds (masterArea);
         mainPanel.repaint();
     }
@@ -1581,6 +1831,7 @@ private:
             }
         }
         dropMark.toFront (false);
+        if (welcome != nullptr) welcome->toFront (false);   // the opening prompt stays over the grip tabs
         repaint();
     }
 
@@ -1838,6 +2089,8 @@ private:
         reelView->reel().onTogglePlay = [this] { if (rollingOrCounting()) stopTape(); else console.deck.play(); };
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         reelView->reel().onBounceArea = [this] { bounce (true); };
+        reelView->reel().onImportAudio = [this] (const juce::StringArray& f, int lane, int64_t at) { importAudio (f, lane, at); };
+        reelView->reel().onImportAudioAt = [this] (int lane, int64_t at) { chooseAudioToImport (lane, at); };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
         reelView->reel().onPunchMenu = [this] { punchMenu(); };
         reelView->reel().onDuplicated = [this] (double endQuarters) { markCopyEnd (endQuarters); };
@@ -1959,6 +2212,8 @@ private:
         }
         reelB.setToggleState (reelModule.shown, juce::dontSendNotification);
         rackB.setToggleState (rackModule.shown, juce::dontSendNotification);
+        // the outboard rack is retired (The Workshop in slot one does its job): it only shows for a session that has units in it
+        rackB.setVisible (! console.outboard.empty() || rackModule.shown);
         consoleB.setToggleState (consoleModule.shown, juce::dontSendNotification);
         resized();
     }
@@ -2013,18 +2268,20 @@ private:
         }
         return x;
     }
+    // a desk keeps its own layout, so arranging a desk never moves the main desk's windows next time
+    juce::File ownLayoutFile() const { return deskMode() ? layoutFile().getSiblingFile ("layout-desk.xml") : layoutFile(); }
     void saveLayout()
     {
         if (reelModule.frame == nullptr) return;
-        layoutFile().getParentDirectory().createDirectory();
-        layoutXml()->writeTo (layoutFile());
+        ownLayoutFile().getParentDirectory().createDirectory();
+        layoutXml()->writeTo (ownLayoutFile());
     }
     // layouts saved before version 2 could leave a module a sliver or the main output across a whole row: they start
     // over from the default layout once
     static constexpr int kLayoutVersion = 2;
     void loadLayout()
     {
-        auto x = juce::XmlDocument::parse (layoutFile());
+        auto x = juce::XmlDocument::parse (ownLayoutFile());
         if (x != nullptr && x->getIntAttribute ("version") >= kLayoutVersion) { readLayout (*x); return; }
         for (auto* m : allModules()) { m->shown = true; m->docked = true; }
     }
@@ -2163,13 +2420,16 @@ private:
     bool floating = false;
     void floatWindows (bool force = false)
     {
-        const bool front = juce::Process::isForegroundProcess();
+        // with more desks open only the desk in use floats its windows: the others' never cover it
+        const bool appFront = juce::Process::isForegroundProcess();
+        const bool front = appFront && isInUse();
         if (front == floating && ! force) return;
         floating = front;
+        const bool sink = ! appFront;
         for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackModule.window.get(), (juce::DocumentWindow*) reelModule.window.get(), (juce::DocumentWindow*) mainModule.window.get(), (juce::DocumentWindow*) consoleModule.window.get(), busCompWindow.get(), (juce::DocumentWindow*) keysWindow.get(), (juce::DocumentWindow*) waveWindow.get() })
-            if (w != nullptr) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
-        for (auto& [id, w] : editors) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
-        if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (true);   // asked for: it always floats
+            if (w != nullptr) { w->setAlwaysOnTop (front); if (sink) InsertHost::sinkWindow (*w); }
+        for (auto& [id, w] : editors) { w->setAlwaysOnTop (front); if (sink) InsertHost::sinkWindow (*w); }
+        if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (appFront ? isInUse() : true);   // asked for: it floats (over the other desks, the one in use's)
         inserts.setFloatOnTop (front);
     }
 
@@ -2240,6 +2500,7 @@ private:
         if (waveWindow == nullptr)
         {
             waveWindow = std::make_unique<WaveWindow> (console.deck);
+            wireMini (waveWindow->editor.mini, nullptr);   // the editor plays its own way; the clock is the song clock
             waveWindow->editor.onKey = [this] (const juce::KeyPress& k) { return undoKey (k) || keyPressed (k); };
             auto channelOf = [this] (TapeTrack* tr) -> decltype (console.sections[0].channels[0].dsp.get())
             {
@@ -2257,6 +2518,25 @@ private:
         waveWindow->toFront (true);
         waveWindow->editor.show (tr, t);
         waveWindow->editor.grabKeyboardFocus();
+    }
+
+    // an editor's mini transport (MiniTransport.h): top = the start of what it edits, or the loop's when Loop is on
+    void wireMini (MiniTransport& m, std::function<int64_t()> topOf)
+    {
+        m.clockText = [this] { return songClock.text(); };
+        if (topOf == nullptr) return;
+        m.onTop = [this, topOf]
+        {
+            auto& t = console.deck.transport;
+            if (console.deck.isRolling()) tapeCommand (desklink::stop);
+            if (! (t.loopOn.load() && t.hasArea())) console.deck.locate (topOf());
+            tapeCommand (desklink::play);   // with Loop on, play starts at the loop's top
+        };
+        m.onPlay = [this] { tapeCommand (console.deck.isRolling() ? desklink::stop : desklink::play); };
+        m.onStop = [this] { tapeCommand (desklink::stop); };
+        m.onLoop = [this] { setLoop (! console.deck.transport.loopOn.load()); };
+        m.isRolling = [this] { return console.deck.isRolling(); };
+        m.isLooping = [this] { return console.deck.transport.loopOn.load(); };
     }
 
     void showFloatingTransport()
@@ -2346,6 +2626,14 @@ private:
         juce::String trackName;
         for (auto& t : console.instruments) if (&t.src->midi == &track) { node = t.src.get(); trackName = juce::String (t.name); }
         auto* ed = new MidiEditor (resolve, id);
+        wireMini (ed->mini, [this, resolve, id]() -> int64_t
+        {
+            auto* tr = resolve();
+            auto c = tr != nullptr ? tr->find (id) : nullptr;
+            if (c == nullptr) return 0;
+            const double bpm = std::max (20.0, HostPlayHead::get().bpm.load());
+            return (int64_t) std::llround (c->start * 60.0 / bpm * console.deck.transport.sampleRate.load());
+        });
         ed->pianoRoll().onAudition = [this, resolve, node] (const juce::MidiMessage& m) { if (resolve() != nullptr && node != nullptr) node->audition (m); };
         auto close = [this, id] { editors.erase (id); };
         ed->onGone = [close] { juce::MessageManager::callAsync (close); };
@@ -2393,7 +2681,7 @@ private:
 
     void handleNoteOn (juce::MidiKeyboardState*, int ch, int note, float vel) override { console.midiIn (juce::MidiMessage::noteOn (ch, note, vel)); }
     void handleNoteOff (juce::MidiKeyboardState*, int ch, int note, float vel) override { console.midiIn (juce::MidiMessage::noteOff (ch, note, vel)); }
-    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override { console.midiIn (m); forwardMidi (m); }
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override { forwardMidi (m); }   // the desk in use plays
 
     // turns on every MIDI input (a keyboard plugged in later is picked up by the timer)
     // the ones turned off in Session settings stay off; a device never seen before turns on unless that is switched off
@@ -2760,6 +3048,123 @@ private:
         renderWindow->launchThread();
     }
 
+    // ---- importing audio (AudioImport.h): drops on the reel, Import audio..., and bounces brought back in ----
+    std::unique_ptr<juce::FileChooser> importChooser;
+    std::unique_ptr<juce::ThreadWithProgressWindow> importJob;
+    void chooseAudioToImport (int lane, int64_t at)
+    {
+        importChooser = std::make_unique<juce::FileChooser> ("Import audio (WAV, AIFF, FLAC, OGG, MP3, M4A, WMA, or the sound of a video)",
+                                                             juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                             "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac;*.ogg;*.oga;*.mp3;*.m4a;*.aac;*.mp4;*.m4v;*.mov;*.wma;*.wmv;*.caf;*.opus;*.rf64;*.w64;*.au");
+        importChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+            [this, lane, at] (const juce::FileChooser& fc)
+            {
+                juce::StringArray paths;
+                for (auto& f : fc.getResults()) paths.add (f.getFullPathName());
+                if (! paths.isEmpty()) importAudio (paths, lane, at);
+            });
+    }
+
+    // converts every file to the session's sample rate and recording format (in the background, with progress and
+    // Cancel), then puts them on lane and the tracks below it, or on a new section of tracks when lane is -1 or the
+    // files run past the last track. Files that can't be used are listed afterwards.
+    void importAudio (const juce::StringArray& paths, int lane, int64_t at)
+    {
+        if (console.deck.isRecording()) return;
+        struct Job final : juce::ThreadWithProgressWindow
+        {
+            Job (juce::StringArray p, juce::File d, double r, int b) : juce::ThreadWithProgressWindow ("Importing audio...", true, true), paths (std::move (p)), dir (d), rate (r), bits (b) {}
+            void run() override
+            {
+                for (int i = 0; i < paths.size() && ! threadShouldExit(); ++i)
+                {
+                    setStatusMessage ("Converting " + juce::File (paths[i]).getFileName() + " to the session's settings...");
+                    auto r = audioimport::convert (juce::File (paths[i]), dir, rate, bits, [this, i] (double f)
+                    {
+                        setProgress (((double) i + f) / (double) paths.size());
+                        return ! threadShouldExit();
+                    });
+                    results.push_back (r);
+                }
+            }
+            void threadComplete (bool) override { if (done) done(); }
+            juce::StringArray paths; juce::File dir; double rate; int bits;
+            std::vector<audioimport::Result> results;
+            std::function<void()> done;
+        };
+        console.deck.ensureFolder();
+        const double rate = console.deck.transport.sampleRate.load() > 0 ? console.deck.transport.sampleRate.load() : 48000.0;
+        if (importJob != nullptr) return;   // one import at a time
+        auto* job = new Job (paths, console.deck.reelFolder().getChildFile ("Imported"), rate, console.deck.recordBits.load());
+        importJob.reset (job);
+        juce::Component::SafePointer<MainComponent> sp (this);
+        job->done = [sp, job, lane, at]
+        {
+            auto results = job->results;
+            juce::MessageManager::callAsync ([sp, results, lane, at]
+            {
+                if (sp == nullptr) return;
+                sp->importJob.reset();
+                sp->placeImported (results, lane, at);
+            });
+        };
+        job->launchThread();
+    }
+
+    void placeImported (const std::vector<audioimport::Result>& results, int lane, int64_t at)
+    {
+        juce::StringArray problems;
+        std::vector<juce::File> fresh;
+        for (auto& r : results)
+            if (r.problem == "cancelled") continue;
+            else if (r.problem.isNotEmpty()) problems.add (r.problem);
+            else fresh.push_back (r.file);
+        auto& tracks = console.deck.trackList();
+        size_t k = 0;
+        int placed = 0;
+        if (lane >= 0)
+            for (; k < fresh.size() && lane + (int) k < (int) tracks.size(); ++k)
+            {
+                auto t = console.deck.restoreTake (fresh[k], at, 0, std::numeric_limits<int64_t>::max() / 4, 0, 0, false);
+                if (t == nullptr) { problems.add (fresh[k].getFileName() + ": could not be read back"); continue; }
+                auto& tr = *tracks[(size_t) lane + k].track;
+                auto list = std::make_shared<TakeList> (*tr.takes);
+                list->takes.push_back (t);
+                tr.publish (list);
+                ++placed;
+            }
+        if (k < fresh.size())
+        {
+            std::vector<juce::File> rest (fresh.begin() + (long) k, fresh.end());
+            std::vector<InstrumentRender::Out> names;
+            for (auto& f : rest) names.push_back ({ f.getFileNameWithoutExtension().substring (0, 14) });
+            if ((int) rest.size() > console.room()) problems.add ("No room on the console for " + juce::String ((int) rest.size()) + " more tracks");
+            else if (console.deck.isRolling()) problems.add ("Stop the tape to add new tracks for the imported files");
+            else placed += putOnNewTracks ("Imported", rest, names, at);
+        }
+        structureChanged();
+        if (placed > 0) flash ("Imported " + juce::String (placed) + (placed == 1 ? " file" : " files") + ", converted to the session's settings");
+        if (! problems.isEmpty()) info ("Import audio", problems.joinIntoString ("\n"));
+    }
+
+    // after a bounce: import it onto a new track (where it was bounced from), show the file, or neither
+    void offerImport (const juce::File& file, int64_t at)
+    {
+        const bool canImport = console.deck.openReader (file) != nullptr;   // MP3 bounces are for sharing, not the reel
+        if (! canImport) { file.revealToUser(); return; }
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Bounce",
+            "Bounced to " + file.getFileName() + ".\n\nImport it as a new track? It goes on a new section, lined up where it was bounced from.",
+            "Import as a new track", "Show the file", "Close", this,
+            juce::ModalCallbackFunction::create ([this, file, at] (int r)
+            {
+                if (r == 2) { file.revealToUser(); return; }
+                if (r != 1) return;
+                if (console.deck.isRolling()) { info ("Bounce", "Stop the tape first."); return; }
+                if (console.room() < 1) { info ("Bounce", "There is no room for another track on the console."); return; }
+                importAudio ({ file.getFullPathName() }, -1, at);   // the same import as a drop: a copy at the session's settings
+            }));
+    }
+
     // the rendered files on the tape tracks of a new section, one each, named after the outputs
     int putOnNewTracks (const juce::String& sectionName, const std::vector<juce::File>& files, const std::vector<InstrumentRender::Out>& outs, int64_t at)
     {
@@ -2791,24 +3196,71 @@ private:
     // the bounce format, remembered between runs
     BounceFormat bounceFormat { loadBounceFormat() };
     static juce::File bounceFormatFile() { return stateFile().getSiblingFile ("bounce-format.txt"); }
-    static BounceFormat loadBounceFormat() { BounceFormat f; f.kind = juce::jlimit (0, (int) BounceFormat::mp3, bounceFormatFile().loadFileAsString().trim().getIntValue()); return f; }
-    void saveBounceFormat() { bounceFormatFile().getParentDirectory().createDirectory(); bounceFormatFile().replaceWithText (juce::String (bounceFormat.kind)); }
+    static BounceFormat loadBounceFormat() { return BounceFormat::fromString (bounceFormatFile().loadFileAsString()); }
+    void saveBounceFormat() { bounceFormatFile().getParentDirectory().createDirectory(); bounceFormatFile().replaceWithText (bounceFormat.toString()); }
 
+    // the bounce prompt (BounceDialog.h): range, file type, bit depth, sample rate, channels, tail, and what would
+    // make it silent
+    std::unique_ptr<juce::DialogWindow> bounceWindow;
+    bool lastBounceArea = false;
     void bounceMenu()
     {
+        if (render != nullptr || bounceChooser != nullptr) return;
+        if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
+        if (bounceWindow != nullptr) { bounceWindow->toFront (true); return; }
+        BounceDialog::Choice c; c.area = lastBounceArea; c.tail = bounceTail; c.format = bounceFormat;
+        auto* d = new BounceDialog (c, console.deck.transport.hasArea(), console.deck.transport.sampleRate.load(), [this] (bool area) { return bounceCheck (area); });
+        d->onBounce = [this] (const BounceDialog::Choice& ch)
+        {
+            bounceFormat = ch.format; bounceTail = ch.tail; lastBounceArea = ch.area;
+            saveBounceFormat();
+            juce::MessageManager::callAsync ([this, area = ch.area] { bounceWindow.reset(); bounce (area); });
+        };
+        d->onCancel = [this] { juce::MessageManager::callAsync ([this] { bounceWindow.reset(); }); };
+        struct Win final : juce::DialogWindow
+        {
+            std::function<void()> closed;
+            Win() : DialogWindow ("Bounce the mix", juce::Colour (0xff24272b), true, true) {}
+            void closeButtonPressed() override { if (closed) closed(); }
+        };
+        auto w = std::make_unique<Win>();
+        w->closed = [this] { juce::MessageManager::callAsync ([this] { bounceWindow.reset(); }); };
+        w->setUsingNativeTitleBar (true);
+        w->setContentOwned (d, true);
+        w->centreAroundComponent (this, d->getWidth(), d->getHeight());
+        w->setVisible (true);
+        bounceWindow = std::move (w);
+    }
+
+    // what would make a bounce silent, or not what plays: one line each
+    juce::StringArray bounceCheck (bool area)
+    {
+        juce::StringArray w, muted;
         auto& t = console.deck.transport;
-        juce::PopupMenu m;
-        m.addSectionHeader (juce::String ("Bounce the mix to ") + BounceFormat::name (bounceFormat.kind));
-        m.addItem ("The loop / render area", t.hasArea(), false, [this] { bounce (true); });
-        m.addItem ("The whole song (from the start to the end of the last take or clip)", console.deck.lastSample() > 0, false, [this] { bounce (false); });
-        m.addSeparator();
-        m.addItem ("Add 3 seconds after the end (reverb and delay tails)", true, bounceTail, [this] { bounceTail = ! bounceTail; });
-        juce::PopupMenu formats;
-        for (int k : { BounceFormat::wav24, BounceFormat::wav16, BounceFormat::aiff24, BounceFormat::flac24, BounceFormat::mp3 })
-            formats.addItem (BounceFormat::name (k), true, bounceFormat.kind == k, [this, k] { bounceFormat.kind = k; saveBounceFormat(); });
-        m.addSubMenu (juce::String ("Format: ") + BounceFormat::name (bounceFormat.kind), formats);
-        m.addItem ("Open the bounces folder", [this] { auto f = bounceFolder(); f.createDirectory(); f.revealToUser(); });
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bounceB));
+        const int64_t from = area ? t.loopStart.load() : 0, to = area ? t.loopEnd.load() : console.deck.lastSample();
+        int withTakes = 0, heard = 0, inRange = 0;
+        bool anySolo = false;
+        for (auto& sec : console.sections) for (auto& ch : sec.channels) anySolo = anySolo || ch.dsp->solo.load();
+        int n = 0;
+        for (auto& sec : console.sections)
+            for (auto& ch : sec.channels)
+            {
+                ++n;
+                if (ch.tape->takes->takes.empty()) continue;
+                ++withTakes;
+                bool covers = false;
+                for (auto& tk : ch.tape->takes->takes) covers = covers || (tk->start < to && tk->end() > from);
+                if (covers) ++inRange;
+                const juce::String name = ch.label.empty() ? juce::String (sec.name) + " " + juce::String ((int) (&ch - sec.channels.data()) + 1) : juce::String (ch.label);
+                if (ch.dsp->mute.load()) muted.add (name);
+                else if (! anySolo || ch.dsp->solo.load()) ++heard;
+            }
+        if (console.deck.lastSample() == 0) w.add ("Nothing is recorded yet: the bounce would be silent.");
+        else if (inRange == 0 && console.instruments.empty()) w.add ("No take is inside " + juce::String (area ? "the loop / render area" : "the song") + ": the bounce would be silent.");
+        if (muted.size() > 0) w.add ("Muted: " + muted.joinIntoString (", ") + (heard == 0 && console.instruments.empty() ? ". Every track with takes is muted, so the bounce would be silent." : "."));
+        else if (withTakes > 0 && heard == 0 && anySolo) w.add ("A solo is on, on a track with nothing recorded: the tracks with takes are silenced.");
+        if (console.master->faderDb.load() <= -89.0f) w.add ("The master fader is all the way down.");
+        return w;
     }
 
     // ---- latency correction (Latency.h) ----
@@ -3135,16 +3587,45 @@ private:
         return console.deck.reelFolder().getParentDirectory().getChildFile ("Bounces");
     }
 
+    // asks where and under what name first: a Save dialog that opens where the last bounce went (the session's Bounces
+    // folder the first time), with the next free "<session> mix n" filled in. A name already there gets a number added
+    // unless you agree to replace it in the dialog.
+    std::unique_ptr<juce::FileChooser> bounceChooser;
+    static juce::File lastBounceDirFile() { return stateFile().getSiblingFile ("bounce-folder.txt"); }
     void bounce (bool area)
+    {
+        if (render != nullptr || bounceChooser != nullptr) return;
+        if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
+        const auto folder = bounceFolder();
+        folder.createDirectory();
+        const juce::File remembered (lastBounceDirFile().loadFileAsString().trim());
+        const auto dir = remembered.isDirectory() ? remembered : folder;
+        const auto ext = juce::String (BounceFormat::extension (bounceFormat.kind));   // for left and right files: "name L", "name R"
+        const auto base = juce::File::createLegalFileName (folder.getParentDirectory().getFileName()) + (area ? " area " : " mix ");
+        juce::String suggested;
+        for (int k = 1;; ++k) { suggested = base + juce::String (k); if (! dir.getChildFile (suggested + ext).exists()) break; }
+        bounceChooser = std::make_unique<juce::FileChooser> ("Bounce: name it and choose where it goes (" + bounceFormat.describe (console.deck.transport.sampleRate.load()) + ")",
+                                                             dir.getChildFile (suggested + ext), "*" + ext);
+        bounceChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+            [this, area, ext] (const juce::FileChooser& fc)
+            {
+                auto f = fc.getResult();
+                juce::MessageManager::callAsync ([this] { bounceChooser.reset(); });
+                if (f == juce::File()) return;
+                if (! f.hasFileExtension (ext)) f = f.withFileExtension (ext);
+                lastBounceDirFile().getParentDirectory().createDirectory();
+                lastBounceDirFile().replaceWithText (f.getParentDirectory().getFullPathName());
+                bounceTo (area, f);
+            });
+    }
+
+    void bounceTo (bool area, const juce::File& f)
     {
         if (render != nullptr) return;
         auto& t = console.deck.transport;
-        if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
+        if (console.deck.isRolling()) return;
         const int64_t from = area ? t.loopStart.load() : 0, to = area ? t.loopEnd.load() : console.deck.lastSample();
-        const auto folder = bounceFolder();
-        const auto base = juce::File::createLegalFileName (folder.getParentDirectory().getFileName()) + (area ? " area " : " mix ");
-        juce::File f;
-        for (int k = 1;; ++k) { f = folder.getChildFile (base + juce::String (k) + BounceFormat::extension (bounceFormat.kind)); if (! f.exists()) break; }
+        f.getParentDirectory().createDirectory();
         deviceManager.removeAudioCallback (this);
         auto pass = std::make_unique<MixBounce> (console, from, to, bounceTail ? 3.0 : 0.0, f, bounceFormat);
         auto* mb = pass.get();
@@ -3156,19 +3637,32 @@ private:
             return;
         }
         render = std::move (pass);
-        renderWindow = std::make_unique<RenderWindow> ("Bouncing the mix...", *render, [this, mb]
+        renderWindow = std::make_unique<RenderWindow> ("Bouncing the mix...", *render, [this, mb, from]
         {
             juce::String e;
             const bool ok = mb->finish (e);
             deviceManager.addAudioCallback (this);
             const auto file = mb->output();
+            const auto files = mb->outputs();
             const float peak = mb->peakLevel();
-            juce::MessageManager::callAsync ([this, ok, e, file, peak]
+            juce::MessageManager::callAsync ([this, ok, e, file, files, peak, from]
             {
                 renderWindow.reset(); render.reset();
                 if (! ok) { if (e.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Bounce", e); return; }
-                flash ("Bounced to " + file.getFileName() + (peak > 1.0f ? "  (it clipped: peak " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dB)" : ""));
-                file.revealToUser();
+                if (peak <= 0.0f)
+                {   // never a silent file without saying so
+                    auto why = bounceCheck (lastBounceArea);
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "The bounce is silent",
+                        file.getFileName() + " was written, but it is completely silent.\n\n"
+                        + (why.isEmpty() ? juce::String ("Check that the tracks are not muted, that the master fader is up, and that the area covers the takes.")
+                                         : why.joinIntoString ("\n")));
+                    file.revealToUser();
+                    return;
+                }
+                flash ("Bounced to " + file.getFileName() + (files.size() > 1 ? " and " + files.back().getFileName() : juce::String())
+                       + (peak > 1.0f ? "  (it clipped: peak " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dB)" : ""));
+                if (files.size() > 1) { file.revealToUser(); return; }
+                offerImport (file, from);
             });
         });
         renderWindow->launchThread();
@@ -3176,6 +3670,9 @@ private:
 
     void structureChanged()
     {
+        console.ensureWorkshops();   // The Workshop waits in every empty slot one
+        rackB.setVisible (! console.outboard.empty() || rackModule.shown);   // the retired rack, for sessions that use it
+        console.applyKeys();   // keys (sidechains) a paste or a new bus brought in
         console.commit();
         frame->rebuild();
         refreshRack();
@@ -3228,7 +3725,27 @@ private:
     {
         // a block that crosses the loop end runs in two parts, so the jump back is on the exact sample
         if (probe.active()) { probe.process (in, numIn, out, numOut, n); return; }   // loopback calibration has the interface
+        if (umbrellaIo.process (in, numIn, out, numOut, n))   // TheUmbrella is capturing or playing
+        {
+            callbacks.fetch_add (1);   // the interface is alive, whatever the console is doing (deviceWatch, linked desks)
+            if (auto* sh = linkShared.load()) sh->hostBeat.fetch_add (1);
+            return;
+        }
+        // the performance report: the whole block, and this desk's own share after the other desks rendered
+        struct BlockTimed
+        {
+            bool on; double sr; int n; juce::int64 t0 = juce::Time::getHighResolutionTicks(), own = 0;
+            ~BlockTimed()
+            {
+                if (! on) return;
+                const auto t1 = juce::Time::getHighResolutionTicks();
+                const double budget = 800.0 * n / std::max (1.0, sr);
+                perf::monitor().block.add (juce::Time::highResolutionTicksToSeconds (t1 - t0) * 1000.0, budget);
+                perf::monitor().desk (0).audio.add (juce::Time::highResolutionTicksToSeconds (t1 - own) * 1000.0, budget);
+            }
+        } blockTimed { ! deskMode(), console.deck.transport.sampleRate.load(), n };
         if (! deskMode()) runDesks (in, numIn, n);   // linked desks first, into their returns on this mix
+        blockTimed.own = juce::Time::getHighResolutionTicks();
         auto& t = console.deck.transport;
         std::array<const float*, 64> ins {};
         std::array<float*, 64> outs {};
@@ -3261,7 +3778,44 @@ private:
             t.wrapLoop (at);
             done += part;
         }
+        monoCheck (out, numOut, n);
     }
+
+    // ---- the mono check (Main Output): what you hear summed to mono, (L + R) / 2, and how well L and R agree.
+    // Listening only: a bounce renders straight from the engine and never comes through here.
+    std::atomic<bool> monoOn { false };
+    std::atomic<float> correlation { 1.0f };
+    double corrLR = 0, corrLL = 0, corrRR = 0;   // audio thread: smoothed sums
+    void monoCheck (float* const* out, int numOut, int n)
+    {
+        if (numOut < 2 || out[0] == nullptr || out[1] == nullptr) return;
+        double lr = 0, ll = 0, rr = 0;
+        for (int i = 0; i < n; ++i) { const double l = out[0][i], r = out[1][i]; lr += l * r; ll += l * l; rr += r * r; }
+        const double k = 0.85;   // about a third of a second at 1024 samples
+        corrLR = corrLR * k + lr; corrLL = corrLL * k + ll; corrRR = corrRR * k + rr;
+        const double d = std::sqrt (corrLL * corrRR);
+        correlation.store (d > 1.0e-9 ? (float) (corrLR / d) : 1.0f);
+        if (monoOn.load())
+            for (int i = 0; i < n; ++i) { const float m = 0.5f * (out[0][i] + out[1][i]); out[0][i] = m; out[1][i] = m; }
+    }
+
+    struct CorrelationMeter final : juce::Component, juce::SettableTooltipClient
+    {
+        float value = 1.0f;
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (1.0f);
+            g.setColour (juce::Colour (0xff0d0f11)); g.fillRoundedRectangle (r, 3.0f);
+            const float mid = r.getCentreX(), x = mid + std::clamp (value, -1.0f, 1.0f) * (r.getWidth() * 0.5f - 3.0f);
+            g.setColour (juce::Colour (0xff3a3f45)); g.drawVerticalLine ((int) mid, r.getY() + 2, r.getBottom() - 2);
+            g.setColour (value < 0.0f ? juce::Colour (0xffe0503c) : value < 0.3f ? juce::Colour (0xfff2cf4a) : juce::Colour (0xff6fd08a));
+            g.fillRoundedRectangle (juce::Rectangle<float> (std::min (mid, x), r.getY() + 3, std::abs (x - mid) + 2.0f, r.getHeight() - 6), 2.0f);
+            g.setColour (juce::Colour (0xff9aa1a8)); g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+            g.drawText ("-1", r.reduced (3, 0), juce::Justification::centredLeft); g.drawText ("+1", r.reduced (3, 0), juce::Justification::centredRight);
+        }
+    };
+    juce::TextButton monoB { "MONO" };
+    CorrelationMeter corrMeter;
 
     void audioDeviceAboutToStart (juce::AudioIODevice* d) override
     {
@@ -3273,20 +3827,158 @@ private:
     }
 
     void audioDeviceStopped() override {}
+    void audioDeviceError (const juce::String& message) override
+    {
+        const juce::SpinLock::ScopedLockType sl (deviceErrorLock);
+        deviceError = message;
+    }
 
+    // ---- the interface going away (unplugged, powered off, its driver reset) ----
+    // The timer watches that the interface keeps calling. When it stops, the tape stops where it was and the take so far
+    // is kept, the screen says which interface was lost, and it offers to reconnect; it reconnects by itself once the
+    // interface is back in the driver's list.
+    juce::SpinLock deviceErrorLock;
+    juce::String deviceError;
+    juce::String goodName, goodType;
+    juce::AudioDeviceManager::AudioDeviceSetup goodSetup;
+    uint64_t lastCallbacks = 0;
+    juce::uint32 callbacksAt = 0, lastRetry = 0;
+    bool deviceLost = false;
+
+    void deviceWatch()
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        if (render != nullptr || probing || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0) { callbacksAt = now; return; }
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        const auto cb = callbacks.load();
+        if (cb != lastCallbacks)
+        {
+            lastCallbacks = cb; callbacksAt = now;
+            if (dev != nullptr && (dev->getName() != goodName || midiScan % 60 == 0))
+            {
+                goodName = dev->getName(); goodType = dev->getTypeName(); goodSetup = deviceManager.getAudioDeviceSetup();
+            }
+            if (deviceLost)
+            {
+                deviceLost = false;
+                perf::monitor().event (0, "interface back: " + goodName);
+                flash ("The interface is back: " + goodName);
+            }
+            return;
+        }
+        if (deviceLost) { if (now - lastRetry > 3000) { lastRetry = now; reconnectDevice (false); } return; }
+        if (goodName.isEmpty()) return;
+        if (dev == nullptr || ! dev->isPlaying() || now - callbacksAt > 1500) deviceGone();
+    }
+
+    void deviceGone()
+    {
+        deviceLost = true;
+        lastRetry = juce::Time::getMillisecondCounter();
+        juce::String why;
+        { const juce::SpinLock::ScopedLockType sl (deviceErrorLock); why = std::exchange (deviceError, {}); }
+        const bool wasRecording = console.deck.isRecording();
+        int armed = 0;
+        for (auto& sec : console.sections) for (auto& ch : sec.channels) if (ch.tape->armed.load()) ++armed;
+        console.click.cancelCountIn();
+        if (console.deck.isRolling() || wasRecording) console.deck.stop();   // closes the take: what reached the disk stays
+        for (auto& d : deskList)
+            if (d != nullptr && d->main != nullptr) { d->main->hostState = Transport::stopped; d->main->hostCounting = false; }
+        updateTransport();
+        // the session is saved straight away, so the take is safe whatever the driver does next
+        bool saved = false;
+        if (wasRecording || sessionFile != juce::File() || console.deck.lastSample() > 0)
+        {
+            saveQuietly();
+            saved = sessionFile.existsAsFile();
+        }
+        perf::monitor().event (0, "INTERFACE LOST: " + goodName + (why.isNotEmpty() ? " (" + why + ")" : juce::String()) + (wasRecording ? ", while recording" : ""));
+        statusNote = "Interface lost: " + goodName + ". Reconnect it: it comes back by itself, or use Settings.";
+        noteUntil = juce::Time::getMillisecondCounter() + 3600000u;
+        juce::String msg;
+        msg << "The audio interface \"" << goodName << "\" stopped answering. It was unplugged, lost power, or its driver reset"
+            << (why.isNotEmpty() ? " (the driver said: " + why + ")" : juce::String()) << ".\n\n";
+        if (wasRecording)
+            msg << "Recording stopped there. The take up to that moment is kept on the reel" << (armed > 0 ? " (" + juce::String (armed) + (armed == 1 ? " track)" : " tracks)") : juce::String())
+                << ".\n\n";
+        if (saved) msg << "The session was saved: " << sessionFile.getFullPathName() << "\n\n";
+        msg << "Plug it back in (a StudioLive may need to be switched off and on). It reconnects by itself as soon as the driver sees it again, or press Reconnect.";
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::WarningIcon, "Audio interface disconnected: " + goodName, msg,
+            "Save session", "Reconnect", "Later", nullptr,
+            juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this)] (int r)
+            {
+                if (safe == nullptr) return;
+                if (r == 1) safe->saveSession();
+                else if (r == 2) safe->reconnectDevice (true);
+            }));
+    }
+
+    // opens the lost interface again with its last settings; loud: say so when it is not there yet
+    void reconnectDevice (bool loud)
+    {
+        juce::AudioIODeviceType* type = nullptr;
+        for (auto* t : deviceManager.getAvailableDeviceTypes()) if (t->getTypeName() == goodType) type = t;
+        bool listed = false;
+        if (type != nullptr)
+        {
+            type->scanForDevices();
+            listed = type->getDeviceNames (false).contains (goodName) || type->getDeviceNames (true).contains (goodName);
+        }
+        juce::String err = "the driver does not list it yet";
+        if (listed)
+        {
+            if (deviceManager.getCurrentAudioDeviceType() != goodType) deviceManager.setCurrentAudioDeviceType (goodType, false);
+            err = deviceManager.setAudioDeviceSetup (goodSetup, true);
+            perf::monitor().event (0, "reconnecting " + goodName + (err.isEmpty() ? ": opened" : ": " + err));
+            if (err.isEmpty()) { callbacksAt = juce::Time::getMillisecondCounter(); return; }   // the watch says it is back once it calls
+        }
+        if (loud)
+            info ("Interface lost", "Could not open \"" + goodName + "\" yet: " + err + ".\n\nCheck its cable and power, then press Reconnect again from "
+                  "the message, or pick it in Settings. This keeps trying by itself every few seconds.");
+    }
+
+    // when the last tick ran, to see the gaps a busy message thread leaves
+    double lastTickAt = 0;
+    juce::uint32 lastFreezeReport = 0; uint64_t freezesSeen = 0;
     void timerCallback() override
     {
-        if (++midiScan % 60 == 0) { if (! deskMode()) enableMidiInputs(); autoSaveTick(); }
+        auto& pd = perf::monitor().desk (perfSlot);
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (lastTickAt > 0) pd.gap.add (now - lastTickAt, 100.0);
+        lastTickAt = now;
+        perf::Monitor::Timed timed (pd.timer, 10.0);
+        if (++midiScan % 60 == 0)
+        {
+            if (! deskMode())
+            {
+                const double t0 = juce::Time::getMillisecondCounterHiRes();
+                enableMidiInputs();
+                if (const double ms = juce::Time::getMillisecondCounterHiRes() - t0; ms > 5.0) perf::monitor().event (perfSlot, "looking for MIDI devices took " + juce::String (ms, 1) + " ms");
+                autoPerfReport();
+            }
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto savedBefore = lastSave;
+            autoSaveTick();
+            if (lastSave != savedBefore) perf::monitor().event (perfSlot, "auto save took " + juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 1) + " ms");
+        }
         floatWindows();
         console.engine.collectGarbage();
         console.deck.collect();
         console.collect();
         updateTransport();
         frame->tick();
+        // moved plugins found again in the background: first after two minutes, then every ten, only while all is quiet
+        if (midiScan % (30 * 600) == 30 * 120 && ! deskMode())
+        {
+            inserts.isQuiet = [this] { return ! console.deck.isRolling() && ! console.deck.isRecording() && render == nullptr; };
+            if (inserts.isQuiet()) inserts.checkKnownSoon();
+        }
+        if (std::abs (corrMeter.value - correlation.load()) > 0.01f) { corrMeter.value = correlation.load(); corrMeter.repaint(); }
         if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); console.updateMonitoring(); }   // sends and cords decide which buses a solo keeps
         if (deskMode()) linkDeskTick();
         else
         {
+            deviceWatch();
             if (midiScan % 15 == 0) console.deck.recordLatency = roundTrip() + console.engine.latency();
             if (desksOn.load()) linkHostTick();
         }
@@ -3305,7 +3997,8 @@ private:
         else
             s << "No audio device   ";
         s << console.totalChannels() << " channels in " << (int) console.sections.size() << ((int) console.sections.size() == 1 ? " section" : " sections") << "   latency "
-          << console.engine.latency() << " samples   CPU " << juce::String (100.0 * deviceManager.getCpuUsage(), 1) << "%";
+          << console.engine.latency() << " samples   CPU " << juce::String (100.0 * interfaceCpu(), 1) << "%" << (deskMode() ? " (the shared interface)" : "");
+        if (const double c = interfaceCpu(); c > 0.8) s << "  - near the limit";
         if (statusNote.isNotEmpty() && juce::Time::getMillisecondCounter() < noteUntil) s << "      " << statusNote;
         status.setText (s, juce::dontSendNotification);
     }
@@ -3342,6 +4035,8 @@ private:
 
     void setZoom (float z)
     {
+        if (deskMode()) { flash ("The size of every window is set on the main desk, so this desk does not change the others"); return; }
+        perf::monitor().event (perfSlot, "zoom " + juce::String (juce::roundToInt (z * 100.0f)) + "%");
         zoom = juce::jlimit (0.7f, 2.0f, std::round (z * 10.0f) / 10.0f);
         juce::Desktop::getInstance().setGlobalScaleFactor (zoom);
         zoomLabel.setText (juce::String (juce::roundToInt (zoom * 100.0f)) + "%", juce::dontSendNotification);
@@ -3363,6 +4058,128 @@ private:
             stateFile().getParentDirectory().createDirectory();
             xml->writeTo (stateFile());
         }
+    }
+
+    // ---- the desk in use, and the performance report ----
+    bool isInUse() { auto* p = inUsePtr(); return p == nullptr ? linkHost == nullptr : p == this; }
+
+    // a small lit lamp by Desks on every desk, while there is more than one: lit on the desk the keyboard goes to
+    struct InUseMark final : juce::Component
+    {
+        bool lit = false;
+        InUseMark() { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (1.0f, 5.0f);
+            g.setColour (juce::Colour (lit ? 0xff3a2a10 : 0xff222427));
+            g.fillRoundedRectangle (r, 4.0f);
+            auto lamp = r.removeFromLeft (r.getHeight()).reduced (r.getHeight() * 0.28f);
+            if (lit) { g.setColour (juce::Colour (0x66ffb040)); g.fillEllipse (lamp.expanded (2.5f)); }
+            g.setColour (juce::Colour (lit ? 0xffffb040 : 0xff4a4d52));
+            g.fillEllipse (lamp);
+            g.setColour (juce::Colour (lit ? 0xffffd9a0 : 0xff7d828a));
+            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            g.drawText ("IN USE", r, juce::Justification::centred);
+        }
+    } inUseMark;
+
+    // the host notes every click, with the window it landed in and the desk that window belongs to
+    struct ClickLog final : juce::MouseListener
+    {
+        MainComponent& main;
+        explicit ClickLog (MainComponent& m) : main (m) {}
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            auto* top = e.eventComponent != nullptr ? e.eventComponent->getTopLevelComponent() : nullptr;
+            int slot = -1;
+            if (main.ownsWindow (top)) slot = 0;
+            for (int k = 0; k < desklink::kMaxDesks && slot < 0; ++k)
+                if (auto& d = main.deskList[(size_t) k]; d != nullptr && d->main != nullptr && d->main->ownsWindow (top)) slot = k + 1;
+            juce::String what = "click";
+            if (auto* c = e.eventComponent)
+            {
+                if (auto* b = dynamic_cast<juce::Button*> (c)) what << " on button \"" << b->getButtonText() << "\"";
+                else if (dynamic_cast<juce::Slider*> (c) != nullptr) what << " on a knob or fader";
+                else if (c->getName().isNotEmpty()) what << " on " << c->getName();
+            }
+            if (top != nullptr) what << " in window \"" << top->getName() << "\"";
+            if (slot < 0) what << " (a dialog or plugin window)";
+            perf::monitor().event (std::max (0, slot), what);
+        }
+    } clickLog { *this };
+
+    // a clicked button keeps no keyboard focus: otherwise the space bar presses that button again (Rec, Mute, a
+    // Desks item) instead of Play and Stop, the "sticky command" - the keys go back to the desk the button is on
+    struct FocusGuard final : juce::FocusChangeListener
+    {
+        void globalFocusChanged (juce::Component* c) override
+        {
+            auto* b = dynamic_cast<juce::Button*> (c);
+            if (b == nullptr) return;
+            b->setWantsKeyboardFocus (false);
+            juce::Component::SafePointer<juce::Component> safe (b);
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (safe == nullptr || ! safe->hasKeyboardFocus (false)) return;
+                if (auto* m = safe->findParentComponentOfClass<MainComponent>()) m->grabKeyboardFocus();
+                else safe->giveAwayKeyboardFocus();
+            });
+        }
+    } focusGuard;
+
+    static juce::File perfFolder() { return edition::documents().getChildFile ("Performance reports"); }
+
+    juce::String perfExtra()
+    {
+        juce::String s;
+        if (auto* d = deviceManager.getCurrentAudioDevice())
+            s << "Interface: " << d->getTypeName() << ", " << d->getName() << ", " << juce::String (d->getCurrentSampleRate() / 1000.0, 1) << " kHz, "
+              << d->getCurrentBufferSizeSamples() << " samples (" << juce::String (1000.0 * d->getCurrentBufferSizeSamples() / std::max (1.0, d->getCurrentSampleRate()), 2)
+              << " ms a block), " << d->getActiveInputChannels().countNumberOfSetBits() << " inputs on\n";
+        else s << "Interface: none\n";
+        s << "Audio load now: " << juce::String (100.0 * deviceManager.getCpuUsage(), 1) << "%\n";
+        s << "App: " << edition::title() << " " << juce::JUCEApplication::getInstance()->getApplicationVersion() << "\n";
+        s << "This desk: " << console.totalChannels() << " channels, " << (int) console.instruments.size() << " instrument tracks\n";
+        int open = 0;
+        for (int k = 0; k < desklink::kMaxDesks; ++k)
+            if (auto& d = deskList[(size_t) k])
+            {
+                ++open;
+                s << "Desk " << (k + 2) << ": " << d->name << (d->inApp ? " (window in this app" : " (linked app") ;
+                if (d->main != nullptr) s << ", " << d->main->console.totalChannels() << " channels";
+                s << ", return " << (d->ret->cut.load() ? "cut" : "on") << ")\n";
+            }
+        s << open << " more desks open. Keyboard and MIDI go to: " << (inUseDesk.load() < 0 ? juce::String ("the main desk") : "desk " + juce::String (inUseDesk.load() + 2)) << "\n";
+        return s;
+    }
+
+    bool writePerfReport (const juce::File& f)
+    {
+        f.getParentDirectory().createDirectory();
+        return f.replaceWithText (perf::monitor().report (perfExtra()));
+    }
+
+    void savePerfReport()
+    {
+        if (deskMode() && linkHost != nullptr) { linkHost->savePerfReport(); return; }   // one report covers every desk in this app
+        const auto f = perfFolder().getChildFile ("Performance " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".txt");
+        if (! writePerfReport (f)) { info ("Performance report", "Could not write " + f.getFullPathName()); return; }
+        f.revealToUser();
+        info ("Performance report", "Saved as\n" + f.getFullPathName() + "\n\nIt is a short text file: send it over and it shows where the time went, "
+              "desk by desk, and every click, key and transport command with the desk that took it.");
+    }
+
+    // a freeze over a second writes a report by itself (at most one a minute), so nothing has to be remembered
+    void autoPerfReport()
+    {
+        const auto n = perf::monitor().freeze1000.load();
+        if (n == freezesSeen) return;
+        freezesSeen = n;
+        const auto now = juce::Time::getMillisecondCounter();
+        if (lastFreezeReport != 0 && now - lastFreezeReport < 60000u) return;
+        lastFreezeReport = now;
+        writePerfReport (perfFolder().getChildFile ("After a freeze " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".txt"));
+        flash ("The screen froze for over a second: a performance report was saved in Documents > " + juce::String (edition::name()) + " > Performance reports");
     }
 
 #include "LinkDesks.inc"

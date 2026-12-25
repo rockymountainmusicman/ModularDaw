@@ -99,9 +99,10 @@ namespace desklink
     struct Shared
     {
         static constexpr uint32_t kMagic = 0x75467831;   // "uFx1"
-        uint32_t magic = 0, version = 1;
+        uint32_t magic = 0, version = 2;
         std::atomic<uint64_t> hostBeat { 0 };            // counts host callbacks; a desk whose host stops counting stops
         std::atomic<uint32_t> hostPid { 0 };
+        std::atomic<float> hostCpu { 0 };                // host -> desks: the shared interface's CPU load, 0 to 1
 
         struct Slot
         {
@@ -119,6 +120,8 @@ namespace desklink
             std::atomic<bool> quit { false };            // host -> desk: close
             std::atomic<uint32_t> midiWrite { 0 }, midiRead { 0 };
             uint8_t midi[kMidi][4];
+            std::atomic<bool> front { false };           // desk -> host: its app is the one in front
+            std::atomic<bool> inUse { false };           // host -> desk: it is the desk in use (it gets the keyboard)
             char name[64];
         };
         Slot slots[kAppSlots];

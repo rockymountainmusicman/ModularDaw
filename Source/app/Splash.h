@@ -1,7 +1,7 @@
 #pragma once
 
-// The splash screen: the Modular DAW logo with the uFx Audio logo, shown for a few seconds while the app opens. A click
-// or any key closes it sooner.
+// The splash screen: the opening screen with the Umberfield Audio logo (approved December 22), shown for a few seconds
+// while the app opens. The picture leaves room for the app's own status line. A click or any key closes it sooner.
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "MdawAssets.h"
 
@@ -12,7 +12,6 @@ public:
     {
         mdaw = edition::ridgeline ? juce::ImageCache::getFromMemory (MdawAssets::splashridgeline_jpg, MdawAssets::splashridgeline_jpgSize)
                                    : juce::ImageCache::getFromMemory (MdawAssets::splashmdaw_jpg, MdawAssets::splashmdaw_jpgSize);
-        ufx = juce::ImageCache::getFromMemory (MdawAssets::splashufx_jpg, MdawAssets::splashufx_jpgSize);
         setSize (760, 480);
         addToDesktop (juce::ComponentPeer::windowIsTemporary);
         centreWithSize (getWidth(), getHeight());
@@ -27,15 +26,16 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff04080f));
-        const auto b = getLocalBounds().toFloat();
-        g.setColour (juce::Colour (0xffb87333)); g.drawRect (b, 1.5f);
-        if (mdaw.isValid()) g.drawImage (mdaw, { 10, 0, 480, 480 }, juce::RectanglePlacement::centred);
-        if (ufx.isValid()) g.drawImage (ufx, { 470, 70, 270, 270 }, juce::RectanglePlacement::centred);
-        g.setColour (juce::Colour (0xff8e959d));
-        g.setFont (juce::FontOptions (13.0f));
-        g.drawText ("Version " MDAW_VERSION, juce::Rectangle<int> (470, 350, 270, 20), juce::Justification::centred);
-        g.drawText ("Opening the studio...", juce::Rectangle<int> (470, 372, 270, 20), juce::Justification::centred);
+        g.fillAll (juce::Colour (0xff1d2128));
+        if (mdaw.isValid()) g.drawImage (mdaw, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+        // the status line where the picture leaves room for it (its centre, at this size)
+        const int cx = edition::ridgeline ? 548 : 532, cy = edition::ridgeline ? 280 : 294;
+        g.setColour (juce::Colour (0xffe6dcc4));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSerifFontName(), 15.0f, juce::Font::plain));
+        g.drawText ("Opening the studio...", juce::Rectangle<int> (cx - 150, cy - 10, 300, 20), juce::Justification::centred);
+        g.setColour (juce::Colour (0xff9a9486));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSerifFontName(), 11.5f, juce::Font::plain));
+        g.drawText ("Version " MDAW_VERSION, juce::Rectangle<int> (cx - 150, cy + 12, 300, 16), juce::Justification::centred);
     }
 
     void mouseDown (const juce::MouseEvent&) override { close(); }
@@ -51,7 +51,7 @@ public:
     }
 
 private:
-    juce::Image mdaw, ufx;
+    juce::Image mdaw;
     juce::uint32 started = 0;
     bool closing = false;
 

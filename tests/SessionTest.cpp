@@ -1,7 +1,10 @@
 // Sessions: save a console with sections, strip settings, an IR insert, an edited take and a cord, open it into a
 // fresh console, and check everything came back. Then route a channel through the aux sends and buses.
 #include <JuceHeader.h>
+#include <random>
 #include "app/Session.h"
+#include "app/RingOut.h"
+#include "app/AudioImport.h"
 #include "app/Link.h"
 #include "app/SongClock.h"
 #include "app/TrackClipboard.h"
@@ -10,6 +13,7 @@
 #include "app/Latency.h"
 #include "app/Groove.h"
 #include "app/WaveEditor.h"
+#include "app/WorkshopUnit.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -180,12 +184,13 @@ static void songClock()
     if (juce::SystemStats::getEnvironmentVariable ("MDAW_CLOCK_PNG", {}).isNotEmpty())   // a look at both faces
     {
         std::vector<SongClock::Mark> marks { { 32.0, 1 }, { 64.0, 2 }, { 96.0, 3 } };
-        for (int big = 0; big < 2; ++big)
+        for (int big = 0; big < 4; ++big)
         {
-            SongClock c (big == 1);
-            c.setSize (big ? 980 : 232, big ? 300 : 38);
+            SongClock c ((big & 1) == 1);
+            c.setTimeLarge (big >= 2);
+            c.setSize ((big & 1) ? 980 : 232, (big & 1) ? 300 : 38);
             c.update ((int64_t) (48000.0 * 0.5 * (4 * 20 + 2.25)), 48000.0, 120.0, 4, 4, 48000 * 60, false, {});
-            c.setMarks (marks, juce::Time::getMillisecondCounter() + (big ? 8000u : 0u));
+            c.setMarks (marks, juce::Time::getMillisecondCounter() + ((big & 1) ? 8000u : 0u));
             auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
             juce::File ("/tmp/clock" + juce::String (big) + ".png").deleteFile();
             juce::FileOutputStream os (juce::File ("/tmp/clock" + juce::String (big) + ".png"));
@@ -195,6 +200,51 @@ static void songClock()
 }
 
 // masking tape on an aux bus and an instrument: the names written on them come back with the session
+// each track's input: any single device input, or two summed (-3 dB each); kept with the session
+static void trackInputs (const juce::File& dir)
+{
+    constexpr int N = 256;
+    Console c;
+    c.engine.prepare (48000.0, N);
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::fill (ins[2].begin(), ins[2].end(), 0.25f);   // device input 3
+    std::fill (ins[3].begin(), ins[3].end(), 0.5f);    // device input 4
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    auto& ch = c.sections[0].channels[0];
+    ch.tape->armed = true; ch.tape->direct = true; ch.dsp->faderDb = -90.0f;
+    auto level = [&]
+    {
+        c.commit();
+        for (int k = 0; k < 40; ++k) { std::fill (l.begin(), l.end(), 0.0f); std::fill (r.begin(), r.end(), 0.0f);
+                                       c.directMonitor (in.data(), (int) in.size(), out, 2, N, 48000.0); }
+        return l[N - 1];
+    };
+    CHECK (std::abs (level()) < 1e-6f, "track 1 takes input 1 by default (silent here)");
+    c.setInput (0, 2, -1);
+    CHECK (c.inputsOf (0).first == 2 && std::abs (level() - 0.25f) < 1e-6f, "track 1 on input 3 (%g)", l[N - 1]);
+    c.setInput (0, 2, 3);
+    CHECK (c.inputsOf (0) == std::make_pair (2, 3) && std::abs (level() - 0.75f) < 1e-6f, "DIR hears both inputs of the pair (%g)", l[N - 1]);
+    // through the console: the strip's input picker sums them at -3 dB each
+    ch.dsp->faderDb = 0.0f; ch.tape->direct = false;
+    c.commit();
+    auto* pick = ch.pick.get();
+    mdaw::StereoBuf a, b, o; std::vector<float> al (8, 0.25f), bl (8, 0.5f), ol (8), orr (8);
+    a = { al.data(), al.data() }; b = { bl.data(), bl.data() }; o = { ol.data(), orr.data() };
+    mdaw::StereoBuf both[] = { a, b };
+    pick->process (both, &o, 8);
+    CHECK (std::abs (ol[0] - 0.70710678f * 0.75f) < 1e-6f, "the pair is summed at -3 dB each (%g)", ol[0]);
+    InsertHost host; juce::String err;
+    const auto f = dir.getChildFile ("inputs").getChildFile ("Session.mdaw");
+    CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    Console d; juce::StringArray warnings;
+    CHECK (session::load (d, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    CHECK (d.inputsOf (0) == std::make_pair (2, 3), "the pair is back after loading (%d %d)", d.inputsOf (0).first, d.inputsOf (0).second);
+    CHECK (d.inputsOf (1).first == 1 && d.inputsOf (1).second < 0, "track 2 still on its own input 2");
+    d.setInput (1, -2, -1);
+    CHECK (d.inputsOf (1).first < 0, "no input");
+}
+
 static void tapeLabels (const juce::File& dir)
 {
     InsertHost host;
@@ -857,6 +907,99 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
                    "bounce is the area, stereo 24-bit (%lld samples, peak %g)", rd != nullptr ? (long long) rd->lengthInSamples : -1LL, mb.peakLevel());
         }
         CHECK (t.loopOn.load() && t.state.load() == Transport::stopped, "the bounce leaves the loop and transport as they were");
+        // a track left armed after its take still bounces its take (it used to pass its input, silence offline)
+        {
+            for (auto& sec : c.sections) for (auto& ch : sec.channels) ch.tape->armed = true;
+            MixBounce armedMb (c, 24000, 36000, 0.0, dir.getChildFile ("Bounces/armed.wav"));
+            juce::String e2;
+            CHECK (armedMb.start (e2) && armedMb.run() && armedMb.finish (e2), "armed bounce: %s", e2.toRawUTF8());
+            CHECK (armedMb.peakLevel() > 0.05f, "armed tracks play their takes in a bounce (peak %g)", armedMb.peakLevel());
+            CHECK (! t.offline.load(), "the bounce leaves offline off");
+            for (auto& sec : c.sections) for (auto& ch : sec.channels) ch.tape->armed = false;
+        }
+        // no pop at the top: the area, which starts in the middle of the wave, starts exactly as the same place in a
+        // bounce of the whole start (the pre-roll has settled every filter, smoothed gain and plugin)
+        {
+            MixBounce whole (c, 0, 36000, 0.0, dir.getChildFile ("Bounces/whole.wav"));
+            juce::String e;
+            CHECK (whole.start (e) && whole.run() && whole.finish (e), "whole bounce: %s", e.toRawUTF8());
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> ra (wav.createReaderFor (mb.output().createInputStream().release(), true));
+            std::unique_ptr<juce::AudioFormatReader> rw (wav.createReaderFor (whole.output().createInputStream().release(), true));
+            juce::AudioBuffer<float> ba (2, 256), bw (2, 256);
+            float worst = 1.0f, level = 0.0f;
+            if (ra != nullptr && rw != nullptr)
+            {
+                ra->read (&ba, 0, 256, 0, true, true); rw->read (&bw, 0, 256, 24000, true, true);
+                worst = 0.0f;
+                for (int i = 0; i < 256; ++i) worst = std::max (worst, std::abs (ba.getSample (0, i) - bw.getSample (0, i)));
+                level = bw.getMagnitude (0, 0, 256);
+            }
+            CHECK (level > 0.05f && worst < 0.01f * level + 1.0e-4f, "the area's first samples match playback through that spot (off by %g of %g)", worst, level);
+        }
+        // the same through a loaded Workshop (PreAmble, Sand Plate, Spark Exciter, TheDarkOne on the channel, The Steward
+        // in one on the master), as in Umberto's session: the top of the bounce jumps no more than the music does later on
+        {
+            auto chain = std::make_shared<WorkshopUnit>();
+            auto master = std::make_shared<WorkshopUnit>();
+            auto was = ch.rack->units()[0], masterWas = c.masterRack->units()[0];
+            ch.rack->set (0, chain); c.masterRack->set (0, master);
+            int added = 0;
+            for (auto* id : { "preamble", "sandplate", "spark", "darkone" })
+                if (EffectType t; effectFromId (id, t) && chain->workshop().addEffect (0, t) >= 0) ++added;
+            if (EffectType t; effectFromId ("steward", t) && master->workshop().addEffect (0, t) >= 0) ++added;
+            for (int k = 0; k < 4; ++k) { ch.rack->collect(); c.masterRack->collect(); }
+            c.commit();
+            MixBounce wb (c, 24000, 72000, 0.0, dir.getChildFile ("Bounces/workshop area.wav"));
+            juce::String e;
+            CHECK (added == 5 && wb.start (e) && wb.run() && wb.finish (e), "bounce through The Workshop (%d of 5 effects): %s", added, e.toRawUTF8());
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (wb.output().createInputStream().release(), true));
+            float topJump = 1.0f, laterJump = 0.0f, level = 0.0f;
+            if (rd != nullptr)
+            {
+                juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
+                rd->read (&b, 0, b.getNumSamples(), 0, true, true);
+                auto jump = [&b] (int from, int to)
+                {
+                    float m = std::max (std::abs (b.getSample (0, from)), std::abs (b.getSample (1, from)));   // from silence before it
+                    for (int ch2 = 0; ch2 < 2; ++ch2)
+                        for (int i = from + 1; i < to; ++i) m = std::max (m, std::abs (b.getSample (ch2, i) - b.getSample (ch2, i - 1)));
+                    return m;
+                };
+                topJump = jump (0, 2048);
+                laterJump = jump (8192, b.getNumSamples());
+                level = b.getMagnitude (0, b.getNumSamples());
+            }
+            // CPU: the same render with nothing, an opened but empty Workshop on the channel and the master, and the chain above
+            {
+                auto timeRender = [&c, &dir] (const char* name)
+                {
+                    MixBounce tb (c, 0, 44100 * 5, 0.0, dir.getChildFile (juce::String ("Bounces/cpu ") + name + ".wav"));
+                    juce::String e2;
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    tb.start (e2); tb.run(); tb.finish (e2);
+                    return (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;   // seconds for 5 s of audio (plus 1 s settling)
+                };
+                const double loaded = timeRender ("loaded");
+                auto e1 = std::make_shared<WorkshopUnit>(), e2 = std::make_shared<WorkshopUnit>();
+                e1->workshop(); e2->workshop();
+                ch.rack->set (0, e1); c.masterRack->set (0, e2);
+                for (int k = 0; k < 4; ++k) { ch.rack->collect(); c.masterRack->collect(); }
+                c.commit();
+                const double empty = timeRender ("empty");
+                ch.rack->set (0, was); c.masterRack->set (0, masterWas);
+                for (int k = 0; k < 4; ++k) { ch.rack->collect(); c.masterRack->collect(); }
+                c.commit();
+                const double none = timeRender ("none");
+                std::printf ("cpu (render seconds for 6 s at the engine's rate): none %.3f, empty Workshops %.3f, loaded %.3f\n", none, empty, loaded);
+            }
+            std::printf ("workshop bounce: top jump %.4f, later %.4f, level %.3f\n", topJump, laterJump, level);
+            CHECK (level > 0.02f && topJump <= laterJump * 1.25f + 1.0e-3f, "no pop at the top through The Workshop (top %g, later %g)", topJump, laterJump);
+            ch.rack->set (0, was); c.masterRack->set (0, masterWas);
+            for (int k = 0; k < 4; ++k) { ch.rack->collect(); c.masterRack->collect(); }
+            c.commit();
+        }
         // the other formats: AIFF, FLAC, 16-bit WAV and MP3
         {
             juce::AudioFormatManager fm; fm.registerBasicFormats();
@@ -879,6 +1022,45 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
                     CHECK (bytes > 30000 && bytes < 90000 && ! fb.output().getSiblingFile ("area (for mp3).wav").exists(), "MP3 at about 320 kbps (%lld bytes), the WAV it came from cleared away", (long long) bytes);
                 }
             }
+        }
+
+        // the bounce prompt's choices: 16 bit, 32-bit float, another sample rate, mono, left and right files
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            const double sr = c.deck.transport.sampleRate.load();
+            struct Case { int bits; double rate; int channels; const char* name; };
+            for (auto cs : { Case { 16, 0, BounceFormat::stereo, "16-bit" }, Case { 32, 0, BounceFormat::stereo, "32-bit float" },
+                             Case { 24, 96000, BounceFormat::stereo, "96 kHz" }, Case { 24, 44100, BounceFormat::mono, "mono 44.1" },
+                             Case { 24, 0, BounceFormat::split, "left and right" } })
+            {
+                BounceFormat bf; bf.kind = BounceFormat::wav24; bf.bits = cs.bits; bf.rate = cs.rate; bf.channels = cs.channels;
+                MixBounce fb (c, 24000, 72000, 0.0, dir.getChildFile (juce::String ("Bounces/choice ") + cs.name + ".wav"), bf);
+                juce::String e;
+                CHECK (fb.start (e) && fb.run() && fb.finish (e), "%s bounce: %s", cs.name, e.toRawUTF8());
+                const auto outs = fb.outputs();
+                CHECK (outs.size() == (cs.channels == BounceFormat::split ? 2u : 1u), "%s: %d files", cs.name, (int) outs.size());
+                const double want = cs.rate > 0 ? cs.rate : sr;
+                for (auto& f : outs)
+                {
+                    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+                    CHECK (rd != nullptr, "%s: %s reads back", cs.name, f.getFileName().toRawUTF8());
+                    if (rd == nullptr) continue;
+                    const auto wantLen = (juce::int64) std::llround (48000.0 * want / sr);
+                    juce::AudioBuffer<float> buf ((int) rd->numChannels, 4800);
+                    rd->read (&buf, 0, 4800, wantLen / 2, true, true);
+                    const float level = buf.getRMSLevel (0, 0, 4800);
+                    CHECK (std::abs (rd->sampleRate - want) < 1 && std::abs (rd->lengthInSamples - wantLen) <= 2
+                           && (int) rd->bitsPerSample == cs.bits && (int) rd->numChannels == (cs.channels == BounceFormat::stereo ? 2 : 1)
+                           && (cs.bits != 32 || rd->usesFloatingPointData) && level > 0.02f,
+                           "%s: %s is %g Hz, %lld samples, %d bit, %d channels, level %g", cs.name, f.getFileName().toRawUTF8(),
+                           rd->sampleRate, (long long) rd->lengthInSamples, (int) rd->bitsPerSample, (int) rd->numChannels, level);
+                }
+                CHECK (! dir.getChildFile (juce::String ("Bounces/choice ") + cs.name + " (bouncing).wav").exists(), "%s: the working file is cleared away", cs.name);
+            }
+            BounceFormat bf; bf.kind = BounceFormat::flac24; bf.bits = 16; bf.rate = 88200; bf.channels = BounceFormat::split;
+            const auto back = BounceFormat::fromString (bf.toString());
+            CHECK (back.kind == bf.kind && back.bitsFor() == 16 && back.rate == 88200 && back.channels == BounceFormat::split, "the bounce choices are remembered");
+            CHECK (BounceFormat::fromString ("1").bitsFor() == 16 && BounceFormat::fromString ("1").isWav(), "an old saved choice (16-bit WAV) still reads");
         }
 
         // Ctrl D: a copy right after the take, then taken away again
@@ -1414,6 +1596,243 @@ static void dynamoInsert (const juce::File& dir)
     if (d != nullptr)
         CHECK ((int) d->values[dynamo::pStyle].load() == dynamo::kSnapline && std::abs (d->values[dynamo::pThreshold].load() + 30.0f) < 1e-3f
                  && std::abs (d->values[dynamo::pRatio].load() - 8.0f) < 1e-3f, "TheDynamo's style and controls back from the session");
+}
+
+// keys (sidechains): channel 2 (the drums) sends to Aux 1, Aux 1 keys TheDynamo on channel 1 (the bass). The bass ducks
+// only while the drums play, the key bus stays out of the mix with its fader down, loops are refused, and the key
+// comes back with the session and goes when its bus does
+static float rms (const float* x, int n);
+static float duckLevel (Console& c, float bass, float drums)
+{
+    constexpr int N = 256;
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    c.commit();
+    for (int k = 0; k < 200; ++k)
+    {
+        for (int i = 0; i < N; ++i)   // a 110 Hz bass and a 200 Hz "drum" tone
+        {
+            const float t = (float) (k * N + i) / 48000.0f;
+            ins[0][(size_t) i] = bass * std::sin (2.0f * 3.14159265f * 110.0f * t);
+            ins[1][(size_t) i] = drums * std::sin (2.0f * 3.14159265f * 200.0f * t);
+        }
+        c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); c.collect();
+    }
+    return rms (l.data(), N) + rms (r.data(), N);
+}
+
+// with the loop on, Play starts at the top of the loop, wherever the playhead was
+static void playFromLoopTop()
+{
+    Console c;
+    auto& t = c.deck.transport;
+    t.loopStart = 48000; t.loopEnd = 96000; t.loopOn = true;
+    c.deck.locate (200000);
+    c.deck.play();
+    CHECK (t.position.load() == 48000, "Play in a loop starts at its top (%lld)", (long long) t.position.load());
+    c.deck.stop();
+    t.loopOn = false;
+    c.deck.locate (200000);
+    c.deck.play();
+    CHECK (t.position.load() == 200000, "with the loop off, Play starts where the playhead is");
+    c.deck.stop();
+}
+
+// Time stretch for a guitar that is cut short: a synthetic strummed E major chord (Karplus-Strong strings), cut while
+// it still rings, is grown from 2 s to 6 s. Up to the join the audio is untouched; across the join the level carries
+// on; the tail keeps the chord's pitches; it decays, with no clicks; the highs fade before the lows; and Acoustic
+// fades sooner than Electric. MDAW_RINGOUT_WAV=1 writes the before and after to /tmp for listening.
+static std::vector<float> pluckedChord (double sr, double secs)
+{
+    const double freqs[] = { 82.41, 123.47, 164.81, 207.65, 246.94, 329.63 };   // E2 B2 E3 G#3 B3 E4
+    std::vector<float> out ((size_t) (sr * secs), 0.0f);
+    std::mt19937 rng (7);
+    std::uniform_real_distribution<float> noise (-1.0f, 1.0f);
+    for (int s = 0; s < 6; ++s)
+    {
+        const int period = (int) std::round (sr / freqs[s]), delay = (int) (sr * 0.012 * s);   // a strum, low to high
+        std::vector<float> line ((size_t) period);
+        for (auto& x : line) x = noise (rng) * 0.25f;
+        float last = 0;
+        for (size_t i = (size_t) delay, k = 0; i < out.size(); ++i, ++k)
+        {
+            const size_t j = k % (size_t) period;
+            const float y = line[j];
+            line[j] = 0.4985f * (y + last) + 0.0f;   // the string's loss: a gentle decay, highs first
+            last = y;
+            out[i] += y;
+        }
+    }
+    return out;
+}
+
+static void ringOutStretch()
+{
+    const double sr = 48000.0;
+    auto chord = pluckedChord (sr, 2.0);
+    juce::AudioBuffer<float> in (2, (int) chord.size());
+    for (int c = 0; c < 2; ++c) in.copyFrom (c, 0, chord.data(), (int) chord.size());
+    const int n = in.getNumSamples(), newLen = (int) (sr * 6.0);
+    auto rmsOf = [] (const juce::AudioBuffer<float>& b, int from, int len) { return rms (b.getReadPointer (0) + from, len); };
+    for (int kind : { ringout::electric, ringout::acoustic })
+    {
+        const auto out = ringout::stretch (in, sr, newLen, kind);
+        CHECK (out.getNumSamples() == newLen, "%s: 6 s long", ringout::kindName (kind));
+        double diff = 0;
+        for (int i = 0; i < n - (int) (sr * 0.12); ++i) diff = std::max (diff, (double) std::abs (out.getSample (0, i) - in.getSample (0, i)));
+        CHECK (diff < 1e-6, "%s: untouched up to the join", ringout::kindName (kind));
+        const float before = rmsOf (in, n - (int) (sr * 0.1), (int) (sr * 0.1)), after = rmsOf (out, n, (int) (sr * 0.1));
+        const float jumpDb = 20.0f * std::log10 (std::max (1e-9f, after) / std::max (1e-9f, before));
+        CHECK (std::abs (jumpDb) < 2.5f, "%s: the level carries on across the join (%.1f dB)", ringout::kindName (kind), jumpDb);
+        // decays, without growing back
+        const float s1 = rmsOf (out, n + (int) (sr * 0.5), (int) (sr * 0.5)), s2 = rmsOf (out, n + (int) (sr * 2.0), (int) (sr * 0.5));
+        CHECK (s2 < s1 && s2 > 0.0f, "%s: it rings on and fades (%.4f then %.4f)", ringout::kindName (kind), s1, s2);
+        // no clicks: no sample-to-sample step far beyond what the original has
+        auto maxStep = [] (const float* x, int a, int b) { float m = 0; for (int i = a + 1; i < b; ++i) m = std::max (m, std::abs (x[i] - x[i - 1])); return m; };
+        const float origStep = maxStep (in.getReadPointer (0), n - (int) (sr * 0.5), n);
+        const float tailStep = maxStep (out.getReadPointer (0), n - (int) (sr * 0.1), newLen);
+        CHECK (tailStep < origStep * 1.5f, "%s: no clicks in the tail (step %.4f vs %.4f in the original)", ringout::kindName (kind), tailStep, origStep);
+        // the chord's pitches: the tail's five strongest partials are all partials of the original (FFT of 0.68 s;
+        // which one is strongest changes as they fade at their own rates, as on a real guitar)
+        auto peaks = [sr] (const float* x, int count)
+        {
+            juce::dsp::FFT fft (15);
+            std::vector<float> buf (65536, 0.0f);
+            for (int i = 0; i < 32768; ++i) buf[(size_t) i] = x[i] * (0.5f - 0.5f * std::cos (6.2831853f * (float) i / 32768.0f));
+            fft.performFrequencyOnlyForwardTransform (buf.data());
+            std::vector<std::pair<float, int>> local;
+            for (int i = 2; i < 4000; ++i) if (buf[(size_t) i] > buf[(size_t) i - 1] && buf[(size_t) i] >= buf[(size_t) i + 1]) local.push_back ({ buf[(size_t) i], i });
+            std::sort (local.rbegin(), local.rend());
+            std::vector<double> hz;
+            for (int k = 0; k < count && k < (int) local.size(); ++k) hz.push_back ((double) local[(size_t) k].second * sr / 32768.0);
+            return hz;
+        };
+        const auto orig = peaks (in.getReadPointer (0) + n - 32768, 12), grown = peaks (out.getReadPointer (0) + n + (int) (sr * 1.0), 5);
+        int foreign = 0;
+        for (double f : grown)
+        {
+            double nearest = 1e9;
+            for (double o : orig) nearest = std::min (nearest, std::abs (f - o));
+            if (nearest > 4.0) ++foreign;
+        }
+        CHECK (grown.size() == 5 && foreign == 0, "%s: the tail rings at the chord's own pitches (%d of 5 partials not in the chord)", ringout::kindName (kind), foreign);
+        if (juce::SystemStats::getEnvironmentVariable ("MDAW_RINGOUT_WAV", {}).isNotEmpty())
+            for (int which = 0; which < 2; ++which)
+            {
+                const auto& b = which == 0 ? in : out;
+                const juce::File f ("/tmp/ringout-" + juce::String (which == 0 ? "before" : ringout::kindName (kind)).replace (" ", "-").toLowerCase() + ".wav");
+                f.deleteFile();
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, 2, 24, {}, 0));
+                if (w != nullptr) w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            }
+    }
+    {   // acoustic fades sooner than electric
+        const auto e = ringout::stretch (in, sr, newLen, ringout::electric), a = ringout::stretch (in, sr, newLen, ringout::acoustic);
+        const float le = rmsOf (e, n + (int) (sr * 2.0), (int) (sr * 0.5)), la = rmsOf (a, n + (int) (sr * 2.0), (int) (sr * 0.5));
+        CHECK (la < le, "acoustic has faded more than electric 2 s into the tail (%.4f vs %.4f)", la, le);
+    }
+    {   // shorter: a natural ring-out at the new end
+        const auto s = ringout::stretch (in, sr, (int) (sr * 1.0), ringout::acoustic);
+        CHECK (s.getNumSamples() == (int) (sr * 1.0) && std::abs (s.getSample (0, s.getNumSamples() - 1)) < 1e-3f, "shorter: ends in silence at 1 s");
+    }
+}
+
+// importing audio: a 44.1 kHz file into a 48 kHz session keeps its length in time and its pitch; a non-audio file says so
+static void importConvert (const juce::File& dir)
+{
+    const auto src = dir.getChildFile ("import-441.wav");
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (src), 44100.0, 2, 24, {}, 0));
+        juce::AudioBuffer<float> b (2, 44100);
+        for (int i = 0; i < 44100; ++i) b.setSample (0, i, 0.5f * std::sin (6.2831853f * 441.0f * (float) i / 44100.0f)), b.setSample (1, i, b.getSample (0, i));
+        w->writeFromAudioSampleBuffer (b, 0, 44100);
+    }
+    auto r = audioimport::convert (src, dir.getChildFile ("Imported"), 48000.0, 24);
+    CHECK (r.problem.isEmpty() && std::abs (r.length - 48000) < 4, "1 s at 44.1 kHz is 1 s at 48 kHz (%lld samples)", (long long) r.length);
+    std::unique_ptr<juce::AudioFormatReader> rd (audioimport::formats().createReaderFor (r.file));
+    CHECK (rd != nullptr && rd->sampleRate == 48000.0 && rd->numChannels == 2, "a 48 kHz stereo copy");
+    if (rd != nullptr)
+    {
+        juce::AudioBuffer<float> b (2, 48000);
+        rd->read (&b, 0, 48000, 0, true, true);
+        int crossings = 0;
+        for (int i = 1000; i < 47000; ++i) if (b.getSample (0, i - 1) < 0 && b.getSample (0, i) >= 0) ++crossings;
+        CHECK (std::abs (crossings - 422) < 3, "same pitch (%d cycles in 0.958 s)", crossings);
+    }
+    const auto junk = dir.getChildFile ("not-audio.mp3");
+    junk.replaceWithText ("hello");
+    CHECK (audioimport::convert (junk, dir.getChildFile ("Imported"), 48000.0, 24).problem.isNotEmpty(), "a file with no audio gets a plain message");
+}
+
+static void sidechain (const juce::File& dir)
+{
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("sidechain").getChildFile ("Session.mdaw");
+    {
+        Console c;
+        c.engine.prepare (48000.0, 256);
+        armAll (c);
+        auto& bass = c.sections[0].channels[0];
+        auto& drums = c.sections[0].channels[1];
+        CHECK (c.addBus(), "a bus for the key");
+        drums.sends->levelDb[0] = 0.0f; drums.sends->pre[0] = true;   // the drums to Aux 1, pre-fader
+        drums.dsp->faderDb = -90.0f;                                   // only the bass in the mix
+        c.buses[0].dsp->faderDb = -90.0f;                              // the key bus out of the mix
+        auto u = makeUtility ("Dynamo");
+        auto* d = dynamic_cast<DynamoUnit*> (u.get());
+        CHECK (d != nullptr && u->takesKey(), "TheDynamo takes a key");
+        if (d == nullptr) return;
+        d->pickStyle (dynamo::kSnapline);
+        d->values[dynamo::pThreshold] = -20.0f;
+        d->values[dynamo::pRatio] = 10.0f;
+        d->values[dynamo::pMakeup] = 0.0f;
+        bass.rack->set (0, u);
+        CHECK (bass.rack->takesKey(), "the bass's rack takes a key");
+        const float dry = duckLevel (c, 0.003f, 0.0f);   // under the threshold on its own
+        CHECK (dry > 1e-3f && d->engine.grDb.load() < 0.5f, "the bass is heard, and on its own TheDynamo leaves it alone (%g, GR %.1f dB)", dry, d->engine.grDb.load());
+        CHECK (c.setKey (*bass.rack, 0) && bass.rack->keyBus.load() == 0, "Aux 1 keys the bass");
+        if (juce::SystemStats::getEnvironmentVariable ("MDAW_KEY_PNG", {}).isNotEmpty())   // a look at TheDynamo's window, keyed
+        {
+            c.buses[0].name = "Drums";
+            host.keyBusNames = [] { return juce::StringArray { "Aux 1 (Drums)" }; };
+            host.rackOf = [&bass] (const InsertUnit*) { return bass.rack.get(); };
+            InsertHost::WithBypass w (host.makeEditor (*u), std::weak_ptr<InsertUnit> (u), [] {}, &host);
+            w.resized();
+            auto img = w.createComponentSnapshot (w.getLocalBounds(), true, 1.0f);
+            juce::File ("/tmp/key-dynamo.png").deleteFile();
+            juce::FileOutputStream os (juce::File ("/tmp/key-dynamo.png"));
+            juce::PNGImageFormat().writeImageToStream (img, os);
+            host.closeAll();
+        }
+        const float quiet = duckLevel (c, 0.003f, 0.0f);
+        CHECK (std::abs (quiet - dry) < dry * 0.05f, "no drums: the bass is untouched (%g vs %g)", quiet, dry);
+        const float ducked = duckLevel (c, 0.003f, 0.5f);
+        CHECK (ducked < dry * 0.5f, "the drums duck the bass (%g vs %g)", ducked, dry);
+        bass.rack->keyListen = true;
+        const float listen = duckLevel (c, 0.003f, 0.5f);
+        CHECK (listen > 0.3f, "Key listen hears the drums (%g)", listen);
+        bass.rack->keyListen = false;
+        CHECK (! c.setKey (*drums.rack, 0) && drums.rack->keyBus.load() < 0, "the drums can't be keyed by the bus they feed (a loop)");
+        CHECK (! c.setKey (*c.buses[0].rack, 0), "a bus can't key itself");
+        CHECK (duckLevel (c, 0.003f, 0.5f) < dry * 0.5f, "the bass's key still works after the refusals");
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    Console c; juce::StringArray warnings;
+    c.engine.prepare (48000.0, 256);
+    CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    armAll (c);
+    auto& bass = c.sections[0].channels[0];
+    CHECK (bass.rack->keyBus.load() == 0, "the key comes back with the session");
+    const float dry = duckLevel (c, 0.003f, 0.0f);
+    CHECK (duckLevel (c, 0.003f, 0.5f) < dry * 0.5f, "and ducks the bass again");
+    c.removeBus (0);
+    CHECK (bass.rack->keyBus.load() < 0, "removing the bus turns the key off");
+    bass.rack->prepare (48000.0, 256);   // TheDynamo starts afresh (its program release remembers the long squeeze)
+    { const float after = duckLevel (c, 0.003f, 0.5f); CHECK (std::abs (after - dry) < dry * 0.05f, "and the drums no longer duck the bass (%g vs %g)", after, dry); }
 }
 
 // the 500 lunchbox and the tape machines: each module and machine is sane, a tone through the lunchbox reaches the
@@ -2020,11 +2439,16 @@ int main()
     rackLoop();
     joinClips();
     dynamoInsert (dir);
+    sidechain (dir);
+    playFromLoopTop();
+    ringOutStretch();
+    importConvert (dir);
     autoGain (dir);
     punchSettings (dir);
     raqInsert (dir);
     ultimateInsert (dir);
     tapeLabels (dir);
+    trackInputs (dir);
     clickTrack();
     inputMonitoring();
     linkedDesks();

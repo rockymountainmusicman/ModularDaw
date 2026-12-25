@@ -36,10 +36,23 @@ public:
     void tick()
     {
         if (console.deck.isRestoring()) return;
+        // Reading the whole state asks every Workshop and plugin for theirs, which costs the message thread and can
+        // hold a plugin's lock against the audio thread. So it is read while the mouse or keys are in use (and while
+        // a move settles), and otherwise only every couple of seconds.
+        const auto t = juce::Time::getMillisecondCounter();
+        {
+            const auto mouse = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition();
+            const bool busy = mouse != lastMouse || juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown()
+                              || juce::ModifierKeys::currentModifiers.isAnyModifierKeyDown() || pendingSince != 0;
+            lastMouse = mouse;
+            if (busy) lastBusy = t;
+            const bool recent = t - lastBusy < 1500;
+            if (! recent && t - lastRead < 2000) return;
+            lastRead = t;
+        }
         refreshTakes();
         auto now = state();
         if (same (*now, *known.extra)) { pendingSince = 0; return; }
-        const auto t = juce::Time::getMillisecondCounter();
         if (last == nullptr || ! same (*now, *last)) { last = now; pendingSince = t; return; }   // still moving
         if (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown() || t - pendingSince < kSettleMs) return;
         keep (std::move (now));
@@ -82,6 +95,8 @@ private:
     struct Known { TapeDeck::Snapshot snap; std::shared_ptr<State> extra; std::vector<const void*> tracks; } known;
     std::shared_ptr<State> last;   // the console at the last tick, while it is moving
     juce::uint32 pendingSince = 0;
+    juce::uint32 lastRead = 0, lastBusy = 0;
+    juce::Point<float> lastMouse;
 
     std::shared_ptr<State> state()
     {

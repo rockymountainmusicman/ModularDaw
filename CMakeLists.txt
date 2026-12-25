@@ -69,6 +69,19 @@ else()
     target_compile_options(nam_core PRIVATE -O2 -w)
 endif()
 
+# The Workshop (Umberfield's effect rack), built in: the chain and every effect in it, from its own repository (pinned).
+# New effects in The Workshop come along at the next pin. Its dynamo, raq and ultimatefx are also the DAW's own
+# Dynamo, RaQ and UltimateFX inserts (Source/app/*Unit.h include them from its effects folder).
+FetchContent_Declare(TheWorkshop
+    GIT_REPOSITORY https://github.com/rockymountainmusicman/theworkshop.git
+    GIT_TAG 29bef11f5c3af408be69e46bd280a2166ae3a20b)
+FetchContent_GetProperties(TheWorkshop)
+if(NOT theworkshop_POPULATED)
+    FetchContent_Populate(TheWorkshop)
+endif()
+include(${theworkshop_SOURCE_DIR}/cmake/WorkshopChain.cmake)
+set(MDAW_WORKSHOP_EFFECTS "${theworkshop_SOURCE_DIR}/Source/effects")
+
 # Shine, an MP3 encoder (LGPL 2), for bouncing to MP3. Pinned to 3.1.1, the plain C one; only its library is built.
 FetchContent_Declare(shine
     GIT_REPOSITORY https://github.com/toots/shine.git
@@ -90,11 +103,12 @@ else()
     target_link_libraries(shine_mp3 PRIVATE m)
 endif()
 
-# the splash screens' pictures, built into the programs
+# the splash screens' pictures, built into the programs, with the emblem and the training notebook for TheUmbrella
 juce_add_binary_data(MdawAssets
     HEADER_NAME MdawAssets.h
     NAMESPACE MdawAssets
-    SOURCES Resources/splash-mdaw.jpg Resources/splash-ufx.jpg Resources/splash-ridgeline.jpg)
+    SOURCES Resources/splash-mdaw.jpg Resources/splash-ridgeline.jpg
+        Resources/umbrella/umberfield.png Resources/umbrella/TheUmbrella.ipynb)
 
 set(MDAW_APP_SOURCES
     Source/app/Main.cpp
@@ -105,6 +119,7 @@ set(MDAW_APP_SOURCES
     Source/app/TapeDeck.h
     Source/app/InsertRack.h
     Source/app/StripView.h
+    Source/app/KnobArt.h
     Source/app/ReelView.h
     Source/app/WaveEditor.h
     Source/app/Session.h
@@ -124,6 +139,9 @@ set(MDAW_APP_SOURCES
     Source/app/MidiTools.h
     Source/app/History.h
     Source/app/Latency.h
+    Source/app/UmbrellaSignal.h
+    Source/app/UmbrellaCapture.h
+    Source/app/UmbrellaView.h
     Source/app/Loupe.h
     Source/app/TapeMachine.h
     Source/app/Lunchbox.h
@@ -155,14 +173,15 @@ function(mdaw_add_app target product bundle edition icon_dir)
     endif()
     juce_add_gui_app(${target}
         PRODUCT_NAME "${product}"
-        COMPANY_NAME "uFx Audio"
+        COMPANY_NAME "Umberfield Audio"
         BUNDLE_ID ${bundle}
         MICROPHONE_PERMISSION_ENABLED TRUE   # the Mac asks once; without this it records silence
         MICROPHONE_PERMISSION_TEXT "${product} needs your audio inputs to record."
         VERSION ${PROJECT_VERSION}
         ${icon_args})
     target_sources(${target} PRIVATE ${MDAW_APP_SOURCES})
-    target_include_directories(${target} PRIVATE Source)
+    target_include_directories(${target} PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+    workshop_add_chain(${target})
     target_compile_definitions(${target} PRIVATE
         MDAW_EDITION=${edition}
         MDAW_VERSION="${PROJECT_VERSION}"
@@ -170,6 +189,8 @@ function(mdaw_add_app target product bundle edition icon_dir)
         JUCE_USE_CURL=0
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_PLUGINHOST_VST3=1
+        JUCE_USE_MP3AUDIOFORMAT=1   # importing MP3s onto the reel
+        JUCE_USE_WINDOWS_MEDIA_FORMAT=1   # and, on Windows, WMA, M4A / AAC and the sound of videos, by Windows' own decoder
         JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:${target},JUCE_PRODUCT_NAME>"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:${target},JUCE_VERSION>")
     target_link_libraries(${target} PRIVATE
@@ -195,7 +216,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
 endif()
 
 # System Check: measures the computer and suggests Windows settings for audio (the installer runs it first)
-juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAME "uFx Audio" BUNDLE_ID com.ufxaudio.systemcheck
+juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAME "Umberfield Audio" BUNDLE_ID com.ufxaudio.systemcheck
     VERSION ${PROJECT_VERSION} ${MDAW_ICON_ARGS})
 
 # JUCE has just made an .ico or .icns from the PNGs. Use the hand-drawn ones instead: they have a simpler drawing for the
@@ -233,23 +254,45 @@ add_test(NAME TapeTest COMMAND TapeTest)
 # Insert slots: IR and NAM (needs JUCE and the NAM core)
 juce_add_console_app(InsertTest PRODUCT_NAME "InsertTest")
 target_sources(InsertTest PRIVATE tests/InsertTest.cpp)
-target_include_directories(InsertTest PRIVATE Source)
-target_compile_definitions(InsertTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+target_include_directories(InsertTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+target_compile_definitions(InsertTest PRIVATE MDAW_NO_WORKSHOP=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
     MDAW_NAM_EXAMPLE="${neuralampmodelercore_SOURCE_DIR}/example_models/wavenet.nam")
 juce_generate_juce_header(InsertTest)
 target_link_libraries(InsertTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME InsertTest COMMAND InsertTest)
 
+# TheUmbrella: the checks on a recording, the plugin chain, the interface pass and the saved capture
+juce_add_console_app(UmbrellaTest PRODUCT_NAME "UmbrellaTest")
+target_sources(UmbrellaTest PRIVATE tests/UmbrellaTest.cpp)
+target_include_directories(UmbrellaTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+target_compile_definitions(UmbrellaTest PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 MDAW_NO_WORKSHOP=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+    MDAW_NAM_EXAMPLE="${neuralampmodelercore_SOURCE_DIR}/example_models/wavenet.nam")
+juce_generate_juce_header(UmbrellaTest)
+target_link_libraries(UmbrellaTest PRIVATE MdawAssets nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
+    PUBLIC juce::juce_recommended_config_flags)
+add_test(NAME UmbrellaTest COMMAND UmbrellaTest)
+
 # Sessions: save and reopen a console
 juce_add_console_app(SessionTest PRODUCT_NAME "SessionTest")
 target_sources(SessionTest PRIVATE tests/SessionTest.cpp)
-target_include_directories(SessionTest PRIVATE Source)
+target_include_directories(SessionTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+workshop_add_chain(SessionTest)   # bounces through a loaded Workshop
 target_compile_definitions(SessionTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_USE_MP3AUDIOFORMAT=1)   # to read MP3 bounces back
 juce_generate_juce_header(SessionTest)
 target_link_libraries(SessionTest PRIVATE nam_core shine_mp3 juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME SessionTest COMMAND SessionTest)
+
+# The strips on screen: nothing overlaps on any desk at any height, and the knob pictures are shared
+juce_add_console_app(StripViewTest PRODUCT_NAME "StripViewTest")
+target_sources(StripViewTest PRIVATE tests/StripViewTest.cpp)
+target_include_directories(StripViewTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+target_compile_definitions(StripViewTest PRIVATE MDAW_NO_WORKSHOP=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1)
+juce_generate_juce_header(StripViewTest)
+target_link_libraries(StripViewTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
+    PUBLIC juce::juce_recommended_config_flags)
+add_test(NAME StripViewTest COMMAND StripViewTest)
 
 # a tiny VST3 instrument, so SessionTest can check instrument tracks end to end
 juce_add_plugin(TestSynth IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE FORMATS VST3 PRODUCT_NAME "TestSynth"

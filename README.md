@@ -20,6 +20,7 @@ This is an independent design. It is not affiliated with or endorsed by any cons
 | Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Four sends per channel, each pre or post fader, feeding up to 8 aux buses with their own Graphite E strip, inserts and fader. A bus can be frozen (rendered faster than real time) to save CPU. `tests/SessionTest.cpp` checks the routing |
 | Instrument tracks (`Source/app/Instrument.h`) | Up to 16 tracks, each a VST3 instrument played from MIDI (every keyboard plugged in, or the on-screen Keys), into a Graphite E strip, inserts, sends and a fader. MIDI clips on the reel (record, import, piano roll; `Source/app/MidiTrack.h`, `MidiEditor.h`). `tests/SessionTest.cpp` plays a small test instrument (`tests/TestSynth`) |
 | Outboard rack (`Source/app/RackView.h`, `Utilities.h`) | A 19-inch rack of up to 24 units (VST3, NAM, IR, tone generator, phase / align), each with open jacks of its own on the patchbay. `tests/SessionTest.cpp` checks patching and sessions |
+| TheUmbrella (`Source/app/UmbrellaSignal.h`, `UmbrellaCapture.h`, `UmbrellaView.h`) | Captures real gear or a plugin chain for a NAM: plays NAM's test signal, checks level, delay, noise and repeatability, removes the delay, saves the recording with a training notebook, and scores the trained .nam. `tests/UmbrellaTest.cpp` |
 | App shell (`Source/app`) | Sections you size yourself (up to 64 channels in all), master, a patchbay that grows and shrinks with them, 2 mults, audio settings (WASAPI, ASIO if the SDK is in the repo) |
 
 Not yet: the uFx built-in units (The Workshop's effects) for the rack, the 500-series lunchbox, the other five themes, the tape machine models and tape stocks (phase 3), group routing buttons.
@@ -111,11 +112,12 @@ Every channel has a tape track between its input and the strip: *In n > Tape n >
 
 ## Graphite E strip
 
-From the top: **IN** (input gain) and **Ø** (phase), **FILTERS** (HPF and LPF, out at the ends of their travel), **DYNAMICS**
-(**DYN** in, **FST** fast attack, **PRE** puts dynamics before the EQ; RATIO, THRESH and REL for the compressor, with a
-gain-reduction meter beside REL; GATE, RANGE and G REL for the gate, **EXP** makes it a 2:1 expander), **EQ** (**EQ** in,
-**SOFT / HARD** voicing, **BEL** turns HF or LF into a bell in Hard), **INSERTS**, then R (arm), PAN, M (mute) and the fader.
-Hover over any knob for its name; drag to see its value; double-click to reset it.
+From the top: **IN** (input gain) and **Ø** (phase), the filters (HPF and LPF, out at the ends of their travel), **DYNAMICS**
+(**DYN** in, **FST** fast attack, **PRE** puts dynamics before the EQ; RATIO, THR and REL for the compressor, with a
+gain-reduction meter above them; GATE, RNG and REL for the gate, **EXP** makes it a 2:1 expander), **EQ** (**EQ** in,
+**SOFT / HARD** voicing, **BEL** beside HF and LF turns that band into a bell in Hard), **INSERTS**, then R (arm), PAN, M (mute) and the fader.
+Hover over any knob for its name; drag to see its value; double-click to reset it. Each desk has its own
+knobs, and they grow with the window: the taller it is, the larger they get, up to the width of the strip.
 
 The **bus compressor** sits above the master fader: IN, threshold, ratio (2, 4, 10), attack (0.1 to 30 ms), release
 (0.1 to 1.2 s or Auto), makeup, **MIX** (dry to wet, for parallel compression), and a VU-style meter of gain reduction (0 to 20 dB), on a brushed black panel with
@@ -126,7 +128,7 @@ double-click on its name) opens it enlarged in a window of its own: drag the win
 like, and it keeps its proportions. The window and the main output's compressor are the same compressor, and each
 follows what you turn on the other.
 
-**Inserts:** click a slot to load a VST3 plugin (pick its .vst3), a NAM capture (.nam) or an IR (.wav, .aif, .flac). A NAM capture always runs at the rate it was captured at (usually 48 kHz):
+**Inserts:** click a slot to load a VST3 plugin (*VST3 plugin...* lists every VST3 on the computer; type any part of its name, maker or type, such as "reverb" or "fab eq", and double-click it, or *Browse for a file...*), a NAM capture (.nam) or an IR (.wav, .aif, .flac). A NAM capture always runs at the rate it was captured at (usually 48 kHz):
 in a 44.1 or 96 kHz session it is resampled in and out, and the few dozen samples this adds are compensated. Click
 a loaded slot to open the plugin editor or the NAM / IR settings, bypass it or remove it. Plugins you have loaded once
 are listed under *Recent VST3 plugins*. The **Ins n** jacks on the patchbay are the insert send to the slots.
@@ -158,6 +160,24 @@ press E) to open it in the **waveform editor** (below). Right-click for split at
 remove and show the file, and for tempo detection and quantize (below). Keys: S split, M mute, Delete
 remove, Ctrl D duplicate (a copy right after it; press again for more), Space play / stop, I and O set the render range
 start and end at the playhead. Edits never change the WAV files.
+
+**The [ and ] handles.** Move the mouse to the start or end of a take, on the reel or in the waveform editor, and a
+**[** or **]** lights up there: grab it and drag. It **crops** by default (drag back out and the audio comes back), snapping
+to the beat (hold Alt to drag freely), with the new length shown in bars and beats as you drag. Right-click a handle to
+pick what the next drag does: **Crop**, **Time stretch** (Electric guitar or Acoustic guitar), **Fade** (the [ draws a
+fade in, the ] a fade out) or **Move wave** (the whole take moves). After one drag the handles go back to Crop.
+
+**Time stretch** is for a guitar that doesn't get to ring out, typically the last chord of a song. Drag the take's ]
+past its end, for example to the downbeat two bars later, and the chord keeps ringing at the same pitch. It learns the
+take's own ring from its last second: the lows, mids and highs, and how fast each was fading. Then it grows the tail
+from the take's own last moments in overlapping bell-curve (Gaussian) grains, each lined up wave for wave with the one
+before it. **Electric** holds its sustain longer, as an amp does; **Acoustic** fades at its natural rate, with the highs
+going first. Drag the ] in instead and it rings out sooner, with a natural fade. The result is a new WAV file beside the
+take's own, and Ctrl Z puts the take back as it was.
+
+**Fades on the reel:** right-click a take, then **Fades**: a fade in or out of 10 ms to 3 s, their curves, or remove both.
+**Highlight and Delete:** Shift drag across part of a take to highlight it, then press Delete to take out only that part.
+The rest stays where it was in time, with tiny fades at the cuts.
 
 **Waveform editor.** A window of its own for one take, with the whole track around it (the other pieces dimmer; click
 one to edit it instead). Click to place the cursor, drag to select (Shift click extends, double-click selects the whole
@@ -241,13 +261,27 @@ or press I and O to put the start and end at the playhead (also on its right-cli
 recorded" and "Bounce the render range..."). Double-click it to turn the loop on or off, and right-click it to bounce it or clear it. **Loop** in the transport (or L) plays the area over and over: the
 jump back is on the exact sample and the tape, frozen tracks and MIDI play straight on (the first seconds after the
 loop start are held in memory). The loop is ignored while recording. The area and the loop are saved with the session.
+With the loop on, **Play** always starts at the top of the loop. A **click on a take or a MIDI clip** (without dragging it)
+puts the render range over it, from its start to its end, ready to bounce or loop (not while a loop is playing).
 
 **Bounce** in the transport row writes the mix (what the master puts out, bus compressor included) in the session's
 *Bounces* folder as WAV 24-bit, WAV 16-bit (dithered), AIFF 24-bit, FLAC 24-bit or MP3 320 kbps (Format on the Bounce
 menu; the choice is remembered). MP3s are made with the Shine encoder (LGPL 2.0, fetched and built by CMake; a session
 at 88.2 or 96 kHz is resampled to 44.1 or 48 kHz for it). It bounces the loop / render area, or the whole song from the start to the end of the last
 take or clip, with 3 seconds after the end for reverb and delay tails (untick that on the menu). It runs faster than
-real time with a progress bar, and the status line says if the bounce clipped.
+real time with a progress bar, and the status line says if the bounce clipped. It asks first for a name and a destination: a Save dialog that opens where your last bounce went (the session's *Bounces* folder the first time), with the next free "<session> mix n" filled in; it asks before replacing a file.
+When it is done you can **Import it as a new track**: it lands on a new one-track section, lined up where it was bounced
+from (WAV, AIFF and FLAC; an MP3 bounce just opens its folder).
+
+### Importing audio
+
+Drag audio files from Explorer, Finder or your file manager onto the Reel: onto a track (several files go onto that
+track and the ones below it), or below the last track for new tracks. The spot it will land on is lit while you drag.
+It lands on the song's start when let go near it, otherwise on the playhead when near that, otherwise on the nearest
+beat; hold Alt to drop it exactly where you let go. **File > Import audio...** and **Import audio here...** (right-click
+an empty spot on the Reel) do the same from a file dialog. Every file is converted to the session's sample rate and
+recording format as it comes in (stereo stays stereo, mono stays mono), with a progress bar; files that can't be read
+are listed. Which formats can be read depends on the system (see *Windows, Mac and Linux side by side*).
 
 ## Aux sends and buses
 
@@ -265,6 +299,31 @@ heard through a reverb, a parallel compression bus or a cue mix. It is saved wit
 On the patchbay, **A*n* in** feeds a bus from any top jack (a channel's direct out, a tape return, a mult) and **Aux *n***
 is the bus's output, normalled into the mix; patch it elsewhere to take the bus out of the mix (for example to a
 channel's In to print the reverb to tape).
+
+### Keys (sidechains): duck the bass with the drums
+
+Any insert slot's plugin can listen to an aux bus instead of its own track, with no patching. The bus is the **key**:
+it sets when the plugin works, and the track is still the sound that passes through. TheDynamo, the Cascade Comp
+and VST3 plugins that have a sidechain input (often called "sidechain", "key" or "bus receive") all take it.
+
+1. **Drums:** turn **AUX 1** up on the drum channel (or channels). Light its **1** switch for a pre-fader send, so the
+   key keeps its level whatever the drum fader does.
+2. **Aux 1:** pull its fader all the way down (or mute it). The key still flows; only its sound leaves the mix.
+3. **Bass:** load TheDynamo (or your own sidechain plugin) in an insert slot.
+4. **Key:** click **Key: off** in the plugin window's top bar, or open the slot's menu and go to **Key (sidechain)**,
+   and pick **Aux 1**. The button now reads *Key: Aux 1* and is lit green. A masking-tape name on the bus shows there too.
+5. **Set it:** play the song and lower TheDynamo's **Threshold** until the bass dips on each hit. A higher **Ratio**
+   ducks deeper; **Attack** sets how fast it dips and **Release** how fast the bass comes back between hits.
+   Starting point: Snapline VCA, Threshold -20 dB, Ratio 4:1, Attack 3 ms, Release 150 ms.
+
+**Key listen** (in the same menu) lets you hear the key on that track instead of the track itself, to check what the
+plugin hears. Turn it off to hear the bass again; it isn't saved.
+
+The key is taken from the bus after its strip and inserts and before its fader, and the engine lines it up with the
+track, so plugin delay on either path never puts the duck early or late. A track can't be keyed by a bus it feeds itself
+(that would go round in a loop), and you'll be told so. The key is saved with the session; removing the bus turns it off.
+TheDynamo's compressor and gate styles follow a key (the gate's **Duck** mode is another way to duck); its multiband
+and transient styles always hear their own track.
 
 ### Freezing a bus, a track or an instrument
 
@@ -463,9 +522,33 @@ It then checks the Windows settings that matter for audio: power plan, USB selec
 ## Installing on a Mac or on Linux
 
 - **Mac**: the *Build Mac* run makes **ModularDAW-Mac**, a `.pkg` for Intel and Apple Silicon (macOS 11 or later). It puts Modular DAW in Applications / uFx Audio, with a Desktop shortcut if you want one. It is not signed with an Apple developer account, so macOS blocks it the first time: open System Settings > Privacy & Security and click Open Anyway. The first time you record, macOS asks to use the microphone, which means any audio input.
-- **Linux**: the *Build* run makes **ModularDAW-Linux**. Unpack it and run `./install.sh` (`--uninstall` removes it). Built on Ubuntu 24.04 (needs glibc 2.39 or later).
+- **Linux**: the *Build* run makes **ModularDAW-Linux**. Unpack it and run `./install.sh` (`--uninstall` removes it, your sessions stay). It installs for your own user, no root needed: the app in `~/.local/share/uFx Audio/Modular DAW` with an entry in the applications menu, and a Desktop shortcut if you want one. Built on Ubuntu 24.04 (needs glibc 2.39 or later).
+- The **uFx Uninstaller** comes with every uFx product on all three: it removes any or all of them.
 
 Sessions open on all three. A session folder holds its takes, IRs and NAM captures; VST3 plugins must be installed on the other computer, and are found there wherever they are.
+
+### Windows, Mac and Linux side by side
+
+| | Windows | Mac | Linux |
+|---|---|---|---|
+| Audio drivers (Settings) | ASIO (your interface's driver), WASAPI, DirectSound | Core Audio (every interface) | ALSA |
+| VST3 plugins are looked for in | `C:\Program Files\Common Files\VST3` (and its uFx Audio folder) | `/Library/Audio/Plug-Ins/VST3` and `~/Library/Audio/Plug-Ins/VST3` | `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` |
+| Sessions (default) | Documents\Modular DAW | Documents/Modular DAW | ~/Documents/Modular DAW |
+| Settings, layout, plugin list | %APPDATA%\uFx Audio\Modular DAW | ~/Library/uFx Audio/Modular DAW | ~/.config/uFx Audio/Modular DAW |
+| Shortcuts written Ctrl here | Ctrl | Cmd (Ctrl S is Cmd S, and so on) | Ctrl |
+| Audio files you can import | WAV, AIFF, FLAC, Ogg, MP3, and WMA, M4A / AAC and video sound (by Windows' own decoder) | WAV, AIFF, FLAC, Ogg, MP3, and M4A / AAC, CAF (by macOS's own decoder) | WAV, AIFF, FLAC, Ogg, MP3 |
+| System Check (before installing) | yes | no | no |
+| Black title bars | yes | the system's own | the system's own |
+
+Everything else, the consoles, the Reel, the patchbay, The Workshop and every built-in unit, works the same on all three.
+On a Mac, Windows key + M in *Backdrop and Show desktop* is Cmd + H or the yellow minimise button.
+
+**Which build has what (as of December 23).** Windows and Linux are on the newest build (6a5e805). The Mac build is
+one step behind (0ef1c31, December 22). It has everything up to and including importing audio, the Reel's [ ] handles,
+the ring-out stretch and the bigger knobs, but not yet: The Workshop built in, naming the bounce and choosing its
+folder, the bounce without a pop at the top, the welcome screen, the mini transport in the editors, the selection menu
+in the waveform editor, the mono check, dropped files snapping into place, and moved plugins being found again
+(Rescan plugins). They come to the Mac with its next build.
 
 ## Swapping modules
 
@@ -525,7 +608,8 @@ The clock on the transport shows where you are in the song as **BAR . BEAT . TIC
 time signature) in large lit digits, with the time, the song's length and a strip of the whole song under them. It
 turns red while recording and counts the beats of a count-in. Click it for the **big clock**, a window of its own that
 stays on top: the same readout across the room, the tempo and time signature, and the song strip with bar numbers;
-click the strip to put the tape there.
+click the strip to put the tape there. Bars or time can be the large reading: click the small reading (on the right of the
+transport clock, bottom left of the big clock) to swap them, and the choice is remembered on this computer.
 
 When you duplicate a MIDI section (Ctrl D, or Duplicate after it, on one clip or a selected group), the clock marks
 where the new copy ends: "Copy 3 ends, bar 25.1" on the transport clock for a few seconds, an amber line on the strip,
@@ -721,3 +805,22 @@ open each other's sessions.
 - **Albion 88** (planned): an 88-style desk with the colour of its input and output transformers on every channel.
 - **Northgate 12** (planned): a late-60s British studio desk in the TG style, as an app of its own.
 - Later: the editions syncing and working together as one larger system.
+
+### Welcome screen
+The app opens on a welcome card: New project, Open a project..., the recent projects (with when each was last saved), Session settings... and Audio interface settings.... Esc, Close or a click outside puts it away; "Show this at startup" turns it off. File > Welcome screen brings it back.
+
+### Mini transport in the editors
+The waveform editor and the piano roll each have a small transport: |< plays from the top (the start of the take or clip, or of the loop when Loop is on), Play, Stop, Loop and the song clock.
+
+### Selecting in the waveform editor at any zoom
+Drag to select; hold the mouse past the edge of the view and it keeps scrolling, so a selection can reach beyond what is shown. Right-click inside a selection for everything that works on it: play, loop, zoom to it, render range, cut, silence, trim, split, fades, normalize, reverse, find and repair clicks. A Fade, Time stretch or Move wave picked for the [ ] handles goes back to Crop once the mouse leaves the take (on the Reel and in the editor).
+
+### The Workshop, built in
+The Workshop (uFx's effect rack, with every effect in it) is part of the app, not a hosted plugin. It waits in slot one of every channel, instrument and bus, and in the Master insert: until you open it, it is a placeholder that passes the sound straight through and costs nothing. New effects added to The Workshop come with the next build. Dynamo, RaQ and UltimateFX share The Workshop's code. The outboard Rack is retired: it shows only for sessions that already use it, and those keep working.
+
+A dropped file lands on the song start when let go near it, else on the playhead when near that, else on the nearest beat (Alt: exactly where it was let go); the highlight shows the spot.
+
+Plugins that moved (an installer put them in a uFx Audio folder, say) are found again by themselves: when you load one, and in the background every ten minutes while the tape is stopped (never at startup). Every slot menu has Rescan plugins, which does it at once and then opens the picker. A plugin that is gone says so and how to fix it. An old session or list entry with The Workshop as a VST3 now opens the built-in one, settings and all.
+
+### Mono check
+MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit yellow while on. The bar beside it shows how alike the two sides are: +1 the same, 0 unrelated, below 0 parts that cancel in mono. It is for listening only: bounces stay stereo.

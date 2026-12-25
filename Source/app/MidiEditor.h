@@ -14,6 +14,7 @@
 // Alt + drag for a straight line. The tools (MidiTools.h) work on the selected notes, or on all when none are.
 // The clip's window on the reel is the lit part; notes outside it are kept but do not play. Each edit swaps in a new
 // copy of the clip (MidiTrack.h), so the reel and the sound follow at once.
+#include "MiniTransport.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "MidiTrack.h"
 #include "MidiTools.h"
@@ -705,6 +706,7 @@ class MidiEditor final : public juce::Component, private juce::Timer
 {
 public:
     std::function<void()> onGone;   // the clip was removed from the reel
+    MiniTransport mini;             // play, stop, loop and play from the clip's start, filled in by the app
 
     MidiEditor (std::function<MidiTrack*()> resolve, uint64_t id) : roll (std::move (resolve), id), lane (roll, viewport)
     {
@@ -712,6 +714,7 @@ public:
         viewport.setScrollBarsShown (true, true);
         addAndMakeVisible (viewport);
         addAndMakeVisible (lane);
+        addAndMakeVisible (mini);
         snapLabel.setText ("Snap", juce::dontSendNotification);
         snapLabel.setColour (juce::Label::textColourId, juce::Colour (0xffc9ced4));
         addAndMakeVisible (snapLabel);
@@ -779,6 +782,8 @@ public:
         bar.removeFromLeft (8);
         laneBox.setBounds (bar.removeFromLeft (180));
         bar.removeFromLeft (8);
+        mini.setBounds (bar.removeFromRight (MiniTransport::kWidth));
+        bar.removeFromRight (8);
         status.setBounds (bar);
         hint.setBounds (r.removeFromBottom (22).reduced (8, 0));
         lane.setBounds (r.removeFromBottom (ControllerLane::kHeight).withTrimmedRight (viewport.getScrollBarThickness()));

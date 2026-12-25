@@ -4,7 +4,8 @@
 // time, the song's length and a strip of the whole song under them. When MIDI sections are duplicated, the end of
 // each new copy is marked on the strip and called out on the clock ("Copy 3 ends: bar 25"), so you can watch the song
 // grow as you build it. The transport bar has a compact one; click it for a large one in a window of its own, where a
-// click on the strip or on a copy's end puts the tape there.
+// click on the strip or on a copy's end puts the tape there. Bars or time can be the large reading: click the small one
+// to swap them (the app remembers the choice).
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <cmath>
 #include <vector>
@@ -56,6 +57,9 @@ public:
     std::function<void (int64_t)> onLocate;   // big clock: a click on the strip or a copy's end
     std::function<void()> onClick;            // compact clock: open the big one
     std::function<void()> onClear;            // big clock: clear the copies' ends
+    std::function<void (bool)> onSwap;        // the small reading was clicked: time large (true) or bars large (false)
+    void setTimeLarge (bool t) { if (t != timeLarge) { timeLarge = t; repaint(); } }
+    bool isTimeLarge() const { return timeLarge; }
 
     double quarters() const { return (double) pos / sr * tempo / 60.0; }
     int64_t sampleOfQuarter (double q) const { return (int64_t) (q * 60.0 / tempo * sr); }
@@ -106,6 +110,7 @@ public:
 
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (swapArea.contains (e.position)) { if (onSwap) onSwap (! timeLarge); return; }
         if (! big) { if (onClick) onClick(); return; }
         if (clearArea.contains (e.position)) { if (onClear) onClear(); return; }
         for (auto& [area, at] : markAreas) if (area.contains (e.position)) { if (onLocate) onLocate (sampleOfQuarter (at)); return; }
@@ -127,7 +132,8 @@ private:
     juce::String count;
     std::vector<Mark> marks;
     juce::uint32 flashUntil = 0;
-    juce::Rectangle<float> stripArea, clearArea;
+    juce::Rectangle<float> stripArea, clearArea, swapArea;
+    bool timeLarge = false;
     std::vector<std::pair<juce::Rectangle<float>, double>> markAreas;
 
     // the strip shows the song plus a bar of room, at least 8 bars, and every copy's end
@@ -142,8 +148,22 @@ private:
     // BAR . BEAT . TICK set side by side and centred in area; returns the middle of each part (for captions)
     std::array<float, 3> paintDigits (juce::Graphics& g, juce::Rectangle<float> area, const BarBeat& b, juce::Colour lit, const juce::String& mono, float size) const
     {
-        const juce::Font bigF (juce::FontOptions (mono, size, juce::Font::bold)), smallF (juce::FontOptions (mono, size * 0.52f, juce::Font::bold));
         const juce::String parts[3] = { juce::String (b.bar).paddedLeft ('0', 3), "." + juce::String (b.beat), "." + juce::String (b.tick).paddedLeft ('0', 3) };
+        return paintParts (g, area, parts, lit, mono, size);
+    }
+    // the time as the large reading: MM:SS large, hundredths small
+    std::array<float, 3> paintTime (juce::Graphics& g, juce::Rectangle<float> area, double seconds, juce::Colour lit, const juce::String& mono, float size) const
+    {
+        seconds = std::max (0.0, seconds);
+        const int mins = (int) (seconds / 60.0);
+        const int secs = (int) (seconds - 60.0 * mins);
+        const int hund = std::clamp ((int) ((seconds - 60.0 * mins - secs) * 100.0), 0, 99);
+        const juce::String parts[3] = { juce::String (mins).paddedLeft ('0', 2), ":" + juce::String (secs).paddedLeft ('0', 2), "." + juce::String (hund).paddedLeft ('0', 2) };
+        return paintParts (g, area, parts, lit, mono, size);
+    }
+    std::array<float, 3> paintParts (juce::Graphics& g, juce::Rectangle<float> area, const juce::String (&parts)[3], juce::Colour lit, const juce::String& mono, float size) const
+    {
+        const juce::Font bigF (juce::FontOptions (mono, size, juce::Font::bold)), smallF (juce::FontOptions (mono, size * 0.52f, juce::Font::bold));
         float w[3];
         for (int i = 0; i < 3; ++i) { juce::GlyphArrangement ga; ga.addLineOfText (i < 2 ? bigF : smallF, parts[i], 0, 0); w[i] = ga.getBoundingBox (0, -1, true).getWidth() + size * 0.06f; }
         float x = area.getCentreX() - (w[0] + w[1] + w[2]) * 0.5f;
@@ -166,8 +186,10 @@ private:
     {
         const auto b = barBeat (quarters(), numerator, denominator);
         auto right = face.removeFromRight (face.getWidth() * 0.36f);
+        swapArea = right;
         const float h = face.getHeight();
-        paintDigits (g, face.expanded (0, h * 0.15f), b, lit, mono, h * 1.3f);
+        if (timeLarge) paintTime (g, face.expanded (0, h * 0.15f), (double) pos / sr, lit, mono, h * 1.3f);
+        else paintDigits (g, face.expanded (0, h * 0.15f), b, lit, mono, h * 1.3f);
         juce::ignoreUnused (dim);
         // the time and the song's length, or the last copy's end just after a duplicate
         g.setFont (juce::FontOptions (h * 0.46f, juce::Font::bold));
@@ -181,7 +203,8 @@ private:
         else
         {
             g.setColour (lit.withAlpha (0.9f));
-            g.drawText (timeText ((double) pos / sr), right.removeFromTop (h * 0.5f), juce::Justification::centredRight);
+            g.drawText (timeLarge ? "BAR " + juce::String (b.bar) + "." + juce::String (b.beat) : timeText ((double) pos / sr),
+                        right.removeFromTop (h * 0.5f), juce::Justification::centredRight);
             g.setColour (dim.brighter (0.4f));
             g.drawText ("OF " + timeText ((double) end / sr), right, juce::Justification::centredRight);
         }
@@ -194,15 +217,19 @@ private:
         auto captions = face.removeFromTop (face.getHeight() * 0.13f);
         auto bottom = face.removeFromBottom (face.getHeight() * 0.24f);
         const float h = face.getHeight();
-        const auto mid = paintDigits (g, face, b, lit, mono, h * 1.0f);
+        const auto mid = timeLarge ? paintTime (g, face, (double) pos / sr, lit, mono, h * 1.0f) : paintDigits (g, face, b, lit, mono, h * 1.0f);
         g.setFont (juce::FontOptions (captions.getHeight() * 0.8f, juce::Font::bold));
         g.setColour (dim.brighter (0.5f));
-        const char* names[3] = { "BAR", "BEAT", "TICK" };
+        const char* barNames[3] = { "BAR", "BEAT", "TICK" };
+        const char* timeNames[3] = { "MIN", "SEC", "1/100" };
+        const char* const* names = timeLarge ? timeNames : barNames;
         for (int i = 0; i < 3; ++i) g.drawText (names[i], juce::Rectangle<float> (mid[(size_t) i] - 60.0f, captions.getY(), 120.0f, captions.getHeight()), juce::Justification::centred);
         // time, length, tempo
         g.setFont (juce::FontOptions (mono, bottom.getHeight() * 0.6f, juce::Font::bold));
         g.setColour (lit.withAlpha (0.9f));
-        g.drawText (timeText ((double) pos / sr), bottom.removeFromLeft (bottom.getWidth() * 0.4f), juce::Justification::centredLeft);
+        swapArea = bottom.removeFromLeft (bottom.getWidth() * 0.4f);
+        g.drawText (timeLarge ? juce::String (b.bar).paddedLeft ('0', 3) + "." + juce::String (b.beat) + "." + juce::String (b.tick).paddedLeft ('0', 3)
+                              : timeText ((double) pos / sr), swapArea, juce::Justification::centredLeft);
         g.setFont (juce::FontOptions (std::min (22.0f, bottom.getHeight() * 0.42f), juce::Font::bold));
         g.setColour (dim.brighter (0.5f));
         g.drawFittedText ("SONG " + timeText ((double) end / sr) + "  (" + juce::String (barBeat ((double) end / sr * tempo / 60.0, numerator, denominator).bar - 1) + " BARS)   "
