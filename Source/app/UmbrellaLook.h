@@ -12,7 +12,8 @@ namespace umbrella::look
                               plate { 0xff171c1b }, glow { 0xfff3ead4 }, haze { 0xffa9b0a4 };
     // the layers' colours on the plate, told apart by color-blind eyes too (checked), and always numbered as well
     inline const std::array<juce::Colour, kMaxLayers> layers { juce::Colour (0xffd9582f), juce::Colour (0xff2f97bd), juce::Colour (0xffb08a1e),
-                                                               juce::Colour (0xffa678dc), juce::Colour (0xff4f9f55), juce::Colour (0xffdd6f9c) };
+                                                               juce::Colour (0xffa678dc), juce::Colour (0xff4f9f55), juce::Colour (0xffdd6f9c),
+                                                               juce::Colour (0xffbcc93c), juce::Colour (0xff5f6fe0) };
     inline constexpr int kWidth = 1160, kHeight = 700, kHead = 82, kFoot = 84, kMargin = 26, kLeft = 272, kRight = 280;
 
     inline juce::Font text (float size, bool bold = false)
@@ -164,6 +165,81 @@ namespace umbrella::look
         g.drawText (juce::String (index + 1), r, juce::Justification::centred);
     }
 
+    // the ring: a round Persian rug from above with the amp in the middle, and a mic at each of its eight spots
+    enum class Spot { later, now, done };
+    inline void rug (juce::Graphics& g, juce::Rectangle<float> area, const std::array<Spot, ring::kSpots>& spots)
+    {
+        const auto c = area.getCentre();
+        constexpr float R = 142.0f, pi = juce::MathConstants<float>::pi;
+        const auto cream = sheet, dark = red.darker (0.55f);
+        auto round = [&] (float r) { return juce::Rectangle<float> (2 * r, 2 * r).withCentre (c); };
+        auto turned = [&] (float turn) { return juce::AffineTransform::rotation (turn).translated (c.x, c.y); };   // up is outwards
+        // the fringe, then the borders from the outside in
+        g.setColour (soft);
+        for (int i = 0; i < 150; ++i) { juce::Path p; p.startNewSubPath (0, -R); p.lineTo (i % 2 == 0 ? 1.2f : -1.2f, -R - 7); g.strokePath (p, juce::PathStrokeType (1.1f), turned (2 * pi * (float) i / 150)); }
+        const std::pair<float, juce::Colour> bands[] { { R, ink }, { R - 1.5f, dark }, { R - 7, yellow }, { R - 9.5f, green }, { R - 32, yellow }, { R - 34.5f, red } };
+        for (auto& [r, col] : bands) { g.setColour (col); g.fillEllipse (round (r)); }
+        for (int i = 0; i < 24; ++i)   // a border of palmettes and rosettes
+        {
+            const auto t = turned (2 * pi * (float) i / 24); const float m = R - 20.7f;
+            if (i % 2 == 0)
+            {
+                juce::Path p; p.startNewSubPath (0, -m - 8); p.cubicTo (9, -m - 5, 8, -m + 6, 0, -m + 8); p.cubicTo (-8, -m + 6, -9, -m - 5, 0, -m - 8);
+                g.setColour (cream); g.fillPath (p, t); juce::Path q; q.addEllipse (-2.6f, -m - 3.6f, 5.2f, 7.2f); g.setColour (red); g.fillPath (q, t);
+            }
+            else { juce::Path p; for (int k = 0; k < 6; ++k) p.addEllipse (-1.8f + 4 * std::sin (pi * (float) k / 3), -m - 1.8f + 4 * std::cos (pi * (float) k / 3), 3.6f, 3.6f); g.setColour (yellow); g.fillPath (p, t); }
+        }
+        for (int i = 0; i < 16; ++i)   // the field: leaves around a sixteen-pointed medallion
+        {
+            const auto t = turned (2 * pi * ((float) i + 0.5f) / 16);
+            juce::Path leaf; leaf.startNewSubPath (0, -102); leaf.quadraticTo (7, -93, 0, -84); leaf.quadraticTo (-7, -93, 0, -102);
+            g.setColour (i % 2 == 0 ? yellow : cream); g.fillPath (leaf, t);
+        }
+        juce::Path star; for (int i = 0; i < 32; ++i) { const float a = pi * (float) i / 16, r = i % 2 == 0 ? 84.0f : 71.0f; const juce::Point<float> p (c.x + r * std::sin (a), c.y - r * std::cos (a)); if (i == 0) star.startNewSubPath (p); else star.lineTo (p); }
+        star.closeSubPath();
+        g.setColour (dark); g.fillPath (star); g.setColour (yellow); g.strokePath (star, juce::PathStrokeType (1.6f));
+        g.setColour (cream); g.drawEllipse (round (62), 1.6f);
+        // the amp from above: its front, with the cloth and the knobs, towards the first spot
+        {
+            const auto box = juce::Rectangle<float> (92, 50).withCentre (c);
+            g.setColour (ink.withAlpha (0.45f)); g.fillRoundedRectangle (box.translated (4, 5), 5);
+            g.setColour (wood); g.fillRoundedRectangle (box, 5);
+            g.setColour (ink.withAlpha (0.25f)); for (float x = box.getX() + 7; x < box.getRight() - 4; x += 6) g.drawLine (x, box.getY() + 2, x, box.getBottom() - 9, 0.8f);
+            g.setColour (yellow); g.fillRect (box.withTop (box.getBottom() - 9).reduced (4, 1.5f));
+            g.setColour (ink); g.drawRoundedRectangle (box, 5, 1.8f); g.drawLine (box.getX(), box.getBottom() - 9, box.getRight(), box.getBottom() - 9, 1.2f);
+            juce::Path handle; handle.addRoundedRectangle (c.x - 15, c.y - 9, 30, 9, 4.0f); g.setColour (ink); g.fillPath (handle);
+            g.setColour (cream); g.setFont (text (12.5f, true)); g.drawText ("FRONT", box.withTop (box.getBottom() - 25).withHeight (15), juce::Justification::centred);
+        }
+        for (int i = 0; i < ring::kSpots; ++i)
+        {
+            const auto how = spots[(size_t) i];
+            const float a = pi + 2 * pi * (float) i / ring::kSpots, m = R + 25;   // the first at the bottom, then clockwise
+            const auto t = turned (a);
+            // the mic: its grille towards the amp
+            juce::Path body, grille; body.addRoundedRectangle (-6.5f, -m - 12, 13, 25, 5.0f); grille.addRoundedRectangle (-6.5f, -m + 1, 13, 14, 6.0f);
+            if (how == Spot::now) { g.setColour (yellow.withAlpha (0.55f)); g.fillEllipse (juce::Rectangle<float> (46, 46).withCentre (juce::Point<float> (0, -m).transformedBy (t))); }
+            g.setColour (how == Spot::later ? sheet : how == Spot::now ? yellow : layers[(size_t) i]); g.fillPath (body, t);
+            g.setColour (how == Spot::later ? paper : cream); g.fillPath (grille, t);
+            g.setColour (how == Spot::later ? soft : ink);
+            for (int k = 0; k < 3; ++k) { juce::Path l; l.startNewSubPath (-6, -m + 4.5f + 3.5f * (float) k); l.lineTo (6, -m + 4.5f + 3.5f * (float) k); g.strokePath (l, juce::PathStrokeType (0.8f), t); }
+            g.strokePath (body, juce::PathStrokeType (1.5f), t); g.strokePath (grille, juce::PathStrokeType (1.5f), t);
+            // its name, on the outside
+            const float x = c.x + (m + 21) * std::sin (a), y = c.y - (m + 21) * std::cos (a);
+            const int side = i == 0 || i == 4 ? 0 : i < 4 ? -1 : 1;
+            g.setColour (how == Spot::later ? soft : ink); g.setFont (text (13.5f, how != Spot::later));
+            const auto words = juce::String (i + 1) + "  " + ring::names[(size_t) i];
+            if (side == 0) g.drawText (words, juce::Rectangle<float> (120, 17).withCentre ({ c.x, y + (i == 0 ? 6.0f : -6.0f) }), juce::Justification::centred);
+            else
+            {
+                const juce::String name (ring::names[(size_t) i]); const bool two = name.containsChar (' ');
+                auto b = juce::Rectangle<float> (60, 34).withCentre ({ x + (float) side * 30, y });
+                const auto j = side < 0 ? juce::Justification::centredRight : juce::Justification::centredLeft;
+                g.drawText (juce::String (i + 1) + "  " + name.upToFirstOccurrenceOf (" ", false, false), two ? b.removeFromTop (17) : b, j);
+                if (two) g.drawText (name.fromFirstOccurrenceOf (" ", false, false), b, j);
+            }
+        }
+    }
+
     struct Style final : juce::LookAndFeel_V4
     {
         Style()
@@ -286,7 +362,7 @@ namespace umbrella::look
     class Plate final : public juce::Component
     {
     public:
-        juce::TextButton before { "As recorded" }, after { "Lined up" }, listen { "Listen" };
+        juce::TextButton before { "As recorded" }, after { "Lined up" }, listen { "Listen" }, trim { "Trim overlap" };
 
         Plate()
         {
@@ -294,12 +370,17 @@ namespace umbrella::look
             after.setToggleState (true, juce::dontSendNotification);
             before.setTooltip ("How the mics heard it: each at its own distance and polarity");
             after.setTooltip ("Moved so that all of them hear it at the same moment, the same way up");
-            for (auto* b : { &before, &after, &listen }) addAndMakeVisible (*b);
+            trim.setClickingTogglesState (true); trim.setToggleState (true, juce::dontSendNotification);
+            trim.setColour (juce::TextButton::buttonOnColourId, yellow); trim.setColour (juce::TextButton::textColourOnId, ink);
+            trim.setTooltip ("Where the mics say the same thing they pile up. This finds those frequencies and brings them down in the blend. Switch it while you listen.");
+            for (auto* b : { &before, &after, &listen, &trim }) addAndMakeVisible (*b);
         }
 
         bool lined() const { return after.getToggleState(); }
+        bool trims() const { return trim.getToggleState(); }
+        const XRay::Curve& trimmed() const { return cut; }   // in dB, as last shown
 
-        void show (std::shared_ptr<const XRay> x, const std::vector<LayerSetting>& s)
+        void show (std::shared_ptr<const XRay> x, const std::vector<LayerSetting>& s, bool twoSides)
         {
             ray = std::move (x); set = s;
             curves.clear(); waves.clear();
@@ -308,10 +389,13 @@ namespace umbrella::look
             on = 0;
             for (auto& q : set) on += q.on ? 1 : 0;
             sum = ray->together (set, true); raw = ray->together (set, false);
+            full = sum;
+            cut.fill (0.0f); if (trims()) cut = ray->pileUp (set, twoSides);
+            for (size_t p = 0; p < sum.size(); ++p) sum[p] += cut[p];
             common = ray->shared (set); who = ray->leaders (set);
             top = -100;
             for (size_t i = 0; i < curves.size(); ++i) if (set[i].on) for (float v : curves[i]) top = std::max (top, v);
-            if (on > 1) for (float v : sum) top = std::max (top, v);
+            if (on > 1) for (float v : full) top = std::max (top, v);
             top = std::ceil ((top + 2) / 6) * 6;
             repaint();
         }
@@ -319,9 +403,10 @@ namespace umbrella::look
         void resized() override
         {
             auto r = getLocalBounds().reduced (16, 14).removeFromTop (26);
-            before.setBounds (r.removeFromLeft (100)); r.removeFromLeft (6);
-            after.setBounds (r.removeFromLeft (80)); r.removeFromLeft (6);
-            listen.setBounds (r.removeFromLeft (70));
+            before.setBounds (r.removeFromLeft (88)); r.removeFromLeft (4);
+            after.setBounds (r.removeFromLeft (68)); r.removeFromLeft (4);
+            trim.setBounds (r.removeFromLeft (92)); r.removeFromLeft (4);
+            listen.setBounds (r.removeFromLeft (58));
         }
         void mouseMove (const juce::MouseEvent& e) override { at = e.getPosition(); repaint(); }
         void mouseExit (const juce::MouseEvent&) override { at = { -1, -1 }; repaint(); }
@@ -347,6 +432,8 @@ namespace umbrella::look
         std::vector<Mono> waves;
         XRay::Curve sum {}, raw {}, common {};
         std::array<int, XRay::kPoints> who {};
+        XRay::Curve full {}, cut {};
+        bool trimming() const { return lined() && on > 1 && *std::min_element (cut.begin(), cut.end()) < -0.5f; }
         int on = 0;
         float top = 0;
         juce::Point<int> at { -1, -1 };
@@ -402,6 +489,7 @@ namespace umbrella::look
             {
                 key ("Shared", 66, [&] (juce::Rectangle<float> b) { hatch (g, b, [&] { juce::Path p; p.addRectangle (b); return p; }()); });
                 key ("Before", 72, [&] (juce::Rectangle<float> b) { const float d[] = { 4, 3 }; g.setColour (glow.withAlpha (0.8f)); g.drawDashedLine ({ b.getX(), b.getCentreY(), b.getRight(), b.getCentreY() }, d, 2, 1.4f); });
+                if (trimming()) key ("Trimmed", 80, [&] (juce::Rectangle<float> b) { g.setColour (yellow.withAlpha (0.55f)); g.fillRect (b); });
                 key ("Together", 84, [&] (juce::Rectangle<float> b) { g.setColour (glow); g.fillRect (b.withSizeKeepingCentre (18, 3)); });
             }
             auto feet = r.removeFromBottom (16);
@@ -437,6 +525,13 @@ namespace umbrella::look
                 const float dash[] = { 5, 4 }; juce::Path d;
                 juce::PathStrokeType (1.4f).createDashedStroke (d, line (raw), dash, 2);
                 g.setColour (glow.withAlpha (0.75f)); g.fillPath (d);
+                if (trimming())   // what was taken out of the sum
+                {
+                    auto p = line (full);
+                    for (int k = XRay::kPoints - 1; k >= 0; --k) p.lineTo (X (k), Y (sum[(size_t) k]));
+                    p.closeSubPath();
+                    g.setColour (yellow.withAlpha (0.55f)); g.fillPath (p);
+                }
                 g.setColour (glow); g.strokePath (line (lined() ? sum : raw), juce::PathStrokeType (2.6f));
 
                 // who is the strongest where
@@ -532,11 +627,13 @@ namespace umbrella::look
             repaint();
         }
         LayerSetting setting() const { return now; }
+        // half the height, for a full plate: the level and no more
+        void setCompact (bool c) { if (c != compact) { compact = c; nudge.setVisible (! c); resized(); repaint(); } }
         void resized() override
         {
-            auto r = getLocalBounds(); r.removeFromTop (3);
+            auto r = getLocalBounds(); r.removeFromTop (compact ? 1 : 3);
             auto a = r.removeFromTop (20); onB.setBounds (a.removeFromRight (40));
-            r.removeFromTop (2);
+            r.removeFromTop (compact ? 0 : 2);
             auto b = r.removeFromTop (21); flip.setBounds (b.removeFromRight (40)); level.setBounds (b.withTrimmedLeft (46).withTrimmedRight (4));
             r.removeFromTop (1);
             nudge.setBounds (r.removeFromTop (21).withTrimmedLeft (46).withTrimmedRight (44));
@@ -544,22 +641,25 @@ namespace umbrella::look
         void paint (juce::Graphics& g) override
         {
             g.setColour (rule); g.fillRect (0, 0, getWidth(), 1);
-            disc (g, { 0, 3.5f, 19, 19 }, index, now.on);
+            const int up = compact ? 2 : 0;
+            disc (g, { 0, 3.5f - (float) up, 19, 19 }, index, now.on);
             g.setColour (now.on ? ink : soft); g.setFont (text (14.5f, true));
             const int w = std::min (getWidth() - 72, (int) std::ceil (juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), name)) + 8);
-            g.drawText (name, 25, 3, w, 20, juce::Justification::centredLeft, true);
-            g.setColour (soft); g.setFont (text (12.5f)); g.drawText (where, 25 + w, 3, getWidth() - 25 - w - 46, 20, juce::Justification::centredLeft, true);
-            g.drawText ("Level", 0, 25, 46, 21, juce::Justification::centredLeft); g.drawText ("Nudge", 0, 47, 46, 21, juce::Justification::centredLeft);
+            g.drawText (name, 25, 3 - up, w, 20, juce::Justification::centredLeft, true);
+            g.setColour (soft); g.setFont (text (12.5f)); g.drawText (where, 25 + w, 3 - up, getWidth() - 25 - w - 46, 20, juce::Justification::centredLeft, true);
+            g.drawText ("Level", 0, compact ? 21 : 25, 46, 21, juce::Justification::centredLeft);
+            if (! compact) g.drawText ("Nudge", 0, 47, 46, 21, juce::Justification::centredLeft);
         }
     private:
         size_t index = 0;
+        bool compact = false;
         juce::String name, where;
         LayerSetting now;
         juce::Slider level, nudge;
         juce::TextButton flip { "Flip" }, onB { "On" };
         void tell()
         {
-            now = { onB.getToggleState(), flip.getToggleState(), nudge.getValue() * kRate / 1000.0, (float) level.getValue() };
+            now.on = onB.getToggleState(); now.flip = flip.getToggleState(); now.nudge = nudge.getValue() * kRate / 1000.0; now.levelDb = (float) level.getValue();
             if (changed) changed();
         }
     };
