@@ -465,7 +465,7 @@ namespace umbrella
             {
                 if (step == Step::train) message = package.name() + " is captured and saved. Train it, then load the .nam here.";
                 else if (step == Step::listen) message = package.name() + ": the capture against the original.";
-                else if (signal == nullptr) message = "First, NAM's test signal: a 27 MB download, once. Everything else happens on this computer.";
+                else if (signal == nullptr) message = "First, NAM's test signal: a 27 MB download, once. After that, capturing needs no internet.";
                 else if (step == Step::source)
                     message = from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? "Turn on your interface in Audio settings first."
                                                        : deviceReady() ? "Plug the output into your gear and your gear into the input, then Check."
