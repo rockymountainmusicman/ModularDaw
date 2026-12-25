@@ -18,10 +18,11 @@ namespace edition
     inline constexpr bool ridgeline = MDAW_EDITION == 2;
     inline constexpr bool umbrella = MDAW_EDITION == 7;
     // one of the desks as a program of its own: it opens on that desk, and its projects stay on it
-    inline constexpr bool singleDesk = MDAW_EDITION >= 3 && MDAW_EDITION <= 6;
+    // (Ridgeline 16 too, since December 25: every desk's own program is that desk alone, so all five work alike)
+    inline constexpr bool singleDesk = MDAW_EDITION >= 2 && MDAW_EDITION <= 6;
     // the console model (GraphiteStrip::Model) the app starts on: Graphite E 0, Albion A 1, Northgate 12 2,
     // Marlow 73 3, Ridgeline 16 4
-    inline constexpr int deskModel = MDAW_EDITION == 2 ? 4 : singleDesk ? MDAW_EDITION - 3 : 0;
+    inline constexpr int deskModel = MDAW_EDITION == 2 ? 4 : singleDesk ? MDAW_EDITION - 3 : 0;   // Ridgeline 16 first, as 2 - 3 would be wrong
 
     // the app's own name, as on its window, folders and messages
     inline const char* name()

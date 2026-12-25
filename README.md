@@ -957,3 +957,4 @@ MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit ye
 - **One home folder**: each desk keeps its sessions, reports and bounces in Documents\Modular DAW\<desk>. Sessions saved before stay where they are and open as ever.
 - **Desktop shortcut**: every installer ticks "Put a shortcut on the desktop" afresh.
 - The Workshop pinned at 0e6e288 (SpaceWheel 0.2.0, Impy's input knob).
+- **Ridgeline 16 is Ridgeline 16 alone**, like the other four desks' own programs: every session opens on it, and its console menu and linked desks are its own. Its 500 lunchbox and slots stay, as part of the desk. All six DAWs are otherwise one program: only the console, tape machine, buses and bus compressor differ.
