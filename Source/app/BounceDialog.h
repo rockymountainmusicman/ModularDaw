@@ -2,20 +2,22 @@
 // The bounce prompt: what to bounce (the whole song or the loop / render area), the file type, bit depth, sample rate
 // and channels (stereo interleaved, both sides summed to one mono file, or left and right as two mono files), and the
 // 3-second tail. Above the button it says what would make the bounce silent or not what you hear: muted tracks, a
-// master fader all the way down, an area with no takes in it.
+// master fader all the way down, an area with no takes in it. When NAMs are on their light version it says so, with a
+// tick to go back to the full ones (LightNams.h).
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Render.h"
 
 class BounceDialog final : public juce::Component
 {
 public:
-    struct Choice { bool area = false; bool tail = true; BounceFormat format; };
+    struct Choice { bool area = false; bool tail = true; BounceFormat format; bool fullNams = false; };
     std::function<void (const Choice&)> onBounce;
     std::function<void()> onCancel;
 
-    // hasArea: a loop / render area is set; warnings: what the check found, one per line (empty: nothing)
-    BounceDialog (const Choice& start, bool hasArea, double sessionRate, std::function<juce::StringArray (bool area)> check)
-        : choice (start), rateNow (sessionRate), checker (std::move (check))
+    // hasArea: a loop / render area is set; check: what it found, one per line (empty: nothing); lightNams: the warning
+    // that NAMs are on their light version (empty: none are)
+    BounceDialog (const Choice& start, bool hasArea, double sessionRate, std::function<juce::StringArray (bool area)> check, const juce::String& lightNams = {})
+        : choice (start), rateNow (sessionRate), checker (std::move (check)), namH (lightNams.isEmpty() ? 0 : 92)
     {
         auto label = [this] (juce::Label& l, const juce::String& t) { l.setText (t, juce::dontSendNotification); l.setColour (juce::Label::textColourId, juce::Colour (0xffc9ced4)); addAndMakeVisible (l); };
         label (rangeL, "Bounce"); label (typeL, "File type"); label (bitsL, "Bit depth"); label (rateL, "Sample rate"); label (chanL, "Channels");
@@ -66,11 +68,31 @@ public:
         cancel.onClick = [this] { if (onCancel) onCancel(); };
         addAndMakeVisible (go); addAndMakeVisible (cancel);
         bits.setSelectedId (choice.format.bitsFor() == 32 ? 32 : choice.format.bitsFor(), juce::dontSendNotification);
-        setSize (560, 420);
+        choice.fullNams = false;           // asked every time
+        if (namH > 0)
+        {
+            namL.setText (lightNams, juce::dontSendNotification);
+            namL.setColour (juce::Label::textColourId, juce::Colour (0xfff1e4c3));
+            namL.setJustificationType (juce::Justification::centredLeft);
+            namL.setMinimumHorizontalScale (0.8f);
+            namB.setButtonText ("Go back to the full NAM now, for this bounce");
+            namB.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffffc46b));
+            namB.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xffffc46b));
+            namB.setColour (juce::ToggleButton::tickDisabledColourId, juce::Colour (0xffc9a45c));
+            addAndMakeVisible (namL); addAndMakeVisible (namB);
+        }
+        setSize (560, 420 + namH);
         update();
     }
 
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff24272b)); }
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff24272b));
+        if (namH == 0) return;
+        const auto b = namBox.toFloat();   // a brass-edged notice
+        g.setColour (juce::Colour (0xff33291b)); g.fillRoundedRectangle (b, 5.0f);
+        g.setColour (juce::Colour (0xffc9a45c)); g.drawRoundedRectangle (b.reduced (0.75f), 5.0f, 1.5f);
+    }
 
     void resized() override
     {
@@ -86,6 +108,13 @@ public:
         cancel.setBounds (bottom.removeFromRight (100)); bottom.removeFromRight (8); go.setBounds (bottom.removeFromRight (120));
         summary.setBounds (bottom);
         r.removeFromBottom (6);
+        if (namH > 0)
+        {
+            namBox = r.removeFromBottom (namH - 6);
+            auto n = namBox.reduced (8, 5);
+            namB.setBounds (n.removeFromBottom (28)); namL.setBounds (n);
+            r.removeFromBottom (6);
+        }
         warn.setBounds (r);
     }
 
@@ -93,6 +122,10 @@ private:
     Choice choice;
     double rateNow;
     std::function<juce::StringArray (bool)> checker;
+    int namH;                              // the light NAM notice's room, 0 without one
+    juce::Rectangle<int> namBox;
+    juce::Label namL;
+    juce::ToggleButton namB;
     juce::Label rangeL, typeL, bitsL, rateL, chanL, warn, summary;
     juce::ComboBox range, type, bits, rate, chans, kbps;
     juce::ToggleButton tailB;
@@ -104,6 +137,7 @@ private:
     {
         choice.area = range.getSelectedId() == 2;
         choice.tail = tailB.getToggleState();
+        choice.fullNams = namB.getToggleState();
         const int t = type.getSelectedId();
         choice.format.kind = t == 2 ? BounceFormat::aiff24 : t == 3 ? BounceFormat::flac24 : t == 4 ? BounceFormat::mp3 : BounceFormat::wav24;
         choice.format.bits = bits.getSelectedId() > 0 ? bits.getSelectedId() : 24;
@@ -120,7 +154,7 @@ private:
         const bool mp3 = choice.format.kind == BounceFormat::mp3;
         bits.setVisible (! mp3); kbps.setVisible (mp3);
         for (int i = 0; i < 5; ++i) { tagL[i].setVisible (mp3); tagE[i].setVisible (mp3); }
-        if (getHeight() > 0) setSize (560, mp3 ? 420 + 5 * 29 : 420);
+        if (getHeight() > 0) setSize (560, 420 + namH + (mp3 ? 5 * 29 : 0));
         resized();
         bitsL.setText (mp3 ? "Bit rate" : "Bit depth", juce::dontSendNotification);
         bits.setItemEnabled (32, choice.format.isWav());   // AIFF and FLAC have no float

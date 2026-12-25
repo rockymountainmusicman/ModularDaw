@@ -34,6 +34,7 @@
 #include "LunchboxView.h"
 #include "PerfMonitor.h"
 #include "BounceDialog.h"
+#include "LightNams.h"
 #include "Link.h"
 #include "SongClock.h"
 #include "Welcome.h"
@@ -1362,7 +1363,7 @@ private:
         tracks.addItem ("Takes folder...", press (folderB));
         tracks.addItem ("To duplicate, add or reset a track: click its number on the strip", false, false, [] {});
         mix.addItem ("Bounce...", [this] { bounceMenu(); });
-        mix.addItem ("Bounce stems...", [this] { bounceStems (false); });
+        mix.addItem ("Bounce stems...", [this] { askBounceStems (false); });
         mix.addItem ("Export the song's MIDI...", [this] { exportSongMidi(); });
         mix.addItem ("Automation (AUTO) on", true, automB.getToggleState(), press (automB));
         mix.addItem ("Automation setup...", [this] { showAutoSetup(); });
@@ -1422,8 +1423,8 @@ private:
         m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });
         m.addSeparator();
         m.addItem ("Bounce...", [this] { bounceMenu(); });
-        m.addItem ("Bounce stems...  (each track on its own, the whole song)", [this] { bounceStems (false); });
-        m.addItem ("Bounce stems of the render range...", console.deck.transport.hasArea(), false, [this] { bounceStems (true); });
+        m.addItem ("Bounce stems...  (each track on its own, the whole song)", [this] { askBounceStems (false); });
+        m.addItem ("Bounce stems of the render range...", console.deck.transport.hasArea(), false, [this] { askBounceStems (true); });
         m.addItem ("TheUmbrella (capture gear or plugins as a NAM)...", [this] { showUmbrella(); });
         m.addSeparator();
         m.addItem ("Exit", [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
@@ -2527,7 +2528,7 @@ private:
         reelView = std::make_unique<ReelView> (console.deck);
         reelView->reel().onTogglePlay = [this] { if (rollingOrCounting()) stopTape(); else console.deck.play(); };
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
-        reelView->reel().onBounceArea = [this] { bounce (true); };
+        reelView->reel().onBounceArea = [this] { askLightNams ("Bounce the area", {}, [this] (bool full) { bounce (true, full); }); };
         reelView->reel().onImportAudio = [this] (const juce::StringArray& f, int lane, int64_t at) { importAudio (f, lane, at); };
         reelView->reel().onImportMidi = [this] (const juce::StringArray& f, double beat) { importMidi (f, beat); };
         reelView->reel().onImportAudioAt = [this] (int lane, int64_t at) { chooseAudioToImport (lane, at); };
@@ -3449,6 +3450,17 @@ private:
     void freezeTrack (Console::FreezeRef ref)
     {
         if (render != nullptr) return;
+        const auto replaced = console.target (ref).bypass;
+        auto here = [replaced] (const lightnams::Found& f) { return std::find (replaced.begin(), replaced.end(), static_cast<mdaw::Processor*> (f.rack)) != replaced.end(); };
+        askLightNams ("Freeze", here, [this, ref, here] (bool full)
+        {
+            if (full) for (auto& f : lightnams::find (console)) if (here (f)) f.useFull();
+            freezeNow (ref);
+        });
+    }
+    void freezeNow (Console::FreezeRef ref)
+    {
+        if (render != nullptr) return;
         deviceManager.removeAudioCallback (this);   // the render drives the engine itself
         auto pass = std::make_unique<FreezeRender> (console, ref);
         auto* fr = pass.get();
@@ -3723,12 +3735,13 @@ private:
         BounceDialog::Choice c; c.area = lastBounceArea; c.tail = bounceTail; c.format = bounceFormat;
         if (c.format.tags.title.isEmpty()) c.format.tags.title = bounceFolder().getParentDirectory().getFileName();   // the song's name
         if (c.format.tags.year.isEmpty()) c.format.tags.year = juce::String (juce::Time::getCurrentTime().getYear());
-        auto* d = new BounceDialog (c, console.deck.transport.hasArea(), console.deck.transport.sampleRate.load(), [this] (bool area) { return bounceCheck (area); });
+        auto* d = new BounceDialog (c, console.deck.transport.hasArea(), console.deck.transport.sampleRate.load(), [this] (bool area) { return bounceCheck (area); },
+                                    lightnams::warning (lightnams::find (console)));
         d->onBounce = [this] (const BounceDialog::Choice& ch)
         {
             bounceFormat = ch.format; bounceTail = ch.tail; lastBounceArea = ch.area;
             saveBounceFormat();
-            juce::MessageManager::callAsync ([this, area = ch.area] { bounceWindow.reset(); bounce (area); });
+            juce::MessageManager::callAsync ([this, area = ch.area, full = ch.fullNams] { bounceWindow.reset(); bounce (area, full); });
         };
         d->onCancel = [this] { juce::MessageManager::callAsync ([this] { bounceWindow.reset(); }); };
         struct Win final : juce::DialogWindow
@@ -3744,6 +3757,20 @@ private:
         w->centreAroundComponent (this, d->getWidth(), d->getHeight());
         w->setVisible (true);
         bounceWindow = std::move (w);
+    }
+
+    // Before anything is rendered other than from the bounce prompt: when NAMs are on their light version it says so and
+    // offers the full ones, then goes on (full: they were asked for). only: just the NAMs of what is rendered.
+    void askLightNams (const juce::String& title, std::function<bool (const lightnams::Found&)> only, std::function<void (bool full)> then)
+    {
+        auto found = lightnams::find (console);
+        if (only) found.erase (std::remove_if (found.begin(), found.end(), [&] (const lightnams::Found& f) { return ! only (f); }), found.end());
+        if (found.empty()) { then (false); return; }
+        auto* w = new juce::AlertWindow (title, lightnams::warning (found) + "\n\nIf you want the full NAM, now is a good time to go back to it.", juce::MessageBoxIconType::WarningIcon);
+        w->addButton ("Use the full NAM", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Stay on light", 2);
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([then] (int result) { if (result != 0) then (result == 1); }), true);
     }
 
     // what would make a bounce silent, or not what plays: one line each
@@ -4124,7 +4151,7 @@ private:
     // unless you agree to replace it in the dialog.
     std::unique_ptr<juce::FileChooser> bounceChooser;
     static juce::File lastBounceDirFile() { return stateFile().getSiblingFile ("bounce-folder.txt"); }
-    void bounce (bool area)
+    void bounce (bool area, bool fullNams = false)   // fullNams: every NAM goes back to its full version first
     {
         if (render != nullptr || bounceChooser != nullptr) return;
         if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
@@ -4139,7 +4166,7 @@ private:
         bounceChooser = std::make_unique<juce::FileChooser> ("Bounce: name it and choose where it goes (" + bounceFormat.describe (console.deck.transport.sampleRate.load()) + ")",
                                                              dir.getChildFile (suggested + ext), "*" + ext);
         bounceChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-            [this, area, ext] (const juce::FileChooser& fc)
+            [this, area, fullNams, ext] (const juce::FileChooser& fc)
             {
                 auto f = fc.getResult();
                 juce::MessageManager::callAsync ([this] { bounceChooser.reset(); });
@@ -4147,6 +4174,7 @@ private:
                 if (! f.hasFileExtension (ext)) f = f.withFileExtension (ext);
                 lastBounceDirFile().getParentDirectory().createDirectory();
                 lastBounceDirFile().replaceWithText (f.getParentDirectory().getFullPathName());
+                if (fullNams) lightnams::useFull (lightnams::find (console));
                 bounceTo (area, f);
             });
     }
@@ -4166,7 +4194,14 @@ private:
     };
     std::unique_ptr<StemJob> stems;
 
-    void bounceStems (bool area)
+    void askBounceStems (bool area)
+    {
+        if (render != nullptr || bounceChooser != nullptr || stems != nullptr) return;
+        if (console.deck.isRolling()) { info ("Bounce stems", "Stop the tape first."); return; }
+        askLightNams ("Bounce stems", {}, [this, area] (bool full) { bounceStems (area, full); });
+    }
+
+    void bounceStems (bool area, bool fullNams)
     {
         if (render != nullptr || bounceChooser != nullptr || stems != nullptr) return;
         if (console.deck.isRolling()) { info ("Bounce stems", "Stop the tape first."); return; }
@@ -4196,7 +4231,7 @@ private:
         bounceChooser = std::make_unique<juce::FileChooser> ("Bounce stems: name the folder they go in (" + juce::String ((int) stems->tracks.size()) + " tracks, "
                                                              + bounceFormat.describe (console.deck.transport.sampleRate.load()) + ")", suggested);
         bounceChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-            [this] (const juce::FileChooser& fc)
+            [this, fullNams] (const juce::FileChooser& fc)
             {
                 auto f = fc.getResult();
                 juce::MessageManager::callAsync ([this] { bounceChooser.reset(); });
@@ -4204,6 +4239,7 @@ private:
                 if (f.existsAsFile()) f = f.getSiblingFile (f.getFileNameWithoutExtension());
                 if (! f.createDirectory()) { info ("Bounce stems", "Could not make the folder " + f.getFullPathName()); stems.reset(); return; }
                 stems->dir = f;
+                if (fullNams) lightnams::useFull (lightnams::find (console));
                 juce::MessageManager::callAsync ([this] { nextStem(); });
             });
     }

@@ -15,6 +15,8 @@
 #include "app/Groove.h"
 #include "app/WaveEditor.h"
 #include "app/WorkshopUnit.h"
+#include "app/LightNams.h"
+#include "app/BounceDialog.h"
 #include "app/ReelView.h"
 #include "app/ConvertRate.h"
 #include <cstdio>
@@ -2824,6 +2826,74 @@ static void convertSession()
     std::printf ("convert session ok\n");
 }
 
+// NAMs left on their light version: found wherever they are, named in the bounce prompt, and all put back by its tick
+static void lightNamWarning()
+{
+    Console c;
+    c.engine.prepare (48000.0, 256);
+    CHECK (lightnams::find (c).empty() && lightnams::warning ({}).isEmpty(), "a console with no NAMs has nothing to warn of");
+
+    const juce::File model (MDAW_NAM_EXAMPLE);
+    juce::String err;
+    auto nam = [&] { return std::make_shared<NamUnit> (NamUnit::open (model, err), model); };
+    auto a = nam(), b = nam(), off = nam(), whole = nam();
+    auto& chans = c.sections[0].channels;
+    chans[0].label = "Guitar"; chans[0].rack->set (0, a);
+    chans[1].rack->set (1, off);
+    chans[2].rack->set (0, whole);
+    c.masterRack->set (0, b);
+    auto shop = std::make_shared<WorkshopUnit>();
+    chans[3].rack->set (0, shop);
+    EffectType t;
+    const int at = effectFromId ("nam", t) ? shop->workshop().addEffect (2, t) : -1;
+    CHECK (at >= 0, "the Workshop should take a NAM Input");
+    if (at < 0) return;
+    juce::AudioParameterChoice* inShop = nullptr;
+    for (auto* p : shop->workshop().getSlotProcessor (2, at)->getParameters())
+        if (auto* v = dynamic_cast<juce::AudioParameterChoice*> (p); v != nullptr && v->paramID == "version") inShop = v;
+    CHECK (inShop != nullptr, "the NAM Input should have its Version");
+    if (inShop == nullptr) return;
+    CHECK (lightnams::find (c).empty(), "on Full there is nothing to warn of");
+
+    a->version = (float) lightnam::light; b->version = (float) lightnam::coded;
+    off->version = (float) lightnam::light; off->bypassed = true;
+    *inShop = (int) lightnam::light;
+    const auto found = lightnams::find (c);
+    const auto says = lightnams::warning (found);
+    CHECK (found.size() == 3, "three are on a light version and heard, not %d", (int) found.size());
+    CHECK (says.contains ("3 NAMs") && says.contains ("Guitar") && says.contains ("Tracks 4") && says.contains ("the master") && ! says.contains ("Tracks 2"), "it should say where: %s", says.toRawUTF8());
+
+    auto prompt = [] (const juce::String& warning, bool tick, const char* png)
+    {
+        BounceDialog d ({}, false, 48000.0, [] (bool) { return juce::StringArray(); }, warning);
+        BounceDialog::Choice got;
+        d.onBounce = [&] (const BounceDialog::Choice& ch) { got = ch; };
+        juce::Button *full = nullptr, *go = nullptr;
+        for (auto* k : d.getChildren())
+            if (auto* btn = dynamic_cast<juce::Button*> (k))
+            {
+                if (btn->getButtonText().contains ("full NAM")) full = btn;
+                if (btn->getButtonText() == "Bounce...") go = btn;
+            }
+        CHECK ((full != nullptr) == warning.isNotEmpty(), "the tick should be there only with a warning");
+        if (full != nullptr) { CHECK (! full->getToggleState(), "the tick is yours to make"); full->setToggleState (tick, juce::dontSendNotification); }
+        if (const auto f = juce::SystemStats::getEnvironmentVariable (png, {}); f.isNotEmpty())
+        {
+            juce::File (f).deleteFile();
+            juce::FileOutputStream os { juce::File (f) };
+            juce::PNGImageFormat().writeImageToStream (d.createComponentSnapshot (d.getLocalBounds(), true, 2.0f), os);
+        }
+        go->onClick();
+        return got.fullNams;
+    };
+    CHECK (! prompt ({}, false, "-"), "no warning, no change");
+    CHECK (! prompt (says, false, "MDAW_BOUNCE_PNG"), "left unticked they stay light");
+    CHECK (prompt (says, true, "-"), "ticked, the full ones are asked for");
+    lightnams::useFull (found);
+    CHECK (lightnams::find (c).empty() && a->version.load() == 0.0f && b->version.load() == 0.0f && inShop->getIndex() == 0, "all are back on Full");
+    CHECK (off->version.load() == (float) lightnam::light, "a bypassed one is left as it is");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -2953,6 +3023,7 @@ int main()
     linkedDesks();
     songClock();
     soloEverywhere();
+    lightNamWarning();
     std::printf (fails ? "SessionTest FAILED (%d)\n" : "SessionTest passed\n", fails);
     return fails ? 1 : 0;
 }
