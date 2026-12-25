@@ -27,7 +27,6 @@ namespace umbrella
         struct Track { juce::String name; InsertRack* rack; };
         std::function<std::vector<Track>()> tracks;
         std::function<void()> stopTape;
-        std::function<void()> audioSettings;   // TheUmbrella on its own opens them from its panel; in the DAW they are on the console
 
         View (InsertHost& h, juce::AudioDeviceManager& d, DevicePass& p) : host (h), devices (d), io (p)
         {
@@ -112,9 +111,6 @@ namespace umbrella
             copyB.setTooltip ("Copies a track's inserts with their settings. The track itself isn't touched.");
             copyB.onClick = [this] { copyMenu(); };
             addChildComponent (copyB);
-            settingsB.setTooltip ("Your interface, its inputs and outputs, and the buffer size");
-            settingsB.onClick = [this] { if (audioSettings) audioSettings(); };
-            addChildComponent (settingsB);
             rights.setTooltip ("Some amp plugins don't allow captures of them to be made or shared. Check their license.");
             rights.onClick = [this] { refresh(); };
             addChildComponent (rights);
@@ -462,10 +458,9 @@ namespace umbrella
             for (auto& m : mics) { m.name.setVisible (out); m.input.setVisible (out); }
             signalB.setVisible (daw); ringB.setVisible (out || daw); ringC.setVisible (out && ringOn);
             for (auto& b : slots) b.setVisible (plug);
-            copyB.setVisible (plug && ! edition::umbrella); settingsB.setVisible (edition::umbrella); rights.setVisible (plug);
+            copyB.setVisible (plug && ! edition::umbrella); rights.setVisible (plug);
             if (out)
             {
-                settingsB.setBounds (l.withHeight (22).removeFromRight (124).translated (0, -6));
                 l.removeFromTop (18); sendC.setBounds (l.removeFromTop (28)); l.removeFromTop (6);
                 l.removeFromTop (18); sendDb.setBounds (l.removeFromTop (24)); l.removeFromTop (6);
                 l.removeFromTop (18);
@@ -485,14 +480,13 @@ namespace umbrella
                 l.removeFromTop (4);
                 signalB.setBounds (l.removeFromTop (30)); l.removeFromTop (12);
                 dawSteps = l.removeFromTop (178); l.removeFromTop (4);
-                auto row = l.removeFromTop (26);
-                ringB.setBounds (row.removeFromLeft (108)); settingsB.setBounds (row.removeFromRight (124));
+                ringB.setBounds (l.removeFromTop (26).removeFromLeft (108));
             }
             else
             {
                 for (auto& b : slots) { b.setBounds (l.removeFromTop (27)); l.removeFromTop (4); }
                 l.removeFromTop (4);
-                (edition::umbrella ? settingsB : copyB).setBounds (l.removeFromTop (28)); l.removeFromTop (6);
+                if (! edition::umbrella) { copyB.setBounds (l.removeFromTop (28)); l.removeFromTop (6); }
                 rights.setBounds (l.removeFromTop (24).translated (-3, 0));
             }
             l.removeFromTop (6);
@@ -577,7 +571,7 @@ namespace umbrella
 
         std::array<juce::TextButton, 3> makeB { juce::TextButton ("NAM"), juce::TextButton ("Cabinet IR"), juce::TextButton ("Reverb IR") };
         juce::TextButton templatesB { "Templates..." };
-        juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, dawB { "From a DAW" }, signalB { "Save the signal..." }, copyB { "Copy from a track..." }, settingsB { "Audio settings..." }, mainB, otherB,
+        juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, dawB { "From a DAW" }, signalB { "Save the signal..." }, copyB { "Copy from a track..." }, mainB, otherB,
                          colabB { "Open Google Colab" }, filesB { "Show the files" }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
         struct Mic { juce::ComboBox name, input; juce::Rectangle<int> disc; };
