@@ -153,8 +153,13 @@ namespace mdaw
         //                frequencies on every band, a high and a low Q on both mids, shelves that can switch to a peak,
         //                a stepped 18 dB/oct high-pass, transformer weight a touch lighter than the Marlow's, no dynamics
         //                (a working name; Umberto picks the real one)
-        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3, ridgeline16 = 4, hartwell80 = 5 };
-        static constexpr int kModels = 6;
+        //   Cumberland 57  an American tube desk of the 1950s, in the style of the broadcast desks that studios recorded
+        //                on: no filters and no mids, only a Low and a High shelf (8 dB either way, full at 50 Hz and
+        //                12 kHz, in 2 dB steps), single-ended tube stages that add a round second harmonic, transformers
+        //                that ease off at both ends, and a Push key that drives the tubes harder at the same loudness.
+        //                Its bus limiter is TubeLimiter.h
+        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3, ridgeline16 = 4, hartwell80 = 5, cumberland57 = 6 };
+        static constexpr int kModels = 7;
         std::atomic<int> model { graphiteE };
 
         // the stepped switch positions of the models that have them
@@ -173,6 +178,7 @@ namespace mdaw
         static constexpr std::array<float, 3> kHartHfHz { 10000, 12000, 16000 };
         static constexpr std::array<float, 4> kHartHpfHz { 45, 70, 160, 360 };
         static float hartStep (float db) { return std::clamp (2.0f * std::round (db / 2.0f), -16.0f, 16.0f); }   // 2 dB detents
+        static float cumbStep (float db) { return std::clamp (2.0f * std::round (db / 2.0f), -8.0f, 8.0f); }      // 2 dB detents, 8 dB at most
         template <size_t N> static float nearest (const std::array<float, N>& a, float v)
         {
             float best = a[0];
@@ -182,6 +188,7 @@ namespace mdaw
         // whether this model has the part at all (the panel hides what it doesn't have)
         static bool hasDynamics (int m) { return m == graphiteE || m == northgate12; }
         static bool hasGate (int m) { return m == graphiteE; }
+        static bool hasFilters (int m) { return m != cumberland57; }
 
         // input
         std::atomic<float> inputDb { 0.0f };            // -20 .. +20
@@ -209,7 +216,7 @@ namespace mdaw
         std::atomic<float> hmfDb { 0 }, hmfHz { 3000 }, hmfQ { 1.0f };   // 600 .. 7k
         std::atomic<float> hfDb { 0 }, hfHz { 10000 };   // 1.5k .. 16k
         std::atomic<bool>  hfBell { false };
-        std::atomic<bool>  weight { false };            // Ridgeline: the input transformer's extra weight and push
+        std::atomic<bool>  weight { false };            // Ridgeline: the input transformer's extra weight and push. Cumberland: its Push key
 
         // meters
         std::atomic<float> compGrDb { 0.0f }, gateGrDb { 0.0f };
@@ -265,10 +272,18 @@ namespace mdaw
             // console drive: a gentle curve that only shows near full scale (drive (x, k)), alias-suppressed
             const bool heavy = m == ridgeline16 && weight.load();
             const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? 0.14f : m == hartwell80 ? 0.13f
-                          : m == ridgeline16 ? (heavy ? 0.2f : 0.13f)
+                          : m == ridgeline16 ? (heavy ? 0.2f : 0.13f) : m == cumberland57 ? 0.15f
                           : voicing.load() == hard ? 0.10f : 0.06f;
             for (auto* d : { &driveL, &driveR })
                 if (d->curve.k != (double) k) { d->curve.k = k; d->curveChanged(); }
+            const bool tubes = m == cumberland57;
+            const float push0 = push, push1 = weight.load() ? kPush : 1.0f;
+            if (tubes)                                  // Push: more level into the tubes, taken off again after them
+            {
+                push = push1;
+                if (push0 != 1.0f || push1 != 1.0f)
+                    for (int i = 0; i < n; ++i) { const float g = ramp (push0, push1, i, n); l[i] *= g; r[i] *= g; }
+            }
             for (int i = 0; i < n; ++i)
             {
                 l[i] += (float) driveL.process (l[i]);
@@ -277,12 +292,19 @@ namespace mdaw
             // the transformer models: a little even-harmonic lean (with its DC taken out) and their fixed tone
             if (m != graphiteE)
             {
-                const float a = m == marlow73 ? 0.07f : m == hartwell80 ? 0.055f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f) : 0.015f;
+                const float a = m == marlow73 ? 0.07f : m == hartwell80 ? 0.055f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f)
+                              : tubes ? 0.085f : 0.015f;
                 for (int i = 0; i < n; ++i)
                 {
                     const float yl = l[i] + a * l[i] * l[i], yr = r[i] + a * r[i] * r[i];
                     dcL += (yl - dcL) * dcCoef; dcR += (yr - dcR) * dcCoef;
                     l[i] = yl - dcL; r[i] = yr - dcR;
+                }
+                if (tubes)
+                {
+                    if (push0 != 1.0f || push1 != 1.0f)
+                        for (int i = 0; i < n; ++i) { const float g = 1.0f / ramp (push0, push1, i, n); l[i] *= g; r[i] *= g; }
+                    tubeTop.run (l, r, n);
                 }
                 tone.run (l, r, n);
                 if (heavy) weightTone.run (l, r, n);
@@ -299,6 +321,10 @@ namespace mdaw
         int lastModel = -1;
         Biquad tone;                      // a model's fixed colour: Marlow's low bump, Albion's air, Northgate's softer top
         Biquad weightTone;                // Ridgeline's Weight: a firmer low end from the input transformer
+        Biquad tubeTop;                   // Cumberland's output transformer easing off at the top (tone is its bottom end)
+        static constexpr float kPush = 2.0f;                 // Cumberland's Push: 6 dB more into the tubes
+        float push = 1.0f;
+        static float ramp (float a, float b, int i, int n) { return a + (b - a) * (float) (i + 1) / (float) n; }
         float dcL = 0, dcR = 0, dcCoef = 0.0007f;
 
         void setTone (int m)
@@ -310,7 +336,11 @@ namespace mdaw
             else if (m == northgate12) tone.lowPass (sr, std::min (19000.0, sr * 0.45), 0.6);
             else if (m == ridgeline16) tone.lowShelf (sr, 90.0, 0.8, 0.4);   // a touch of punch low down
             else if (m == hartwell80) tone.lowShelf (sr, 55.0, 0.8, 0.5);    // weight from its transformers, lighter than the Marlow's
+            else if (m == cumberland57) tone.highPass (sr, 18.0, 0.8);
             else tone.setIdentity();
+            tubeTop.reset();
+            tubeTop.lowPass (sr, std::min (20500.0, sr * 0.45), 0.6);
+            push = weight.load() ? kPush : 1.0f;
             weightTone.reset();
             weightTone.lowShelf (sr, 60.0, 0.9, 1.6);
         }
@@ -339,8 +369,8 @@ namespace mdaw
             if (v != lastVoicing || lb != lastLfBell || hb != lastHfBell) { moved = true; lastVoicing = v; lastLfBell = lb; lastHfBell = hb; }
 
             const int m = std::clamp (model.load(), 0, kModels - 1);
-            float hpf = hpfHz.load();
-            const float lpf = lpfHz.load();
+            float hpf = hasFilters (m) ? hpfHz.load() : 0.0f;   // a filter set on another desk is not heard on one without filters
+            const float lpf = hasFilters (m) ? lpfHz.load() : 0.0f;
             if (m == marlow73 && hpf > 0) hpf = nearest (kMarlowHpfHz, hpf);
             if (m == ridgeline16 && hpf > 0) hpf = nearest (kRidgeHpfHz, hpf);
             if (m == hartwell80 && hpf > 0) hpf = nearest (kHartHpfHz, hpf);
@@ -374,6 +404,10 @@ namespace mdaw
             {
                 lfF = nearest (kHartLfHz, lfF); lmfF = nearest (kHartLmfHz, lmfF); hmfF = nearest (kHartHmfHz, hmfF); hfF = nearest (kHartHfHz, hfF);
                 lfG = hartStep (lfG); lmfG = hartStep (lmfG); hmfG = hartStep (hmfG); hfG = hartStep (hfG);
+            }
+            else if (m == cumberland57)
+            {
+                lfG = cumbStep (lfG); hfG = cumbStep (hfG); lmfG = hmfG = 0;
             }
             else if (m == albionA)
             {
@@ -423,6 +457,13 @@ namespace mdaw
                 hmf.bell (sr, clampF (sHmfHz.value), hmHi ? 1.8 : 0.7, sHmfDb.value);
                 if (hfBell.load()) hf.bell (sr, clampF (sHfHz.value), 0.8, sHfDb.value);
                 else               hf.highShelf (sr, clampF (sHfHz.value), 1.0, sHfDb.value);
+                return;
+            }
+            if (m == cumberland57)   // two broad shelves at fixed places, all of their lift or cut reached by 50 Hz and 12 kHz
+            {
+                lf.lowShelf (sr, 115.0, 0.9, sLfDb.value);
+                lmf.setIdentity(); hmf.setIdentity();
+                hf.highShelf (sr, 5000.0, 0.9, sHfDb.value);
                 return;
             }
             if (m == marlow73)   // inductor-style: the shelf dips just before it lifts, the mid widens as it boosts

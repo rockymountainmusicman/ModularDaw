@@ -15,6 +15,7 @@
 #include "engine/ConsoleModules.h"
 #include "engine/GraphiteE.h"
 #include "engine/RidgeBusComp.h"
+#include "engine/TubeLimiter.h"
 #include "engine/Metronome.h"
 #include "TapeDeck.h"
 #include "Freeze.h"
@@ -100,6 +101,7 @@ struct Console
         for (auto& sec : sections) for (auto& ch : sec.channels) ch.strip->model = model;
         for (auto& b : buses) b.strip->model = model;
         for (auto& t : instruments) t.strip->model = model;
+        tubeComp->fitted = hasTubeComp (model);
     }
     std::array<Outboard, kLunchSlots> lunchbox;
 
@@ -133,6 +135,10 @@ struct Console
     std::shared_ptr<mdaw::RidgeBusComp> ridgeComp = std::make_shared<mdaw::RidgeBusComp>();
     mdaw::Metronome click;   // the click track: monitors only, never in a bounce (Metronome.h)
     int ridgeCompNode = -1;
+    // Cumberland 57's tube limiter: only that desk has it, so on the others it passes the mix untouched whatever its switch says
+    std::shared_ptr<mdaw::TubeLimiter> tubeComp = std::make_shared<mdaw::TubeLimiter>();
+    static bool hasTubeComp (int m) { return m == mdaw::GraphiteStrip::cumberland57; }
+    int tubeCompNode = -1;
     std::shared_ptr<InsertRack> masterRack = std::make_shared<InsertRack>();   // the master's plugin (slot 0), after the bus comp
     int mixSum = -1, busCompNode = -1, masterRackNode = -1, masterNode = -1, insertPair = -1, mults = 2;
 
@@ -158,7 +164,10 @@ struct Console
         masterNode = engine.add (master, "Master");
         g.connect ({ { mixSum, 0 }, { busCompNode, 0 } });
         ridgeCompNode = engine.add (ridgeComp, "Ridgeline bus comp");
-        g.connect ({ { busCompNode, 0 }, { ridgeCompNode, 0 } });
+        tubeComp->fitted = hasTubeComp (model);
+        tubeCompNode = engine.add (tubeComp, "Tube limiter");
+        g.connect ({ { busCompNode, 0 }, { tubeCompNode, 0 } });
+        g.connect ({ { tubeCompNode, 0 }, { ridgeCompNode, 0 } });
         g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
         g.connect ({ { masterNode, 0 }, { engine.outputNode(), 0 } });
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });

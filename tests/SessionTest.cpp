@@ -2424,6 +2424,7 @@ int main()
         c.deck.split (*ch.tape, t.get(), 21000);
         c.deck.setFades (*ch.tape, ch.tape->takes->takes[1].get(), 0, 2400);
         c.busComp->in = true; c.busComp->ratio = 2; c.master->faderDb = -2.0f;
+        c.tubeComp->in = true; c.tubeComp->inputDb = 6.0f; c.tubeComp->limit = true; c.tubeComp->dual = false;
         c.ridgeComp->in = true; c.ridgeComp->thrust = 2; c.ridgeComp->feedback = true; c.ridgeComp->link = 0.4f;
         c.deck.recordBits = 24;
         ch.sends->levelDb[2] = -6.0f; ch.sends->pre[2] = true;
@@ -2458,6 +2459,16 @@ int main()
             CHECK (takes[1]->start == 21000 && takes[1]->offset == 20000 && takes[1]->length == 28000 && takes[1]->fadeOut == 2400, "right half");
         }
         CHECK (c.busComp->in.load() && c.busComp->ratio.load() == 2 && std::abs (c.master->faderDb.load() + 2.0f) < 1e-4f, "bus comp and master");
+        CHECK (c.tubeComp->in.load() && c.tubeComp->inputDb.load() == 6.0f && c.tubeComp->limit.load() && ! c.tubeComp->dual.load(), "tube limiter saved");
+        CHECK (! c.tubeComp->running(), "the tube limiter works on its own desk only");
+        c.setModel (mdaw::GraphiteStrip::cumberland57); CHECK (c.tubeComp->running(), "and is there on that desk"); c.setModel (mdaw::GraphiteStrip::graphiteE);
+        {   // a song from before it was built opens with it out, whatever the console was doing
+            const auto old = file.getSiblingFile ("before-tube.mdaw");
+            if (auto x = juce::parseXML (file)) { if (auto* t = x->getChildByName ("TubeComp")) x->removeChildElement (t, true); x->writeTo (old); }
+            Console d; InsertHost h2; juce::String e2; juce::StringArray w2;
+            d.engine.prepare (48000.0, 256); d.tubeComp->in = true; d.tubeComp->inputDb = 9.0f;
+            CHECK (session::load (d, h2, old, e2, w2) && ! d.tubeComp->in.load() && d.tubeComp->inputDb.load() == 0.0f, "a song without the tube limiter opens with it out: %s", e2.toRawUTF8());
+        }
         CHECK (c.ridgeComp->in.load() && c.ridgeComp->thrust.load() == 2 && c.ridgeComp->feedback.load() && std::abs (c.ridgeComp->link.load() - 0.4f) < 1e-4f, "Ridgeline bus comp saved");
         CHECK (c.deck.recordBits.load() == 24 && std::abs (c.deck.sessionSampleRate - 48000.0) < 1.0, "recording format and sample rate saved (%d bits, %g Hz)", c.deck.recordBits.load(), c.deck.sessionSampleRate);
         CHECK (c.bay.cords().size() == 2 && c.jackName (c.bay.cords()[0].from) == "tape:9" && c.jackName (c.bay.cords()[0].to) == "in:2", "cord");

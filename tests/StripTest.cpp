@@ -1,6 +1,7 @@
 // Graphite E strip and bus compressor: measured responses against what the controls promise.
 #include "engine/GraphiteE.h"
 #include "engine/RidgeBusComp.h"
+#include "engine/TubeLimiter.h"
 #include "engine/Resampler.h"
 #include <cstdio>
 #include <vector>
@@ -30,8 +31,104 @@ static double run (Processor& p, double hz, float amp, double seconds = 1.5)
     return 20 * std::log10 (std::max (peak, 1e-9f));
 }
 
+// the level (dB, relative to amplitude 1) of one harmonic at p's output
+static double harmonic (Processor& p, double hz, int which, float amp)
+{
+    p.prepare (SR, 256);
+    std::vector<float> il (256), ir (256), ol (256), orr (256);
+    StereoBuf in { il.data(), ir.data() }, out { ol.data(), orr.data() };
+    double c = 0, s = 0; int count = 0;
+    for (int done = 0; done < 2 * (int) SR; done += 256)
+    {
+        for (int i = 0; i < 256; ++i) il[(size_t) i] = ir[(size_t) i] = amp * (float) std::sin (2 * kPi * hz * (done + i) / SR);
+        p.process (&in, &out, 256);
+        for (int i = 0; i < 256; ++i)
+            if (done + i >= (int) SR && count < (int) SR / 2)
+            { const double w = 2 * kPi * hz * which * (done + i) / SR; c += ol[(size_t) i] * std::cos (w); s += ol[(size_t) i] * std::sin (w); ++count; }
+    }
+    return 20 * std::log10 (std::max (1e-9, 2.0 * std::sqrt (c * c + s * s) / count));
+}
+
 int main()
 {
+    {   // Cumberland 57: two shelves of 8 dB at most in 2 dB steps, no filters, second harmonic over third, Push
+        auto make = [] { auto s = std::make_unique<GraphiteStrip>(); s->model = GraphiteStrip::cumberland57; return s; };
+        auto rel = [&] (GraphiteStrip& s, double hz) { return run (s, hz, 0.05f) - run (*make(), hz, 0.05f); };
+        for (double hz : { 40.0, 100.0, 1000.0, 10000.0 })
+        {
+            const double f = run (*make(), hz, 0.05f) - 20 * std::log10 (0.05);
+            CHECK (std::abs (f) < 1.0, "Cumberland flat at %.0f Hz (%.2f)", hz, f);
+        }
+        auto s = make(); s->lfDb = 16; s->hfDb = 16;            // more than it has: stops at 8
+        const double lo = rel (*s, 50), midF = rel (*s, 800), hi = rel (*s, 11900);
+        CHECK (lo > 7.2 && lo < 8.3, "Cumberland Low +8 at 50 Hz (%.2f)", lo);
+        CHECK (hi > 7.2 && hi < 8.3, "Cumberland High +8 at 12 kHz (%.2f)", hi);
+        CHECK (std::abs (midF) < 0.7, "both shelves leave 800 Hz alone (%.2f)", midF);
+        s = make(); s->lfDb = -4.9f;
+        const double cut = rel (*s, 40);
+        CHECK (std::abs (cut + 4.0) < 0.4, "Cumberland Low clicks to -4 (%.2f)", cut);
+        s = make(); s->hpfHz = 300; s->lpfHz = 3000; s->lmfDb = 12; s->hmfDb = 12;
+        for (double hz : { 60.0, 600.0, 3000.0, 9000.0 }) CHECK (std::abs (rel (*s, hz)) < 0.01, "filters and mids set on another desk are not heard at %.0f Hz (%.2f)", hz, rel (*s, hz));
+        s = make();
+        const double h1 = harmonic (*s, 500, 1, 0.5f), h2 = harmonic (*s, 500, 2, 0.5f) - h1, h3 = harmonic (*s, 500, 3, 0.5f) - h1;
+        CHECK (h2 > -40 && h2 < -28 && h3 < h2 - 8, "tubes: the second harmonic leads (2nd %.1f, 3rd %.1f dB)", h2, h3);
+        s = make(); s->weight = true;
+        const double p1 = harmonic (*s, 500, 1, 0.25f), p2 = harmonic (*s, 500, 2, 0.25f) - p1;
+        s = make(); const double q1 = harmonic (*s, 500, 1, 0.25f), q2 = harmonic (*s, 500, 2, 0.25f) - q1;
+        CHECK (p2 - q2 > 4.5 && p2 - q2 < 7.5 && std::abs (p1 - q1) < 0.5, "Push: more harmonics (+%.1f dB), the same loudness (%.2f dB)", p2 - q2, p1 - q1);
+        std::printf ("Cumberland 57: Low %.2f dB at 50 Hz, High %.2f dB at 12 kHz, %.2f at 800 Hz; 2nd %.1f, 3rd %.1f dB; Push +%.1f dB of 2nd\n", lo, hi, midF, h2, h3, p2 - q2);
+    }
+    {   // the tube limiter: untouched when out, 2 to 1, firm on Limit, Single and Dual recovery, no jump at the switch
+        auto make = [] { auto c = std::make_unique<TubeLimiter>(); c->in = true; c->dual = false; return c; };
+        TubeLimiter off;
+        for (float a : { 0.01f, 0.9f }) CHECK (std::abs (run (off, 1000, a) - 20 * std::log10 (a)) < 0.01, "limiter out = untouched");
+        auto elsewhere = make(); elsewhere->fitted = false;
+        CHECK (std::abs (run (*elsewhere, 1000, 0.9f) - 20 * std::log10 (0.9)) < 0.01, "not fitted on this desk = untouched");
+        const double a20 = run (*make(), 1000, 0.25f), a0 = run (*make(), 1000, 1.0f);
+        CHECK (std::abs ((a0 - a20) - 6.0) < 1.2, "2 to 1: 12 dB more in, %.2f dB more out", a0 - a20);
+        auto firm = [&] (float a) { auto c = make(); c->limit = true; return run (*c, 1000, a); };
+        const double f20 = firm (0.25f), f0 = firm (1.0f);
+        CHECK (f0 - f20 > 0.3 && f0 - f20 < 2.5, "Limit: 12 dB more in, %.2f dB more out", f0 - f20);
+        const double low = run (*make(), 1000, 0.03f) - 20 * std::log10 (0.03);
+        CHECK (std::abs (low) < 0.15, "quiet passages pass at unity (%.2f)", low);
+        auto dry = make(); dry->mix = 0.0f; dry->inputDb = 12;
+        CHECK (std::abs (run (*dry, 1000, 0.5f) - 20 * std::log10 (0.5)) < 0.02, "Mix 0 = dry");
+
+        // how much it still holds a second after a loud passage of so many seconds
+        auto held = [] (bool dual, double loud)
+        {
+            TubeLimiter c; c.in = true; c.dual = dual; c.prepare (SR, 256);
+            std::vector<float> l (256), r (256), ol (256), orr (256);
+            StereoBuf in { l.data(), r.data() }, o { ol.data(), orr.data() };
+            const int total = (int) ((loud + 1.0) * SR);
+            for (int d = 0; d < total; d += 256)
+            {
+                for (int i = 0; i < 256; ++i) l[(size_t) i] = r[(size_t) i] = (d + i < loud * SR ? 1.0f : 0.001f) * (float) std::sin (2 * kPi * 440 * (d + i) / SR);
+                c.process (&in, &o, 256);
+            }
+            return (double) c.grDb.load();
+        };
+        const double single = held (false, 2.0), dual = held (true, 2.0), blip = held (true, 0.02);
+        CHECK (single < 1.0 && dual > 2.5 && blip < 1.0, "recovery a second later: Single %.2f, Dual %.2f, Dual after a short peak %.2f dB", single, dual, blip);
+
+        // switching it in and out, Limit and Dual while a tone plays: no step larger than the tone's own
+        TubeLimiter c; c.inputDb = 6; c.prepare (SR, 256);
+        std::vector<float> l (256), r (256), ol (256), orr (256);
+        StereoBuf in { l.data(), r.data() }, o { ol.data(), orr.data() };
+        float before = 0, step = 0;
+        for (int b = 0; b < 600; ++b)
+        {
+            if (b % 40 == 20) c.in = ! c.in.load();
+            if (b % 50 == 0) c.limit = ! c.limit.load();
+            if (b % 70 == 0) c.dual = ! c.dual.load();
+            for (int i = 0; i < 256; ++i) l[(size_t) i] = r[(size_t) i] = 0.3f * (float) std::sin (2 * kPi * 100 * (b * 256 + i) / SR);
+            c.process (&in, &o, 256);
+            for (float v : ol) { step = std::max (step, std::abs (v - before)); before = v; }
+        }
+        CHECK (step < 0.012f, "no click when its switches move (largest step %.4f)", step);
+        std::printf ("tube limiter: 12 dB more in gives %.2f dB (2 to 1), %.2f dB (Limit); a second later Single %.2f, Dual %.2f, short peak %.2f dB; step %.4f\n",
+                     a0 - a20, f0 - f20, single, dual, blip, step);
+    }
     {   // Ridgeline bus comp: ratio and threshold, Thrust, New / Old, Link
         auto make = [] { auto c = std::make_unique<RidgeBusComp>(); c->in = true; c->threshDb = -20; c->ratio = 3; c->knee = 0; return c; };
         auto c = make();

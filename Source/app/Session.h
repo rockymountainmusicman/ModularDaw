@@ -231,6 +231,7 @@ namespace session
         for (auto& u : c.lunchbox) saveInserts (*u.rack, host, dir, *lx->createNewChildElement ("Slot"), live);
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
         c.ridgeComp->visit (Writer { *root.createNewChildElement ("RidgeComp") });
+        c.tubeComp->visit (Writer { *root.createNewChildElement ("TubeComp") });
         c.click.visit (Writer { *root.createNewChildElement ("Click") });
         {
             auto* mx = root.createNewChildElement ("Master");
@@ -524,6 +525,8 @@ namespace session
         }
         if (auto* x = root.getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
         if (auto* x = root.getChildByName ("RidgeComp")) c.ridgeComp->visit (Reader { *x });
+        c.tubeComp->setDefaults();   // songs from before the tube desk have none: it stays out
+        if (auto* x = root.getChildByName ("TubeComp")) c.tubeComp->visit (Reader { *x });
         if (auto* x = root.getChildByName ("Click")) c.click.visit (Reader { *x });
         if (auto* x = root.getChildByName ("Master"))
         {

@@ -19,8 +19,8 @@
 namespace knobart
 {
     // the "knob" property of a slider: 0 (modules and racks) and 3 (bus compressor) are drawn in StripView.h, these are the solid ones
-    enum Style { eSeries = 10, albion = 11, northgate = 12, marlow = 13, ridgeline = 14 };
-    inline bool isSolid (int style) { return style >= eSeries && style <= ridgeline; }
+    enum Style { eSeries = 10, albion = 11, northgate = 12, marlow = 13, ridgeline = 14, cumberland = 15 };
+    inline bool isSolid (int style) { return style >= eSeries && style <= cumberland; }
 
     // where the knob meets the panel inside its square: its centre sits a little low, because the top leans up
     constexpr float kBaseY = 0.09f, kBaseR = 0.90f;   // in halves of the square's side
@@ -106,6 +106,18 @@ namespace knobart
                     }
                     return h;
                 }
+                case cumberland:  // stepped back like a 1930s skyscraper: a wide foot, two ribbed tiers, and a disc on top
+                {
+                    float h = 0.10f * wall (r, 0.86f, 0.90f);
+                    if (r < 0.82f)
+                    {
+                        const float f = r > 0.60f ? 0.030f * flutes (x, y, 28.0f) : 0.0f;
+                        h = std::max (h, 0.42f * wall (r, 0.73f - f, 0.80f - f));
+                    }
+                    if (r < 0.62f) h = std::max (h, 0.72f * wall (r, 0.53f, 0.59f));
+                    if (r < 0.44f) h = r > 0.395f ? 0.68f : 0.92f - 0.30f * r * r;
+                    return h;
+                }
                 case eSeries:     // a flared skirt, a fluted grip and a domed cap in the section's colour
                 default:
                 {
@@ -147,6 +159,14 @@ namespace knobart
                     if (h > 0.3f && line (0.075f, 0.12f, 0.78f)) return { ink, 0.2f, 20.0f };
                     if (h < 0.13f) return { { 0.42f, 0.44f, 0.46f }, 0.9f, 16.0f, 1.0f };
                     return { cap, 0.35f, 18.0f };
+                case cumberland:
+                {
+                    const V3 ivory { 0.86f, 0.77f, 0.56f }, brass { 0.66f, 0.46f, 0.18f };
+                    if (line (0.062f, 0.80f, 0.90f)) return { ivory, 0.25f, 20.0f };
+                    if (r > 0.395f && r < 0.45f) return { brass, 0.9f, 16.0f, 1.0f };      // a brass ring round the disc
+                    if (r < 0.40f) return line (0.055f, 0.06f, 0.36f) ? Material { ink, 0.25f, 20.0f } : Material { cap, 0.7f, 46.0f };
+                    return { { 0.026f, 0.018f, 0.014f }, 0.65f, 34.0f };                    // brown-black bakelite
+                }
                 case eSeries:
                 default:
                     if (h > 0.45f && line (0.078f, 0.12f, 0.90f)) return { r < 0.54f ? ink : white, 0.2f, 20.0f };

@@ -244,7 +244,7 @@ namespace graphite
     };
     inline const Theme& theme (int model)
     {
-        static const std::array<Theme, 6> t { {
+        static const std::array<Theme, 7> t { {
             { "Graphite E", juce::Colour (0xff2e3135), juce::Colour (0xff26292c), juce::Colour (0xff151618), juce::Colour (0xffa9b0b8), juce::Colour (0xff1f2124),
               red, white, grey, green, red, green, blue, brown, yellow, blue, knobart::eSeries, 0.25f },
             { "Albion A", juce::Colour (0xff8a7356), juce::Colour (0xff6e5a42), juce::Colour (0xff3a2d20), juce::Colour (0xfff1e6cf), juce::Colour (0xff4a3a2a),
@@ -264,6 +264,10 @@ namespace graphite
             { "Hartwell 80", juce::Colour (0xff3f4d5c), juce::Colour (0xff334050), juce::Colour (0xff161c22), juce::Colour (0xffe6eaee), juce::Colour (0xff25303b),
               juce::Colour (0xffb02a2a), juce::Colour (0xff7a7f86), grey, green, juce::Colour (0xffb02a2a), juce::Colour (0xff3a63a8), juce::Colour (0xff3a63a8),
               juce::Colour (0xff55595f), juce::Colour (0xff3a3d42), juce::Colour (0xff7a7f86), knobart::marlow, 0.55f },
+            // Cumberland 57: warm umber-grey enamel, cream lettering and brass lines, the knobs coloured by what they do
+            { "Cumberland 57", juce::Colour (0xff756a5c), juce::Colour (0xff554c41), juce::Colour (0xff1d1813), juce::Colour (0xfff6ebcf), juce::Colour (0xff2b241d),
+              juce::Colour (0xffa5281d), juce::Colour (0xff1c1917), grey, green, juce::Colour (0xff2c4f7c), juce::Colour (0xff1c1917), juce::Colour (0xff1c1917),
+              juce::Colour (0xff2f6b46), juce::Colour (0xff1c1917), juce::Colour (0xffd9cba4), knobart::cumberland, 0.35f },
         } };
         return t[(size_t) juce::jlimit (0, (int) t.size() - 1, model)];
     }
@@ -625,6 +629,12 @@ public:
         fader.setTooltip ("Fader (dB)");
         fader.onValueChange = [this] { channel.faderDb = (float) fader.getValue(); };
         addAndMakeVisible (fader);
+        if (model == mdaw::GraphiteStrip::cumberland57)
+        {
+            weightSw = std::make_unique<Switch> ("PUSH", s.weight, juce::Colour (0xffe9a33a),
+                                                 "Push: 6 dB more into the tubes and 6 dB less after them, for a thicker sound at the same loudness");
+            addAndMakeVisible (*weightSw);
+        }
         if (model == mdaw::GraphiteStrip::ridgeline16)
         {
             weightSw = std::make_unique<Switch> ("WEIGHT", s.weight, juce::Colour (0xffd8752f),
@@ -683,6 +693,7 @@ public:
             bg.fillRoundedRectangle (b, 3);
             bg.reduceClipRegion (b.toNearestInt());
             paintWear (bg, b, th.wear, title.getText().hashCode64() + model * 7919);
+            if (model == mdaw::GraphiteStrip::cumberland57) paintBrass (bg, b);
             for (const auto& k : dials) knobart::dropShadow (bg, k);
             bg.setColour (th.edge); bg.drawRoundedRectangle (b, 3, 1);
         }
@@ -838,7 +849,7 @@ private:
         }
         else put (title, row (18));
         if (place) vuArea = {};
-        if (model == mdaw::GraphiteStrip::ridgeline16) { auto v = row (30).reduced (2, 0); if (place) vuArea = v; row (3); }
+        if (model == mdaw::GraphiteStrip::ridgeline16 || model == mdaw::GraphiteStrip::cumberland57) { auto v = row (30).reduced (2, 0); if (place) vuArea = v; row (3); }
 
         {
             // the input gain, the strip's largest knob, with the phase key beside it
@@ -1014,11 +1025,30 @@ private:
             knobs[1]->setTooltip ("High-pass filter, 18 dB/oct, stepped 45, 70, 160, 360 Hz (fully left = out)");
             eqHeader = "4-BAND EQ";
         }
-        if (model == M::northgate12)   // its chunky rotary channel fader
+        else if (model == M::cumberland57)
+        {
+            hideK ({ 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 18 }); hideS ({ 1, 2, 3, 4, 6, 7, 8 });
+            label (0, "INPUT"); label (9, "HIGH"); label (17, "LOW");
+            for (int k : { 9, 17 })
+            {
+                knobs[(size_t) k]->setRange (-8.0, 8.0, 0.0); knobs[(size_t) k]->setDoubleClickReturnValue (true, 0.0);
+                knobs[(size_t) k]->textFn = [] (double v) { return graphite::db (M::cumbStep ((float) v)); };
+            }
+            knobs[9]->setTooltip ("High: a broad shelf, up to 8 dB either way by 12 kHz, in 2 dB steps");
+            knobs[17]->setTooltip ("Low: a broad shelf, up to 8 dB either way by 50 Hz, in 2 dB steps");
+            eqHeader = "EQUALIZER";
+            const juce::Colour trim (0xff8f7446);   // the keys' edges in dull brass
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &sendsOnly, &slotButtons[0], &slotButtons[1], weightSw.get(), &inputB }) c->setColour (juce::ComboBox::outlineColourId, trim);
+            for (auto& s : switches) s->setColour (juce::ComboBox::outlineColourId, trim);
+            for (juce::TextButton* b : { &sendsOnly, static_cast<juce::TextButton*> (weightSw.get()) }) b->setColour (juce::TextButton::buttonColourId, th.header.brighter (0.15f));
+            fader.setColour (juce::Slider::textBoxOutlineColourId, trim);
+            fader.setColour (juce::Slider::textBoxTextColourId, th.ink);
+        }
+        if (model == M::northgate12 || model == M::cumberland57)   // a chunky rotary channel fader
         {
             fader.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-            fader.getProperties().set ("knob", knobart::northgate);
-            fader.setColour (juce::Slider::rotarySliderFillColourId, th.ink);
+            fader.getProperties().set ("knob", th.knobStyle);
+            fader.setColour (juce::Slider::rotarySliderFillColourId, model == M::northgate12 ? th.ink : th.filterCap);
         }
         for (auto& b : switches)
         {
@@ -1051,9 +1081,48 @@ private:
     std::vector<juce::Rectangle<float>> dials;   // the squares the knobs are drawn in, for their shadows and scales
     juce::StringArray knobLabels;
     float level = 0, compGr = 0, gateGr = 0, vuDb = -40.0f;
-    std::unique_ptr<graphite::Switch> weightSw;   // Ridgeline only
+    std::unique_ptr<graphite::Switch> weightSw;   // Ridgeline's Weight, Cumberland's Push
 
-    // Ridgeline's meter bridge: a VU per channel (cream face, black needle, red over 0 VU = -18 dBFS)
+    // Cumberland's trim: a thin brass line down each side of the strip, and one above and below every section's name
+    void paintBrass (juce::Graphics& g, juce::Rectangle<float> b) const
+    {
+        const juce::Colour brass (0xffc79a4b), dark (0x90000000);
+        for (float x : { b.getX() + 1.6f, b.getRight() - 2.6f })
+        {
+            g.setColour (dark);  g.fillRect (x + 0.8f, b.getY() + 3, 0.8f, b.getHeight() - 6);
+            g.setColour (brass.withAlpha (0.75f)); g.fillRect (x, b.getY() + 3, 0.9f, b.getHeight() - 6);
+        }
+        // a sunrise in brass above and below the fader's knob
+        if (fader.isRotary() && ! dials.empty())
+        {
+            const auto knob = dials.back();
+            const auto area = fader.getBounds().toFloat().withTrimmedBottom (20.0f).reduced (3.0f, 6.0f);
+            const auto c = knob.getCentre();
+            juce::Graphics::ScopedSaveState keep (g);
+            g.reduceClipRegion (area.toNearestInt());
+            for (float up : { -1.0f, 1.0f })
+            {
+                const float reach = up < 0 ? c.y - area.getY() : area.getBottom() - c.y, start = knob.getWidth() * 0.5f + 9.0f;
+                if (reach < start + 14.0f) continue;     // no room on a short strip
+                for (int k = -4; k <= 4; ++k)
+                {
+                    const float a = (float) k * 0.105f, len = reach * (1.0f - 0.055f * (float) std::abs (k));
+                    const juce::Point<float> d (std::sin (a), up * std::cos (a));
+                    g.setColour (dark.withMultipliedAlpha (0.6f)); g.drawLine ({ c + d * start + juce::Point<float> (0.8f, 0.8f), c + d * len + juce::Point<float> (0.8f, 0.8f) }, k % 2 == 0 ? 1.4f : 0.7f);
+                    g.setColour (brass.withAlpha (k % 2 == 0 ? 0.70f : 0.45f)); g.drawLine ({ c + d * start, c + d * len }, k % 2 == 0 ? 1.3f : 0.7f);
+                }
+            }
+        }
+        for (const auto& [r, label] : headers)
+        {
+            juce::ignoreUnused (label);
+            const auto f = r.toFloat();
+            g.setColour (brass.withAlpha (0.8f)); g.fillRect (f.getX(), f.getY() - 0.9f, f.getWidth(), 0.8f);
+            g.setColour (brass.withAlpha (0.8f)); g.fillRect (f.getX(), f.getBottom() + 0.2f, f.getWidth(), 0.8f);
+        }
+    }
+
+    // Ridgeline's and Cumberland's meter bridge: a VU per channel (cream face, black needle, red over 0 VU = -18 dBFS)
     void paintVu (juce::Graphics& g) const
     {
         if (vuArea.isEmpty()) return;
