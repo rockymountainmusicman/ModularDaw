@@ -64,14 +64,15 @@ static juce::String say (const Report& r) { juce::StringArray v; for (auto& c : 
 static bool problem (const Report& r, const char* n) { auto* c = r.find (n); return c != nullptr && c->state == Check::problem; }
 
 // ---- the panel, used as a person would, with an interface that isn't there ----
-// the pretend interface: 4 outs, 2 ins, an amp on a cable from output 3 to input 1, 600 samples round trip, running
+// the pretend interface: 4 outs, 4 ins, an amp on a cable from output 3 to input 1, 600 samples round trip. Input 2 is a
+// mic 23 samples further away, input 3 a dark one 62 further and upside down, input 4 a thin one 9 further. It runs
 // many times faster than real time
 struct PretendDevice final : juce::AudioIODevice, juce::Thread
 {
     PretendDevice() : AudioIODevice ("Pretend interface", "Pretend"), Thread ("pretend") {}
     ~PretendDevice() override { close(); }
     juce::StringArray getOutputChannelNames() override { return { "Out 1", "Out 2", "Out 3", "Out 4" }; }
-    juce::StringArray getInputChannelNames() override { return { "In 1", "In 2" }; }
+    juce::StringArray getInputChannelNames() override { return { "In 1", "In 2", "In 3", "In 4" }; }
     juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
     juce::Array<int> getAvailableBufferSizes() override { return { 256 }; }
     int getDefaultBufferSize() override { return 256; }
@@ -86,23 +87,30 @@ struct PretendDevice final : juce::AudioIODevice, juce::Thread
     double getCurrentSampleRate() override { return 48000.0; }
     int getCurrentBitDepth() override { return 24; }
     juce::BigInteger getActiveOutputChannels() const override { return juce::BigInteger (15); }
-    juce::BigInteger getActiveInputChannels() const override { return juce::BigInteger (3); }
+    juce::BigInteger getActiveInputChannels() const override { return juce::BigInteger (15); }
     int getOutputLatencyInSamples() override { return 0; }
     int getInputLatencyInSamples() override { return 0; }
     int getXRunCount() const noexcept override { return 0; }
     void run() override
     {
-        std::vector<std::vector<float>> o (4, std::vector<float> (256)), i (2, std::vector<float> (256));
+        std::vector<std::vector<float>> o (4, std::vector<float> (256)), i (4, std::vector<float> (256));
         float* outs[] = { o[0].data(), o[1].data(), o[2].data(), o[3].data() };
-        const float* ins[] = { i[0].data(), i[1].data() };
+        const float* ins[] = { i[0].data(), i[1].data(), i[2].data(), i[3].data() };
+        std::vector<float> air (128, 0.0f); size_t w2 = 0; float dark = 0, thin = 0, was = 0;
         std::vector<float> cable (600 - 256, 0.0f); size_t w = 0; float lp = 0; juce::Random rng (5);
         for (int k = 0; ! threadShouldExit(); ++k)
         {
-            cb->audioDeviceIOCallbackWithContext (ins, 2, outs, 4, 256, {});
+            cb->audioDeviceIOCallbackWithContext (ins, 4, outs, 4, 256, {});
             for (size_t s = 0; s < 256; ++s)
             {
                 lp += 0.4f * (std::tanh (gain * o[2][s]) - lp);
                 i[0][s] = cable[w]; cable[w] = 0.45f * lp + 1.0e-4f * (rng.nextFloat() * 2 - 1); w = (w + 1) % cable.size();
+                air[w2] = i[0][s];
+                auto far = [&] (size_t n) { return air[(w2 + air.size() - n) % air.size()]; };
+                i[1][s] = 0.8f * far (23);
+                dark += 0.25f * (far (62) - dark); i[2][s] = -0.9f * dark;
+                thin = 0.88f * (thin + far (9) - was); was = far (9); i[3][s] = thin;
+                w2 = (w2 + 1) % air.size();
             }
             if (k % 10 == 0) wait (1);
         }
@@ -161,7 +169,7 @@ static void panel (const juce::File& signal, const juce::File& namFile)
     juce::AudioDeviceManager devices;
     devices.addAudioDeviceType (std::make_unique<PretendType>());
     devices.setCurrentAudioDeviceType ("Pretend", true);
-    devices.initialise (2, 4, nullptr, true, "Pretend interface");
+    devices.initialise (4, 4, nullptr, true, "Pretend interface");
     Router router;
     devices.addAudioCallback (&router);
     check (devices.getCurrentAudioDevice() != nullptr && TestSignal::adopt (signal), "the pretend interface is on and the signal is in place");
@@ -199,6 +207,45 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         check (waitFor (v, "Load the .nam", 200) && Package::all().size() == 2, "the chain is captured and saved");
         for (auto& p : Package::all()) if (p.notes().loadFileAsString().contains ("plugin chain")) namFile.copyFileTo (p.model());
     }
+    if (auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice())) d->gain = 40.0f;
+    {
+        // four mics on the amp
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        const char* names[] { "SM57", "Twin", "Vin Vet", "TLM102" };
+        for (int i = 0; i < 4; ++i) v.setMic (i, names[i], i);
+        press (v, "Check");
+        check (waitFor (v, "Capture", 30) && v.xray() != nullptr && v.xray()->size() == 4, "four mics are checked in one pass");
+        if (auto* x = v.xray())
+            check (std::abs (x->lateness (1) - 23) < 0.1 && std::abs (x->lateness (2) - 62) < 6 && x->fitOf (2).inverted && std::abs (x->lateness (3) - 9) < 6,
+                   "and their distances are read: " + juce::String (x->lateness (1), 2) + ", " + juce::String (x->lateness (2), 2) + ", " + juce::String (x->lateness (3), 2));
+        picture (v, "8 mics checked");
+        press (v, "Capture");
+        check (waitFor (v, "Save the mix", 90), "the four are captured and meet on the X-ray");
+        picture (v, "9 x-ray");
+        for (auto* c : v.getChildren()) if (auto* p = dynamic_cast<look::Plate*> (c))
+        {
+            p->before.setToggleState (true, juce::dontSendNotification); p->before.onClick(); runFor (50);
+            picture (v, "10 as recorded");
+            p->after.setToggleState (true, juce::dontSendNotification); p->after.onClick();
+            p->listen.onClick(); runFor (2500);
+            check (router.io.active(), "the mix can be heard");
+            p->listen.onClick(); runFor (100);
+            check (! router.io.active(), "and stopped");
+        }
+        const auto before = Package::all().size();
+        press (v, "Save the mix");
+        check (waitFor (v, "Load the .nam", 90) && Package::all().size() == before + 1 && Package::all()[0].mics().size() == 4, "the mix and its four mics are saved");
+        picture (v, "11 mix saved");
+        press (v, "New capture");
+        waitFor (v, "Check", 5);
+        // earlier captures, and a .nam, over each other
+        v.addNam (namFile);
+        check (waitFor (v, "Add a layer...", 90) && v.xray() != nullptr && v.xray()->size() == 1, "a .nam goes on the X-ray");
+        v.addRecording ("Four mics", Package::all()[0].recording());
+        check (waitFor (v, "Save the mix", 30) && v.xray()->size() == 2, "and an earlier capture over it");
+        picture (v, "12 captures");
+    }
     {
         // the next day: the earlier capture, trained, from the menu
         View v (host, devices, router.io);
@@ -214,6 +261,118 @@ static void panel (const juce::File& signal, const juce::File& namFile)
     }
     devices.removeAudioCallback (&router);
     devices.closeAudioDevice();
+}
+
+// ---- several mics on one amp ----
+static std::shared_ptr<const Layer> layer (const char* name, const Mono& signal, const Mono& take, int firstDelay)
+{
+    const auto r = analyse (signal, take, From::outboard);
+    auto l = std::make_shared<Layer>();
+    l->name = name; l->audio = r.aligned; l->late = r.delay - firstDelay; l->timed = true;
+    return l;
+}
+// a mic: how far away, how dark, how thin, turned over or not, with its own hiss
+static Mono mic (const Mono& amp, double late, float dark, float thin, bool over, int seed)
+{
+    auto v = shifted (amp, late);
+    juce::Random rng (seed);
+    float lp = 0, hp = 0, prev = 0;
+    for (auto& s : v)
+    {
+        if (dark > 0) { lp += dark * (s - lp); s = lp; }
+        if (thin > 0) { hp = (1 - thin) * (hp + s - prev); prev = s; s = hp; }
+        s = (over ? -0.7f : 0.7f) * s + 2.0e-4f * (rng.nextFloat() - 0.5f);
+    }
+    return v;
+}
+
+static void mics (const Mono& x)
+{
+    {
+        Mono tone (4000);
+        for (size_t i = 0; i < tone.size(); ++i) tone[i] = std::sin (0.3f * (float) i);
+        const auto moved = shifted (tone, 12.37), back = shifted (moved, -12.37);
+        double worst = 0;
+        for (size_t i = 200; i < 3800; ++i) worst = std::max (worst, std::abs ((double) moved[i] - std::sin (0.3 * ((double) i - 12.37))));
+        check (worst < 2e-4 && errorRatio (tone, 200, back, 200, 3600) < 1e-7, "a sound can be moved by part of a sample: worst error " + juce::String (worst, 6));
+    }
+    const auto a = amp (x, 412);
+    Layers four { layer ("SM57", x, mic (a, 0, 0, 0, false, 1), 412),
+                  layer ("Twin", x, mic (a, 23.4, 0, 0, false, 2), 412),              // the same mic, 17 cm further back
+                  layer ("Vin Vet", x, mic (a, 61.7, 0.25f, 0, true, 3), 412),         // darker, further, upside down
+                  layer ("TLM102", x, mic (a, 9.2, 0, 0.12f, false, 4), 412) };        // thinner
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    const XRay r (x, four);
+    std::printf ("      X-ray of four takes in %.2f s\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000);
+    std::vector<LayerSetting> set (4);
+    juce::String found;
+    for (size_t i = 0; i < 4; ++i) found << four[i]->name << " " << juce::String (r.lateness (i) - r.lateness (0), 2) << (r.fitOf (i).inverted ? " upside down  " : "  ");
+    const double base = r.lateness (0);
+    check (std::abs (r.lateness (1) - base - 23.4) < 0.05 && ! r.fitOf (1).inverted, "a mic further back is found to part of a sample: " + found);
+    check (std::abs (r.lateness (2) - base - 61.7) < 6 && r.fitOf (2).inverted, "a dark mic, upside down, is found too");
+    check (std::abs (r.lateness (3) - base - 9.2) < 6 && ! r.fitOf (3).inverted, "and a thin one");
+
+    check (r.alike (0, 1, set) > 0.98 && r.alike (0, 1, set, false) < 0.7, "the same mic twice is alike once lined up: " + juce::String (100 * r.alike (0, 1, set), 1) + "%, before " + juce::String (100 * r.alike (0, 1, set, false), 1) + "%");
+    const auto t = r.twins (set);
+    check (t.a == 0 && t.b == 1, "and is the pair with nothing to add");
+    check (r.alike (2, 3, set) < r.alike (0, 1, set) - 0.1, "the dark and the thin one are less alike: " + juce::String (100 * r.alike (2, 3, set), 1) + "%");
+    const auto low = r.adds (2, set), high = r.adds (3, set);
+    check (low.first > 0 && low.second < 1000 && high.first > 700, "the dark one adds " + juce::String (low.first, 0) + " to " + juce::String (low.second, 0) + " Hz, the thin one " + juce::String (high.first, 0) + " to " + juce::String (high.second, 0) + " Hz");
+
+    // the picture of the sum is the sum: measured again on the mix itself
+    auto level = [&] (const Mono& v, double from, double to)
+    {
+        auto l = std::make_shared<Layer>(); l->audio = v;
+        const XRay m (x, { l });
+        const auto c = m.curve (0, {}); double s = 0; int n = 0;
+        for (int p = 0; p < XRay::kPoints; ++p) if (XRay::hz (p) >= from && XRay::hz (p) <= to) { s += c[(size_t) p]; ++n; }
+        return s / n;
+    };
+    auto drawn = [&] (const XRay::Curve& c, double from, double to)
+    {
+        double s = 0; int n = 0;
+        for (int p = 0; p < XRay::kPoints; ++p) if (XRay::hz (p) >= from && XRay::hz (p) <= to) { s += c[(size_t) p]; ++n; }
+        return s / n;
+    };
+    set[1].levelDb = -6; set[3].on = false;
+    const auto sum = mix (r, set, true), raw = mix (r, set, false);
+    const auto lined = r.together (set, true), before = r.together (set, false);
+    const double a1 = level (sum, 200, 400) - level (sum, 2000, 4000), a2 = drawn (lined, 200, 400) - drawn (lined, 2000, 4000);
+    const double b1 = level (raw, 200, 400) - level (raw, 2000, 4000), b2 = drawn (before, 200, 400) - drawn (before, 2000, 4000);
+    check (std::abs (a1 - a2) < 0.3 && std::abs (b1 - b2) < 0.3, "the mix is what the X-ray draws: " + juce::String (a1, 2) + " and " + juce::String (a2, 2) + " dB, before " + juce::String (b1, 2) + " and " + juce::String (b2, 2));
+    check (drawn (lined, 300, 3000) > drawn (before, 300, 3000) + 2, "lined up, it is " + juce::String (drawn (lined, 300, 3000) - drawn (before, 300, 3000), 1) + " dB fuller from 300 Hz to 3 kHz");
+    check (analyse (x, sum, From::outboard).usable, "and it passes the checks: " + say (analyse (x, sum, From::outboard)));
+    // nudging and turning over by hand
+    auto off = set; off[1].nudge = 24; off[2].flip = true;
+    check (drawn (r.together (off, true), 300, 3000) < drawn (lined, 300, 3000) - 1, "a nudge and a flip by hand are followed");
+
+    // a take of the quick passage alone reads the same
+    {
+        const Mono q (x.begin() + (long) at (kQuickFrom), x.begin() + (long) at (kQuickTo));
+        const auto aq = amp (q, 412);
+        Layers two;
+        for (double late : { 0.0, 23.4 })
+        {
+            const auto p = analyse (q, mic (aq, late, 0, 0, false, 5), From::outboard, kQuickFrom);
+            auto l = std::make_shared<Layer>(); l->audio = p.aligned; l->start = kQuickFrom; l->late = p.delay - 412; two.push_back (l);
+        }
+        const XRay s (x, two);
+        check (std::abs (s.lateness (1) - s.lateness (0) - 23.4) < 0.05, "the twelve-second check already tells: " + juce::String (s.lateness (1) - s.lateness (0), 2));
+        juce::Random rng (9);
+        auto n = std::make_shared<Layer>(); n->audio.resize (x.size());
+        for (auto& v : n->audio) v = 0.2f * (rng.nextFloat() - 0.5f);
+        check (! XRay (x, { four[0], n }).fitOf (1).found, "something else entirely isn't lined up with it");
+    }
+    juce::String err;
+    const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("umbrella-mics", "");
+    const auto p = Package::save (temp, "Four mics", analyse (x, sum, From::outboard), From::outboard, "a test", err);
+    const bool saved = p.saveMics (r, set);
+    double rate = 0;
+    const auto again = readWav (p.mics()[1], rate);
+    check (saved && p.mics().size() == 4 && again.size() == x.size() && juce::JSON::parse (p.notes())["mics"].size() == 4, "every mic is saved with the mix, lined up");
+    // the same mic twice, lined up, differs only by its hiss
+    check (errorRatio (readWav (p.mics()[0], rate), at (20), again, at (20), at (20)) < 1.0e-4, "and the two alike come out the same");
+    temp.deleteRecursively();
 }
 
 int main()
@@ -293,7 +452,7 @@ int main()
         const float* ins[] = { i0.data(), i1.data() };
         float* outs[] = { o0.data(), o1.data() };
         check (! pass.process (ins, 2, outs, 2, 256), "idle, it leaves the interface to the console");
-        pass.record (q, 44100.0, 1, 1, -6.0f);
+        pass.record (q, 44100.0, 1, { 1, 0 }, -6.0f);
         bool quiet = true;
         std::vector<float> line (700, 0.0f);   // the round trip
         size_t w = 0;
@@ -303,11 +462,13 @@ int main()
             for (int i = 0; i < 256; ++i)
             {
                 quiet &= o0[(size_t) i] == 0.0f;
-                i1[(size_t) i] = line[w]; line[w] = o1[(size_t) i]; w = (w + 1) % line.size();
+                i1[(size_t) i] = line[w]; i0[(size_t) i] = -0.5f * line[(w + 10) % line.size()]; line[w] = o1[(size_t) i]; w = (w + 1) % line.size();
             }
         }
-        const auto r = analyse (q, pass.result(), From::outboard, kQuickFrom);
+        const auto takes = pass.results();
+        const auto r = analyse (q, takes[0], From::outboard, kQuickFrom), second = analyse (q, takes[1], From::outboard, kQuickFrom);
         const int expect = juce::roundToInt ((700 + 256) * kRate / 44100.0);
+        check (takes.size() == 2 && second.inverted && std::abs (second.delay - r.delay + juce::roundToInt (10 * kRate / 44100.0)) <= 1, "two mics are recorded in one pass, each from its own input");
         check (pass.finished() && quiet, "it plays only out of the chosen output");
         check (std::abs (r.delay - expect) <= 1, "round trip through the interface: " + juce::String (r.delay) + " samples, expected " + juce::String (expect) + " (" + say (r) + ")");
         check (std::abs (toDb (rmsOf (r.aligned, at (3), at (5))) - toDb (rmsOf (q, at (3), at (5))) + 6.0f) < 0.1f, "the send level is applied");
@@ -320,6 +481,8 @@ int main()
         pass.stop();
         check (! pass.active(), "and stops");
     }
+
+    mics (x);
 
     // ---- a plugin chain: a NAM into an IR, copied from a track ----
     InsertHost host;

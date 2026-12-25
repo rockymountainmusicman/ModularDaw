@@ -1,70 +1,23 @@
 #pragma once
 
-// TheUmbrella, part 3: the panel. Everything about how it looks is in umbrella::look and in the paint functions; what it
-// does is in the other two files, so the panel can be redrawn without touching a capture.
-//   Source   real gear on a cable (outboard), or a plugin chain
-//   Check    twelve seconds of the signal: level, delay, noise
-//   Capture  the whole 3:10, checked again and saved
+// TheUmbrella: the panel. How it looks is in UmbrellaLook.h; this is what it does, step by step.
+//   Source   real gear on a cable or in front of up to four mics (outboard), or a plugin chain
+//   Check    twelve seconds of the signal: level, delay, noise, and how far apart the mics are
+//   Capture  the whole 3:10, checked again
+//   X-ray    several mics, or several captures, lined up and laid over each other, and mixed into one recording
 //   Train    in Google Colab, with the notebook that is saved beside the recording
 //   Listen   the trained .nam against the original, on playing it never heard
-#include "UmbrellaCapture.h"
+// One recording by itself goes from Capture straight to Train.
+#include "UmbrellaLook.h"
 #include "DarkTitle.h"
-#include "MdawAssets.h"
 
 namespace umbrella
 {
-    namespace look
-    {
-        inline const juce::Colour ground { 0xff17181a }, card { 0xff232528 }, ink { 0xffece9e1 }, amber { 0xffefbe4e }, dim { 0xffb3b1aa },
-                                  line { 0xff45474b }, well { 0xff0e0f10 }, edge { 0xff84868a }, red { 0xffe8806c };
-        inline constexpr int kWidth = 1080, kHeight = 640, kHead = 72, kFoot = 92, kMargin = 24, kLeft = 256, kRight = 268;
-
-        inline juce::Font text (float size, bool bold = false) { return juce::Font (juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain)); }
-        inline juce::Font title (float size) { return juce::Font (juce::FontOptions (juce::Font::getDefaultSerifFontName(), size, juce::Font::bold)); }
-
-        struct Style final : juce::LookAndFeel_V4
-        {
-            Style()
-            {
-                setColour (juce::TextButton::buttonColourId, card);      setColour (juce::TextButton::buttonOnColourId, ink);
-                setColour (juce::TextButton::textColourOffId, ink);      setColour (juce::TextButton::textColourOnId, ground);
-                setColour (juce::ComboBox::backgroundColourId, well);    setColour (juce::ComboBox::textColourId, ink);
-                setColour (juce::ComboBox::outlineColourId, line);       setColour (juce::ComboBox::arrowColourId, dim);
-                setColour (juce::TextEditor::backgroundColourId, well);  setColour (juce::TextEditor::textColourId, ink);
-                setColour (juce::TextEditor::outlineColourId, edge);     setColour (juce::TextEditor::focusedOutlineColourId, amber);
-                setColour (juce::TextEditor::highlightColourId, amber.withAlpha (0.4f));
-                setColour (juce::CaretComponent::caretColourId, amber);
-                setColour (juce::Slider::thumbColourId, amber);          setColour (juce::Slider::trackColourId, amber.darker (0.3f));
-                setColour (juce::Slider::backgroundColourId, well);      setColour (juce::Slider::textBoxTextColourId, ink);
-                setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-                setColour (juce::ToggleButton::textColourId, dim);       setColour (juce::ToggleButton::tickColourId, amber);
-                setColour (juce::ToggleButton::tickDisabledColourId, edge);
-                setColour (juce::PopupMenu::backgroundColourId, card);   setColour (juce::PopupMenu::textColourId, ink);
-                setColour (juce::PopupMenu::headerTextColourId, dim);
-                setColour (juce::PopupMenu::highlightedBackgroundColourId, amber); setColour (juce::PopupMenu::highlightedTextColourId, ground);
-            }
-            void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour& c, bool over, bool down) override
-            {
-                auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-                const float round = std::min (r.getHeight() / 2, b.getProperties().contains ("pill") ? 100.0f : 7.0f);
-                g.setColour (down ? c.darker (0.15f) : over ? c.brighter (0.08f) : c);
-                g.fillRoundedRectangle (r, round);
-                if (b.hasKeyboardFocus (false)) { g.setColour (amber); g.drawRoundedRectangle (r, round, 1.5f); }
-                else if (c == card) { g.setColour (line); g.drawRoundedRectangle (r, round, 1.0f); }
-            }
-            juce::Font getTextButtonFont (juce::TextButton& b, int) override { return text (b.getProperties().contains ("pill") ? 18.0f : 14.0f, true); }
-            void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
-            {
-                g.setFont (getTextButtonFont (b, b.getHeight()));
-                g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.45f));
-                g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (10, 0), b.getProperties().contains ("left") ? juce::Justification::centredLeft : juce::Justification::centred, 1);
-            }
-        };
-    }
-
     class View final : public juce::Component, private juce::Timer
     {
     public:
+        static constexpr int kMics = 4;   // inputs in one pass
+
         // tracks: the console's tracks with something in their inserts, to copy a chain from
         struct Track { juce::String name; InsertRack* rack; };
         std::function<std::vector<Track>()> tracks;
@@ -73,7 +26,7 @@ namespace umbrella
         View (InsertHost& h, juce::AudioDeviceManager& d, DevicePass& p) : host (h), devices (d), io (p)
         {
             setLookAndFeel (&style);
-            logo = juce::ImageCache::getFromMemory (MdawAssets::umberfield_png, MdawAssets::umberfield_pngSize);
+            page = look::newsprint (look::kWidth, look::kHeight);
 
             for (auto* b : { &outboardB, &pluginsB }) { b->setClickingTogglesState (true); b->setRadioGroupId (1); addAndMakeVisible (*b); }
             outboardB.setTooltip ("Real gear: out of the interface, through your amp or pedal, and back in");
@@ -81,9 +34,21 @@ namespace umbrella
             outboardB.onClick = [this] { setFrom (From::outboard); };
             pluginsB.onClick = [this] { setFrom (From::plugins); };
 
-            for (auto* c : { &sendC, &returnC }) { c->onChange = [this] { changed(); }; addChildComponent (*c); }
+            sendC.onChange = [this] { changed(); };
+            addChildComponent (sendC);
             sendC.setTooltip ("The output your gear is plugged into");
-            returnC.setTooltip ("The input that brings your gear's sound back");
+            for (size_t i = 0; i < (size_t) kMics; ++i)
+            {
+                auto& m = mics[i];
+                m.name.setEditableText (true);
+                m.name.addItemList ({ "Line", "SM57", "Vin Vet", "TLM102", "Tube condenser", "Ribbon", "Room" }, 1);
+                m.name.setText (i == 0 ? juce::String ("Line") : "Mic " + juce::String (i + 1), juce::dontSendNotification);
+                m.name.setTooltip ("What is on this input. Pick one, or type your own.");
+                m.input.setTooltip (i == 0 ? "The input that brings your gear's sound back. The others are lined up with this one." : "Another mic on the same gear, recorded in the same pass");
+                m.input.onChange = [this] { changed(); };
+                addChildComponent (m.name); addChildComponent (m.input);
+            }
+            look::onPaper (sendDb);
             sendDb.setRange (-40.0, 0.0, 0.5);
             sendDb.setValue (-20.0, juce::dontSendNotification);
             sendDb.setDoubleClickReturnValue (true, -20.0);
@@ -108,14 +73,14 @@ namespace umbrella
             rights.onClick = [this] { refresh(); };
             addChildComponent (rights);
 
+            nameE.setColour (juce::TextEditor::textColourId, look::ink);
             nameE.setFont (look::text (15.0f));
             nameE.setText ("My amp", juce::dontSendNotification);
-            nameE.setIndents (10, 8);
+            nameE.setIndents (8, 6);
             addAndMakeVisible (nameE);
 
-            mainB.getProperties().set ("pill", true);
-            mainB.setColour (juce::TextButton::buttonColourId, look::amber);
-            mainB.setColour (juce::TextButton::textColourOffId, look::ground);
+            mainB.getProperties().set ("main", true);
+            mainB.setColour (juce::TextButton::buttonColourId, look::yellow);
             mainB.onClick = [this] { mainAction(); };
             addAndMakeVisible (mainB);
             otherB.onClick = [this] { otherAction(); };
@@ -129,6 +94,23 @@ namespace umbrella
             capturedB.onClick = [this] { io.choose (true); };
             for (auto* b : { &colabB, &filesB, &originalB, &capturedB }) addChildComponent (*b);
 
+
+            addChildComponent (plate);
+            plate.before.onClick = plate.after.onClick = [this] { io.choose (plate.lined()); drawPlate(); };
+            plate.listen.setTooltip ("Plays ten seconds of the mix. Switch between the two while it plays.");
+            plate.listen.onClick = [this] { if (io.active()) { io.stop(); refresh(); } else playMix (0.0); };
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                rows[i].changed = [this, i]
+                {
+                    if (i >= settings.size()) return;
+                    settings[i] = rows[i].setting();
+                    fillRows(); drawPlate(); tellFinding();
+                    remix = io.active() ? 5 : 0;   // a third of a second after the last touch
+                };
+                addChildComponent (rows[i]);
+            }
+
             setFrom (From::outboard);
             setSize (look::kWidth, look::kHeight);
             startTimerHz (15);
@@ -139,7 +121,7 @@ namespace umbrella
         ~View() override
         {
             stopTimer();
-            cancel = true;
+            cancel = true; ++mixing;
             io.stop();
             worker.removeAllJobs (true, 60000);
             for (int s = 0; s < Chain::kSlots; s += InsertRack::kSlots) host.forget (chain.rackOf (s));   // their windows go before the plugins do
@@ -147,7 +129,7 @@ namespace umbrella
         }
 
         // the window was closed: nothing may go on sounding
-        void leave() { if (busy != Busy::no) stopEverything(); io.stop(); refresh(); }
+        void leave() { ++mixing; if (busy != Busy::no) stopEverything(); io.stop(); refresh(); }
 
         // ---- for the app's own checks (and a session of the panel without a mouse) ----
         Chain& pluginChain() { return chain; }
@@ -160,6 +142,15 @@ namespace umbrella
             repaint();
         }
 
+        // puts something on input `mic` (0 to 3), as the combo boxes do; input -1 is off
+        void setMic (int mic, const juce::String& name, int input)
+        {
+            auto& m = mics[(size_t) mic];
+            m.name.setText (name, juce::dontSendNotification);
+            m.input.setSelectedId (input < 0 ? kOff : input + 1, juce::sendNotificationSync);
+        }
+        const XRay* xray() const { return ray.get(); }
+
         // an earlier capture, on Train, or on Listen once its .nam is there
         void openPackage (const Package& p)
         {
@@ -171,18 +162,63 @@ namespace umbrella
                 return [this, p, r, rate, bands]
                 {
                     if (std::abs (rate - kRate) > 0.01 || r->size() != (size_t) kSignalLength) { fail ("That capture's recording is damaged."); return; }
-                    busy = Busy::no; package = p; recording = r; nameE.setText (p.name(), juce::dontSendNotification); report = {}; report.bands = bands; step = Step::train;
+                    busy = Busy::no; package = p; recording = r; nameE.setText (p.name(), juce::dontSendNotification); report = {}; clearLayers(); report.bands = bands; step = Step::train;
                     if (p.model().existsAsFile()) loadModel (p.model()); else refresh();
                 };
             });
         }
 
+        // an earlier capture (or one of its mics), or a trained .nam, laid over what is on the X-ray already
+        void addRecording (const juce::String& name, const juce::File& wav)
+        {
+            later (Busy::loading, "Putting " + name + " on the X-ray...", [this, name, wav]
+            {
+                double rate = 0;
+                auto l = std::make_shared<Layer>();
+                l->name = name; l->audio = readWav (wav, rate);
+                if (std::abs (rate - kRate) > 0.01 || l->audio.size() != (size_t) kSignalLength) l = nullptr;
+                return addLater (l, "That recording is damaged.");
+            });
+        }
+        void addNam (const juce::File& f)
+        {
+            later (Busy::downloading, "Playing the test signal through " + f.getFileNameWithoutExtension() + "...", [this, f]
+            {
+                juce::String problem;
+                std::shared_ptr<Layer> l;
+                if (auto m = openNam (f, problem))
+                {
+                    auto y = through (*m, *signal, [this] (double p) { progress = p; return ! cancel.load(); });
+                    if (y.empty()) problem = "Stopped.";
+                    else
+                    {
+                        y.resize (y.size() + at (1.5), 0.0f);
+                        auto r = analyse (*signal, y, From::plugins);
+                        if (r.aligned.empty()) problem = "That .nam changes the test signal too much to line it up.";
+                        else { l = std::make_shared<Layer>(); l->name = f.getFileNameWithoutExtension(); l->audio = std::move (r.aligned); }
+                    }
+                }
+                return addLater (l, problem);
+            });
+        }
+
         void paint (juce::Graphics& g) override
         {
-            g.fillAll (look::ground);
+            g.drawImageAt (page, 0, 0);
             paintHead (g);
+            // the page's columns
+            g.setColour (look::rule);
+            const auto b = body();
+            for (int x : { left().getRight() + 13, right().getX() - 14 }) g.fillRect (x, b.getY(), 1, b.getHeight());
             paintLeft (g);
-            paintUmbrella (g, middle());
+            if (! plate.isVisible())
+            {
+                auto m = middle();
+                const auto caption = m.removeFromBottom (24);
+                look::engraving (g, m.toFloat(), report.bands);
+                g.setColour (look::ink); g.setFont (look::text (14.0f));
+                g.drawText (report.bands != Bands {} ? "What comes back, by frequency (Hz). Yellower is stronger." : "The canopy lights up with what comes back.", caption, juce::Justification::centred);
+            }
             paintRight (g);
             paintFoot (g);
         }
@@ -190,57 +226,68 @@ namespace umbrella
         void resized() override
         {
             auto l = left();
-            l.removeFromTop (30);
+            l.removeFromTop (32);
             const bool out = from == From::outboard;
-            auto pick = l.removeFromTop (38);
+            auto pick = l.removeFromTop (34);
             outboardB.setBounds (pick.removeFromLeft (pick.getWidth() / 2).withTrimmedRight (4));
             pluginsB.setBounds (pick.withTrimmedLeft (4));
-            l.removeFromTop (12);
-            cardArea = l.removeFromTop (out ? 200 : 212);
-            auto c = cardArea.reduced (14, 12);
-            for (auto* x : std::initializer_list<juce::Component*> { &sendC, &returnC, &sendDb }) x->setVisible (out);
+            l.removeFromTop (8);
+            for (auto* x : std::initializer_list<juce::Component*> { &sendC, &sendDb }) x->setVisible (out);
+            for (auto& m : mics) { m.name.setVisible (out); m.input.setVisible (out); }
             for (auto& b : slots) b.setVisible (! out);
             copyB.setVisible (! out); rights.setVisible (! out);
             if (out)
             {
-                c.removeFromTop (18); sendC.setBounds (c.removeFromTop (30)); c.removeFromTop (8);
-                c.removeFromTop (18); sendDb.setBounds (c.removeFromTop (26)); c.removeFromTop (8);
-                c.removeFromTop (18); returnC.setBounds (c.removeFromTop (30));
+                l.removeFromTop (18); sendC.setBounds (l.removeFromTop (28)); l.removeFromTop (6);
+                l.removeFromTop (18); sendDb.setBounds (l.removeFromTop (24)); l.removeFromTop (6);
+                l.removeFromTop (18);
+                for (auto& m : mics)
+                {
+                    auto r = l.removeFromTop (27); l.removeFromTop (4);
+                    m.disc = r.removeFromLeft (26).withSizeKeepingCentre (19, 19).translated (-3, 0);
+                    m.input.setBounds (r.removeFromRight (108)); m.name.setBounds (r.withTrimmedRight (5));
+                }
             }
             else
             {
-                for (auto& b : slots) { b.setBounds (c.removeFromTop (24)); c.removeFromTop (3); }
-                copyB.setBounds (c.withTrimmedTop (2).withHeight (25));
+                for (auto& b : slots) { b.setBounds (l.removeFromTop (27)); l.removeFromTop (4); }
+                l.removeFromTop (4);
+                copyB.setBounds (l.removeFromTop (28)); l.removeFromTop (6);
+                rights.setBounds (l.removeFromTop (24).translated (-3, 0));
             }
-            l.removeFromTop (12);
-            nameLabel = l.removeFromTop (20);
-            nameE.setBounds (l.removeFromTop (36));
+            l.removeFromTop (6);
+            nameLabel = l.removeFromTop (19);
+            nameE.setBounds (l.removeFromTop (32));
             l.removeFromTop (8);
-            rights.setBounds (l.withHeight (24).translated (-4, 0));
-            hintArea = l.withTrimmedTop (out ? 0 : 26);
+            hintArea = l;
+
+            plate.setBounds (middle());
+            auto rr = right(); rr.removeFromTop (32);
+            for (auto& row : rows) row.setBounds (rr.removeFromTop (71));
 
             auto r = right();
-            r.removeFromTop (30);
-            auto buttons = r.removeFromBottom (86);
-            colabB.setBounds (buttons.removeFromTop (38)); buttons.removeFromTop (8); filesB.setBounds (buttons.removeFromTop (38));
+            auto buttons = r.removeFromBottom (80);
+            colabB.setBounds (buttons.removeFromTop (36)); buttons.removeFromTop (8); filesB.setBounds (buttons.removeFromTop (36));
             auto ab = colabB.getBounds();
             originalB.setBounds (ab.removeFromLeft (ab.getWidth() / 2).withTrimmedRight (4)); capturedB.setBounds (ab.withTrimmedLeft (4));
 
-            auto f = foot().reduced (16);
-            mainB.setBounds (f.removeFromLeft (190).withSizeKeepingCentre (190, 50));
-            otherB.setBounds (f.removeFromRight (180).withSizeKeepingCentre (180, 38));
-            footText = f.reduced (20, 0);
+            auto f = foot().reduced (18, 0);
+            mainB.setBounds (f.removeFromLeft (190).withSizeKeepingCentre (190, 48));
+            markArea = f.removeFromRight (112);
+            f.removeFromRight (18);
+            otherB.setBounds (f.removeFromRight (172).withSizeKeepingCentre (172, 36));
+            footText = f.reduced (18, 14);
         }
 
     private:
-        enum class Step { source, check, capture, train, listen };
+        enum class Step { source, check, capture, xray, train, listen };
         enum class Busy { no, loading, downloading, checking, capturing, analysing, scoring };
 
         InsertHost& host;
         juce::AudioDeviceManager& devices;
         DevicePass& io;
         look::Style style;
-        juce::Image logo;
+        juce::Image page;
         Chain chain;
         juce::TooltipWindow tips { this, 600 };
 
@@ -255,6 +302,14 @@ namespace umbrella
         juce::String message;                  // the line at the bottom, and whether it is bad news
         bool bad = false;
 
+        // the layers: `kept` from finished passes and earlier captures, then the ones of the pass that was just checked
+        Layers kept;
+        std::shared_ptr<const XRay> ray, keptRay;
+        std::vector<LayerSetting> settings;
+        std::vector<std::pair<juce::String, Report>> takes;   // each mic's own checks, when there is more than one
+        int remix = 0;                         // timer ticks until the playing mix follows the sliders
+        std::atomic<int> mixing { 0 };         // the newest mix asked for
+
         juce::ThreadPool worker { 1 };
         std::atomic<bool> cancel { false };
         std::atomic<double> progress { 0.0 };
@@ -266,57 +321,62 @@ namespace umbrella
         juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, copyB { "Copy from a track..." }, mainB, otherB,
                          colabB { "Open Google Colab" }, filesB { "Show the files" }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
-        juce::ComboBox sendC, returnC;
+        struct Mic { juce::ComboBox name, input; juce::Rectangle<int> disc; };
+        static constexpr int kOff = 1000;      // the "Off" item's id
+        std::array<Mic, kMics> mics;
+        juce::ComboBox sendC;
+        look::Plate plate;
+        std::array<look::LayerRow, kMaxLayers> rows;
         juce::Slider sendDb { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
         juce::ToggleButton rights { "Its license lets me capture it" };
         juce::TextEditor nameE;
         std::unique_ptr<juce::FileChooser> chooser;
-        juce::Rectangle<int> cardArea, nameLabel, hintArea, footText;
+        juce::Rectangle<int> nameLabel, hintArea, footText, markArea;
 
         // ---- layout ----
-        juce::Rectangle<int> body() const { return getLocalBounds().withTrimmedTop (look::kHead + 18).withTrimmedBottom (look::kFoot + look::kMargin + 12).reduced (look::kMargin, 0); }
+        juce::Rectangle<int> body() const { return getLocalBounds().withTrimmedTop (look::kHead + 18).withTrimmedBottom (look::kFoot + 32).reduced (look::kMargin, 0); }
         juce::Rectangle<int> left() const { return body().withWidth (look::kLeft); }
         juce::Rectangle<int> right() const { return body().withLeft (body().getRight() - look::kRight); }
-        juce::Rectangle<int> middle() const { return body().withTrimmedLeft (look::kLeft + 20).withTrimmedRight (look::kRight + 20); }
-        juce::Rectangle<int> foot() const { return getLocalBounds().withTrimmedTop (getHeight() - look::kFoot - look::kMargin).withTrimmedBottom (look::kMargin).reduced (look::kMargin, 0); }
+        juce::Rectangle<int> middle() const { return body().withTrimmedLeft (look::kLeft + 26).withTrimmedRight (look::kRight + 27); }
+        juce::Rectangle<int> foot() const { return getLocalBounds().removeFromBottom (look::kFoot + 18).withTrimmedBottom (18).reduced (look::kMargin, 0); }
 
         // ---- drawing ----
         void paintHead (juce::Graphics& g)
         {
-            auto r = getLocalBounds().removeFromTop (look::kHead);
-            g.setColour (look::line); g.fillRect (r.removeFromBottom (1));
-            r.reduce (look::kMargin, 0);
-            g.setColour (look::ink); g.setFont (look::title (32.0f));
-            g.drawText ("TheUmbrella", r, juce::Justification::centredLeft);
-            if (logo.isValid()) g.drawImage (logo, r.removeFromRight (130).toFloat().reduced (0, 11), juce::RectanglePlacement::xRight);
-            const char* names[] { "Source", "Check", "Capture", "Train", "Listen" };
-            auto s = getLocalBounds().removeFromTop (look::kHead).withSizeKeepingCentre (5 * 106, 38);
-            for (int i = 0; i < 5; ++i)
+            auto r = getLocalBounds().removeFromTop (look::kHead).reduced (look::kMargin, 0);
+            look::doubleRule (g, (float) r.getX(), (float) r.getBottom() - 8, (float) r.getWidth());
+            r.removeFromBottom (8);
+            g.setColour (look::ink); g.setFont (look::title (46.0f));
+            g.drawText ("TheUmbrella", r.translated (-2, 2), juce::Justification::centredLeft);
+            const char* names[] { "Source", "Check", "Capture", "X-ray", "Train", "Listen" };
+            constexpr int n = 6, w = 112;
+            auto s = r.removeFromRight (n * w).withSizeKeepingCentre (n * w, 34).translated (0, 3);
+            for (int i = 0; i < n; ++i)
             {
-                auto b = s.removeFromLeft (106);
-                const bool on = i == (int) step, done = i < (int) step;
-                if (on) { g.setColour (look::amber); g.fillRoundedRectangle (b.reduced (2, 0).toFloat(), 19.0f); }
-                const auto c = on ? look::ground : done ? look::ink : look::dim;
-                g.setColour (c); g.setFont (look::text (14.5f, on || done));
-                auto mark = b.removeFromLeft (34).withTrimmedLeft (14);
-                if (done)
+                auto b = s.removeFromLeft (w);
+                const bool on = i == (int) step, passed = i < (int) step;
+                if (on) { g.setColour (look::green); g.fillRect (b); g.setColour (look::sheet); g.drawRect (b.reduced (3), 1); }
+                else if (i > 0 && i != (int) step + 1) { g.setColour (look::rule); g.fillRect (b.getX(), b.getY() + 8, 1, b.getHeight() - 16); }
+                g.setColour (on ? look::sheet : passed ? look::ink : look::soft); g.setFont (look::text (15.5f, on || passed));
+                auto mark = b.removeFromLeft (32).withTrimmedLeft (10);
+                if (passed)
                 {
                     juce::Path tick; const auto m = mark.toFloat().getCentre();
                     tick.startNewSubPath (m.x - 5, m.y); tick.lineTo (m.x - 1.5f, m.y + 4); tick.lineTo (m.x + 5, m.y - 4);
-                    g.strokePath (tick, juce::PathStrokeType (2.0f));
+                    g.strokePath (tick, juce::PathStrokeType (2.2f));
                 }
                 else g.drawText (juce::String (i + 1), mark, juce::Justification::centred);
-                g.drawText (names[i], b.withTrimmedLeft (4), juce::Justification::centredLeft);
+                g.drawText (names[i], b.withTrimmedLeft (5), juce::Justification::centredLeft);
             }
         }
 
         static void heading (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& s)
         {
-            g.setColour (look::ink); g.setFont (look::text (17.0f, true));
-            g.drawText (s, r.removeFromTop (22), juce::Justification::centredLeft);
+            g.setColour (look::ink); g.setFont (look::title (25.0f));
+            g.drawText (s, r.removeFromTop (26), juce::Justification::centredLeft);
         }
 
-        static void paragraph (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& s, juce::Colour c = look::dim, float size = 13.5f)
+        static void paragraph (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& s, juce::Colour c = look::soft, float size = 14.0f)
         {
             juce::AttributedString a; a.append (s, look::text (size), c); a.setLineSpacing (2.0f);
             a.draw (g, r.toFloat());
@@ -325,60 +385,42 @@ namespace umbrella
         void paintLeft (juce::Graphics& g)
         {
             heading (g, left(), "Source");
-            g.setColour (look::card); g.fillRoundedRectangle (cardArea.toFloat(), 10.0f);
-            auto label = [&] (juce::Component& c, const juce::String& t) { g.setColour (look::dim); g.setFont (look::text (13.0f)); g.drawText (t, c.getBounds().translated (0, -18).withHeight (16), juce::Justification::centredLeft); };
-            if (from == From::outboard) { label (sendC, "Send to your gear"); label (sendDb, "Send level"); label (returnC, "Return from your gear"); }
-            g.setColour (look::dim); g.setFont (look::text (13.0f));
+            auto label = [&] (juce::Rectangle<int> under, const juce::String& t) { g.setColour (look::soft); g.setFont (look::text (13.5f)); g.drawText (t, under.translated (0, -18).withHeight (17), juce::Justification::centredLeft); };
+            if (from == From::outboard)
+            {
+                label (sendC.getBounds(), "Send to your gear"); label (sendDb.getBounds(), "Send level");
+                label (left().withY (mics[0].name.getY()), "What comes back, and on which input");
+                for (size_t i = 0; i < mics.size(); ++i) { const bool open = step <= Step::capture && kept.size() + i < (size_t) kMaxLayers; look::disc (g, mics[i].disc.toFloat(), open ? kept.size() + i : i, open && inputOf (i) >= 0); }
+            }
+            g.setColour (look::soft); g.setFont (look::text (13.5f));
             g.drawText ("Capture name", nameLabel, juce::Justification::centredLeft);
             if (from == From::outboard && sendC.getSelectedItemIndex() >= 0 && sendC.getSelectedItemIndex() < 2)
-                paragraph (g, hintArea, "This output is usually your speakers. Turn them down, or pick another output.", look::amber);
-            else paragraph (g, hintArea, "Turn off reverb, delay and modulation before you capture.");
+                paragraph (g, hintArea, "This output is usually your speakers. Turn them down, or pick another output.", look::red, 13.5f);
+            else paragraph (g, hintArea, "Turn off reverb, delay and modulation before you capture.", look::soft, 13.5f);
         }
 
-        void paintUmbrella (juce::Graphics& g, juce::Rectangle<int> area)
+        // "SM57  -6.9 dB" and what there is to say about it
+        void entry (juce::Graphics& g, juce::Rectangle<int>& r, const juce::String& name, const juce::String& value, const juce::String& words, bool problem, int disc = -1)
         {
-            const auto caption = area.removeFromBottom (22);
-            // drawn in a 560 x 430 space, then fitted
-            juce::Graphics::ScopedSaveState keep (g);
-            g.addTransform (juce::RectanglePlacement (juce::RectanglePlacement::centred).getTransformToFit ({ 0, 10, 560, 415 }, area.toFloat()));
-            const float cx = 280, top = 44, by = 286;
-            auto edge = [&] (int i) { return 40.0f + 60.0f * (float) i; };
-            const bool known = report.bands != Bands {};
-            for (int i = 0; i < 8; ++i)
-            {
-                const float a = edge (i), b = edge (i + 1), da = a - cx, db = b - cx;
-                juce::Path p;
-                p.startNewSubPath (cx, top);
-                p.cubicTo (cx + da * 0.62f, top, a, top + 96, a, by);
-                p.quadraticTo ((a + b) / 2, by - 30, b, by);
-                p.cubicTo (b, top + 96, cx + db * 0.62f, top, cx, top);
-                p.closeSubPath();
-                g.setColour (known ? look::amber.withAlpha (0.10f + 0.68f * report.bands[(size_t) i]) : look::card.brighter (0.06f));
-                g.fillPath (p);
-                g.setColour (look::ground); g.strokePath (p, juce::PathStrokeType (3.0f));
-                g.setColour (look::dim); g.setFont (look::text (15.0f));
-                g.drawText (kBandNames[(size_t) i], juce::Rectangle<float> (a, by + 8, 60, 20), juce::Justification::centred);
-            }
-            g.setColour (look::ink); g.drawLine (cx, 24, cx, top, 4.0f);
-            juce::Path pole; pole.startNewSubPath (cx, by - 12); pole.lineTo (cx, 385); pole.addCentredArc (cx + 26, 385, 26, 26, 0, -juce::MathConstants<float>::halfPi, -3 * juce::MathConstants<float>::halfPi); pole.lineTo (cx + 52, 370);
-            const auto round = juce::PathStrokeType::rounded; const auto curved = juce::PathStrokeType::curved;
-            g.setColour (look::ink); g.strokePath (pole, juce::PathStrokeType (16.0f, curved, round));
-            g.setColour (look::amber); g.strokePath (pole, juce::PathStrokeType (9.0f, curved, round));
-            keepCaption = caption; known_ = known;
+            g.setColour (look::rule); g.fillRect (r.removeFromTop (1)); r.removeFromTop (8);
+            auto top = r.removeFromTop (20);
+            if (disc >= 0) { look::disc (g, top.removeFromLeft (19).toFloat().withSizeKeepingCentre (19, 19), (size_t) disc, true); top.removeFromLeft (7); }
+            g.setFont (look::text (15.0f, true));
+            g.setColour (look::ink); g.drawText (name, top, juce::Justification::centredLeft);
+            g.setColour (problem ? look::red : look::green); g.drawText (value, top, juce::Justification::centredRight);
+            juce::AttributedString a; a.append (words, look::text (13.5f), problem ? look::red : look::soft);
+            juce::TextLayout t; t.createLayout (a, (float) r.getWidth());
+            t.draw (g, r.removeFromTop ((int) std::ceil (t.getHeight()) + 4).toFloat()); r.removeFromTop (8);
         }
-        juce::Rectangle<int> keepCaption;
-        bool known_ = false;
 
         void paintRight (juce::Graphics& g)
         {
-            g.setColour (look::ink); g.setFont (look::text (13.5f));
-            g.drawText (known_ ? "What comes back, by frequency (Hz). Brighter is stronger." : "The canopy lights up with what comes back.", keepCaption, juce::Justification::centred);
-
             auto r = right();
+            if (step == Step::xray) { heading (g, r, kept.size() == 1 ? "One layer" : "The layers"); return; }
             if (step == Step::train)
             {
-                heading (g, r, "Train it"); r.removeFromTop (32);
-                paragraph (g, r.withTrimmedBottom (92), "Your recording is saved. Google's free computers can train it:\n\n"
+                heading (g, r, "Train it"); r.removeFromTop (34);
+                paragraph (g, r.withTrimmedBottom (88), "Your recording is saved. Google's free computers can train it:\n\n"
                               "1. Open Google Colab, choose Upload, and pick TheUmbrella.ipynb from this capture's folder.\n\n"
                               "2. Run its steps from the top. When it asks for a recording, give it recording.wav from the same folder.\n\n"
                               "3. Come back here with the .nam it gives you.\n\n"
@@ -388,13 +430,28 @@ namespace umbrella
             if (step == Step::listen)
             {
                 heading (g, r, "Match"); r.removeFromTop (36);
-                g.setColour (look::amber); g.setFont (look::title (44.0f));
-                g.drawText (juce::String (result.error * 100.0, result.error < 0.1 ? 2 : 1) + "%", r.removeFromTop (50), juce::Justification::centredLeft);
+                g.setColour (look::green); g.setFont (look::title (52.0f));
+                g.drawText (juce::String (result.error * 100.0, result.error < 0.1 ? 2 : 1) + "%", r.removeFromTop (56), juce::Justification::centredLeft);
                 paragraph (g, r, juce::String (result.words()) + ". This is how much of the original the capture misses, on playing it never heard in training. Lower is better.\n\n"
                                  "Press Play, then switch between the two while it plays. The console is silent meanwhile.");
                 return;
             }
-            heading (g, r, "Checks"); r.removeFromTop (30);
+            heading (g, r, "Checks"); r.removeFromTop (32);
+            if (! takes.empty())   // a mic each: how loud, where it stands, and only what needs saying
+            {
+                for (size_t i = 0; i < takes.size(); ++i)
+                {
+                    const auto& [name, rep] = takes[i];
+                    const Check* worst = nullptr;
+                    for (auto& c : rep.checks) if (c.state != Check::good && (worst == nullptr || (worst->state == Check::note && c.state == Check::problem))) worst = &c;
+                    const size_t at = kept.size() + i;
+                    juce::StringArray words;
+                    if (ray != nullptr && at < ray->size()) words.add (whereText (at) + ".");
+                    if (worst != nullptr) words.add (worst->name + ": " + worst->text); else words.add ("Clean and loud enough.");
+                    entry (g, r, name, juce::String (rep.peakDb, 1) + " dB", words.joinIntoString (" "), worst != nullptr && worst->state == Check::problem, (int) at);
+                }
+                return;
+            }
             if (report.checks.empty())
             {
                 paragraph (g, r, busy == Busy::no || busy == Busy::loading || busy == Busy::downloading
@@ -402,26 +459,25 @@ namespace umbrella
                                      : "The results show up here as soon as the signal has played.");
                 return;
             }
-            for (auto& c : report.checks)
-            {
-                g.setColour (look::line); g.fillRect (r.removeFromTop (1)); r.removeFromTop (8);
-                auto top = r.removeFromTop (18);
-                g.setFont (look::text (14.5f, true));
-                g.setColour (look::ink); g.drawText (c.name, top, juce::Justification::centredLeft);
-                g.setColour (c.state == Check::problem ? look::red : look::amber); g.drawText (c.value, top, juce::Justification::centredRight);
-                juce::AttributedString a; a.append (c.text, look::text (13.0f), c.state == Check::problem ? look::ink : look::dim);
-                juce::TextLayout t; t.createLayout (a, (float) r.getWidth());
-                const int h = (int) std::ceil (t.getHeight());
-                t.draw (g, r.removeFromTop (h + 4).toFloat()); r.removeFromTop (8);
-            }
+            for (auto& c : report.checks) entry (g, r, c.name, c.value, c.text, c.state == Check::problem);
         }
 
         void paintFoot (juce::Graphics& g)
         {
-            g.setColour (look::card); g.fillRoundedRectangle (foot().toFloat(), 12.0f);
+            g.setColour (look::ink); g.fillRect (foot().translated (4, 4));
+            g.setColour (look::green); g.fillRect (foot());
+            g.setColour (look::ink); g.drawRect (foot(), 2);
+            g.setColour (look::sheet.withAlpha (0.55f)); g.drawRect (foot().reduced (5), 1);
+            {
+                auto m = markArea.withSizeKeepingCentre (markArea.getWidth(), 40);
+                look::emblem (g, m.removeFromLeft (34).toFloat().withSizeKeepingCentre (34, 34), look::sheet);
+                m.removeFromLeft (8);
+                g.setColour (look::sheet); g.setFont (look::text (15.0f, true)); g.drawText ("Umberfield", m.removeFromTop (21), juce::Justification::bottomLeft);
+                g.setFont (look::text (12.5f)); g.drawText ("Audio", m, juce::Justification::topLeft);
+            }
             auto r = footText;
             const bool bar = busy != Busy::no;
-            auto words = bar ? r.removeFromTop (r.getHeight() - 20) : r;
+            auto words = bar ? r.removeFromTop (r.getHeight() - 18) : r;
             juce::String side;
             if (busy == Busy::capturing || busy == Busy::checking)
             {
@@ -429,32 +485,210 @@ namespace umbrella
                 auto clock = [] (double s) { return juce::String ((int) s / 60) + ":" + juce::String ((int) s % 60).paddedLeft ('0', 2); };
                 if (from == From::outboard) side = (returnDb > -99.0f ? "Return " + juce::String (juce::roundToInt (returnDb)) + " dB    " : juce::String()) + clock (now) + " of " + clock (total);
             }
-            if (side.isNotEmpty()) { g.setColour (look::dim); g.setFont (look::text (13.5f)); g.drawText (side, words.removeFromRight (190), juce::Justification::centredRight); }
-            g.setColour (bad ? look::red : look::ink); g.setFont (look::text (14.5f, true));
+            if (side.isNotEmpty()) { g.setColour (look::paper); g.setFont (look::text (14.0f)); g.drawText (side, words.removeFromRight (190), juce::Justification::centredRight); }
+            if (bad) { g.setColour (look::yellow); g.fillRect (words.removeFromLeft (4).reduced (0, 4)); words.removeFromLeft (10); }
+            g.setColour (look::sheet); g.setFont (look::text (15.0f, true));
             g.drawFittedText (message, words, juce::Justification::centredLeft, 3, 1.0f);
             if (bar)
             {
-                auto b = r.withSizeKeepingCentre (r.getWidth(), 8).toFloat();
-                g.setColour (look::well); g.fillRoundedRectangle (b, 4.0f);
-                g.setColour (look::amber); g.fillRoundedRectangle (b.withWidth (std::max (8.0f, b.getWidth() * (float) juce::jlimit (0.0, 1.0, progress.load()))), 4.0f);
+                auto b = r.withSizeKeepingCentre (r.getWidth(), 9).toFloat();
+                g.setColour (look::deep); g.fillRect (b);
+                g.setColour (look::yellow); g.fillRect (b.withWidth (std::max (4.0f, b.getWidth() * (float) juce::jlimit (0.0, 1.0, progress.load()))));
+                g.setColour (look::ink); g.drawRect (b, 1.4f);
             }
         }
 
+        // ---- the layers ----
+        // where a mic stands against the first one: "0.49 ms later (17 cm), upside down"
+        juce::String whereText (size_t i) const
+        {
+            if (i == 0) return "Sets the time";
+            const auto& f = ray->fitOf (i);
+            if (! f.found) return "Too different to line up";
+            juce::String s;
+            if (ray->all()[i]->timed)
+            {
+                const double late = ray->lateness (i), ms = std::abs (late) * 1000.0 / kRate, cm = std::abs (late) / kRate * 34300.0;
+                s = ms < 0.01 ? juce::String ("Same distance") : juce::String (ms, 2) + " ms " + (late > 0 ? "later" : "sooner") + " (" + (cm < 10 ? juce::String (cm, 1) : juce::String (juce::roundToInt (cm))) + " cm)";
+            }
+            else s = "Lined up";
+            return f.inverted ? s + ", upside down" : s;
+        }
+
+        void clearLayers() { kept.clear(); ray = keptRay = nullptr; settings.clear(); takes.clear(); }
+
+        void drawPlate() { plate.show (ray, settings); }
+
+        void fillRows()
+        {
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                const bool on = step == Step::xray && ray != nullptr && i < ray->size();
+                rows[i].setVisible (on);
+                if (! on) continue;
+                const auto& f = ray->fitOf (i); const auto& l = *ray->all()[i];
+                juce::String w = i == 0 ? "sets the time" : ! f.found ? "doesn't line up" : l.timed ? juce::String (std::abs (ray->lateness (i)) * 1000.0 / kRate, 2) + (ray->lateness (i) < 0 ? " ms sooner" : " ms later") : "lined up";
+                if (f.inverted) w << ", flipped";
+                rows[i].show (i, l.name, w, settings[i]);
+            }
+        }
+
+        static juce::String hertz (double f) { return f >= 1000 ? juce::String (f / 1000, 1) + " kHz" : juce::String (juce::roundToInt (f / 10) * 10) + " Hz"; }
+
+        // the X-ray in a sentence or two
+        void tellFinding()
+        {
+            if (step != Step::xray || ray == nullptr || busy != Busy::no) return;
+            bad = false;
+            int on = 0; for (auto& s : settings) on += s.on ? 1 : 0;
+            if (ray->size() < 2) { message = ray->all()[0]->name + " is on the X-ray. Add another capture to lay over it."; repaint (foot()); return; }
+            if (on == 0) { message = "Every layer is off. Turn one on."; repaint (foot()); return; }
+            juce::StringArray v;
+            const auto t = ray->twins (settings);
+            if (on > 1) v.add (ray->all()[t.a]->name + " and " + ray->all()[t.b]->name + " are " + juce::String (juce::roundToInt (t.alike * 100)) + "% alike"
+                               + (t.alike > 0.9 ? ", so one of them could go." : "."));
+            juce::StringArray adds;
+            for (size_t i = 0; i < ray->size() && on > 1; ++i) if (settings[i].on)
+                if (const auto a = ray->adds (i, settings); a.first > 0) adds.add (ray->all()[i]->name + " is strongest " + (a.first < 45 ? "below " + hertz (a.second) : a.second > 15500 ? "above " + hertz (a.first) : "from " + hertz (a.first) + " to " + hertz (a.second)));
+            if (! adds.isEmpty()) { while (adds.size() > 3) adds.remove (adds.size() - 1); v.add (adds.joinIntoString ("; ") + "."); }
+            message = v.isEmpty() ? juce::String ("Only one layer is on.") : v.joinIntoString (" ");
+            repaint (foot());
+        }
+
+        // on the background thread: works out the X-ray with one more layer; the returned part runs here
+        std::function<void()> addLater (std::shared_ptr<const Layer> l, const juce::String& problem)
+        {
+            if (l == nullptr) return [this, problem] { fail (problem); };
+            auto all = kept; all.push_back (l);
+            auto x = std::make_shared<const XRay> (*signal, all);
+            return [this, all, x] { busy = Busy::no; setLayers (all, x); step = Step::xray; report = {}; takes.clear(); refresh(); };
+        }
+
+        void setLayers (const Layers& all, std::shared_ptr<const XRay> x)
+        {
+            kept = all; ray = keptRay = std::move (x);
+            settings.resize (kept.size());
+        }
+
+        void playMix (double from)
+        {
+            auto* d = devices.getCurrentAudioDevice();
+            if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
+            if (stopTape) stopTape();
+            const int turn = ++mixing;
+            worker.addJob ([this, turn, from, x = ray, set = settings, rate = d->getCurrentSampleRate(), safe = juce::Component::SafePointer<View> (this)]
+            {
+                if (turn != mixing.load()) return;
+                // the last passage, which every whole capture has; both ways equally loud, so it is the tone that is compared
+                auto a = std::make_shared<Mono> (mix (*x, set, false, 181, 189)), b = std::make_shared<Mono> (mix (*x, set, true, 181, 189));
+                for (auto* v : { a.get(), b.get() })
+                {
+                    const float g = (float) std::pow (10.0, std::min (-1.0 - toDb (peakOf (*v)), -20.0 - toDb (rmsOf (*v))) / 20.0);
+                    for (auto& s : *v) s *= g;
+                }
+                juce::MessageManager::callAsync ([this, safe, turn, a, b, rate, from]
+                {
+                    if (safe == nullptr || turn != mixing.load() || step != Step::xray || a->empty()) return;
+                    const double now = io.active() ? io.seconds() : from;
+                    io.choose (plate.lined());
+                    io.audition (*a, *b, rate, 0, 1, 0.0f, now);
+                    refresh();
+                });
+            });
+        }
+
+        void addMenu()
+        {
+            juce::PopupMenu m;
+            const bool room = kept.size() < (size_t) kMaxLayers;
+            m.addItem ("Record more mics on the same gear", room, false, [this] { io.stop(); setFrom (From::outboard); step = Step::source; report = {}; refresh(); });
+            juce::PopupMenu saved;
+            for (auto& p : Package::all())
+            {
+                const auto parts = p.mics();
+                if (parts.isEmpty()) { saved.addItem (p.name(), [this, p] { addRecording (p.name(), p.recording()); }); continue; }
+                juce::PopupMenu one;
+                one.addItem ("The mix", [this, p] { addRecording (p.name(), p.recording()); });
+                for (auto& f : parts) one.addItem (f.getFileNameWithoutExtension(), [this, p, f] { addRecording (f.getFileNameWithoutExtension().fromFirstOccurrenceOf (" ", false, false), f); });
+                saved.addSubMenu (p.name(), one);
+            }
+            m.addSubMenu ("An earlier capture", saved, room && saved.getNumItems() > 0);
+            m.addItem ("A .nam file...", room, false, [this] { chooseNam(); });
+            m.addSeparator();
+            m.addItem ("Clear the X-ray", [this] { io.stop(); clearLayers(); step = Step::source; refresh(); });
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (otherB));
+        }
+
+        void chooseNam()
+        {
+            chooser = std::make_unique<juce::FileChooser> ("A NAM to X-ray", juce::File::getSpecialLocation (juce::File::userHomeDirectory), "*.nam");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+            { if (fc.getResult() != juce::File()) addNam (fc.getResult()); });
+        }
+
+        void saveMix()
+        {
+            io.stop(); ++mixing;
+            juce::StringArray names;
+            for (size_t i = 0; i < kept.size(); ++i) if (settings[i].on) names.add (kept[i]->name);
+            later (Busy::analysing, "Mixing " + names.joinIntoString (", ") + "...", [this, x = ray, set = settings, name = nameE.getText(), what = names.joinIntoString (" + "), f = from]
+            {
+                auto r = std::make_shared<Report> (analyse (*signal, mix (*x, set, true), From::outboard));
+                juce::String err;
+                Package p;
+                if (! r->usable)
+                {
+                    juce::StringArray why; for (auto& c : r->checks) if (c.state == Check::problem) why.add (c.text);
+                    err = why.joinIntoString (" ");
+                }
+                else
+                {
+                    p = Package::save (Package::home(), name, *r, f, what, err);
+                    if (err.isEmpty() && ! p.saveMics (*x, set)) err = "The mix is saved, but its separate mics couldn't be. Is the disk full?";
+                }
+                return [this, r, p, err]
+                {
+                    if (err.isNotEmpty()) { fail (err); return; }
+                    busy = Busy::no; package = p; report = *r;
+                    package.notebook().replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize);
+                    recording = std::make_shared<const Mono> (std::move (r->aligned));
+                    step = Step::train;
+                    refresh();
+                };
+            });
+        }
+
         // ---- what the two buttons at the bottom do now ----
-        bool deviceReady() const { return devices.getCurrentAudioDevice() != nullptr && sendC.getSelectedItemIndex() >= 0 && returnC.getSelectedItemIndex() >= 0; }
+        int inputOf (size_t mic) const { const int id = mics[mic].input.getSelectedId(); return id > 0 && id != kOff ? id - 1 : -1; }
+        std::vector<size_t> micsOn() const { std::vector<size_t> v; for (size_t i = 0; i < mics.size(); ++i) if (inputOf (i) >= 0) v.push_back (i); return v; }
+        bool deviceReady() const { return devices.getCurrentAudioDevice() != nullptr && sendC.getSelectedItemIndex() >= 0 && ! micsOn().empty(); }
         bool sourceReady() const { return from == From::outboard ? deviceReady() : ! chain.empty() && rights.getToggleState(); }
 
         void refresh()
         {
             const bool free = busy == Busy::no, setup = free && step <= Step::capture;
-            for (auto* c : std::initializer_list<juce::Component*> { &outboardB, &pluginsB, &sendC, &returnC, &sendDb, &copyB, &rights, &nameE }) c->setEnabled (setup);
+            for (auto* c : std::initializer_list<juce::Component*> { &outboardB, &pluginsB, &sendC, &sendDb, &copyB, &rights, &nameE }) c->setEnabled (setup);
             for (auto& b : slots) b.setEnabled (setup);
+            for (size_t i = 0; i < mics.size(); ++i) { const bool room = kept.size() + i < (size_t) kMaxLayers; mics[i].name.setEnabled (setup && room); mics[i].input.setEnabled (setup && room); }
+            nameE.setEnabled (setup || (free && step == Step::xray));
+            const bool seen = ray != nullptr && ray->size() > 0 && step <= Step::xray && (ray->size() > 1 || step == Step::xray);
+            plate.setVisible (seen);
+            plate.listen.setVisible (step == Step::xray); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
+            if (seen) drawPlate();
+            for (auto& w : rows) w.setEnabled (true);
+            fillRows();
+            for (auto& w : rows) w.setEnabled (free);
             colabB.setVisible (step == Step::train);
             filesB.setVisible (step >= Step::train);
             originalB.setVisible (step == Step::listen); capturedB.setVisible (step == Step::listen);
             mainB.setEnabled (true); otherB.setEnabled (free); otherB.setVisible (true);
 
             if (! free) { mainB.setButtonText ("Stop"); mainB.setEnabled (busy != Busy::loading && busy != Busy::scoring && busy != Busy::analysing); otherB.setVisible (false); }
+            else if (step == Step::xray)
+            {
+                bool any = false; for (auto& q : settings) any = any || q.on;
+                mainB.setButtonText (kept.size() > 1 ? "Save the mix" : "Save"); mainB.setEnabled (any && kept.size() > 1); otherB.setButtonText ("Add a layer...");
+            }
             else if (step == Step::train) { mainB.setButtonText ("Load the .nam"); otherB.setButtonText ("New capture"); }
             else if (step == Step::listen) { mainB.setButtonText (io.active() ? "Stop" : "Play"); otherB.setButtonText ("New capture"); }
             else if (signal == nullptr) { mainB.setButtonText ("Get the signal"); otherB.setButtonText ("Choose the file..."); }
@@ -463,16 +697,18 @@ namespace umbrella
 
             if (free && ! bad)
             {
-                if (step == Step::train) message = package.name() + " is captured and saved. Train it, then load the .nam here.";
+                if (step == Step::xray) tellFinding();
+                else if (step == Step::train) message = package.name() + " is captured and saved. Train it, then load the .nam here.";
                 else if (step == Step::listen) message = package.name() + ": the capture against the original.";
                 else if (signal == nullptr) message = "First, NAM's test signal: a 27 MB download, once. After that, capturing needs no internet.";
                 else if (step == Step::source)
                     message = from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? "Turn on your interface in Audio settings first."
-                                                       : deviceReady() ? "Plug the output into your gear and your gear into the input, then Check."
+                                                       : deviceReady() ? (kept.empty() ? "Plug the output into your gear and your gear, or a mic on it, into an input. Then Check." : "Move the mics, leave the gear as it was, and Check. These join the " + juce::String (kept.size()) + " on the X-ray.")
                                                                        : "Turn on an input and an output in Audio settings first.")
                                                      : chain.empty() ? "Load the plugins to capture, or copy them from a track."
                                                      : rights.getToggleState() ? "Ready to check the chain." : "Tick the license box when you know you may capture these plugins.";
-                else message = from == From::outboard ? "All good. The capture plays for 3:10. Leave the gear alone while it runs." : "All good. Ready to capture.";
+                else message = ray != nullptr && ray->size() > 1 ? "All good. Move a mic and check again, or capture: it plays for 3:10, and the gear must stay as it is."
+                       : from == From::outboard ? "All good. The capture plays for 3:10. Leave the gear alone while it runs." : "All good. Ready to capture.";
             }
             repaint();
         }
@@ -480,7 +716,7 @@ namespace umbrella
         void changed()   // the source isn't what was checked any more
         {
             if (busy != Busy::no || step > Step::capture) return;
-            step = Step::source; bad = false; report = {};
+            step = Step::source; bad = false; report = {}; takes.clear(); ray = keptRay; settings.resize (kept.size());
             refresh();
         }
 
@@ -488,7 +724,8 @@ namespace umbrella
         {
             if (busy != Busy::no) { stopEverything(); return; }
             bad = false;
-            if (step == Step::train) chooseModel();
+            if (step == Step::xray) saveMix();
+            else if (step == Step::train) chooseModel();
             else if (step == Step::listen) togglePlay();
             else if (signal == nullptr) download();
             else run (step != Step::source);
@@ -497,8 +734,9 @@ namespace umbrella
         void otherAction()
         {
             bad = false;
-            if (step >= Step::train) { io.stop(); package = {}; recording = nullptr; result = {}; report = {}; step = Step::source; refresh(); }
+            if (step >= Step::train) { io.stop(); package = {}; recording = nullptr; clearLayers(); result = {}; report = {}; step = Step::source; refresh(); }
             else if (signal == nullptr) chooseSignal();
+            else if (step == Step::xray) addMenu();
             else if (step == Step::source) earlierMenu();
             else run (false);
         }
@@ -564,8 +802,9 @@ namespace umbrella
         // ---- checking and capturing ----
         juce::String sourceText() const
         {
-            return from == From::plugins ? chain.names().joinIntoString (" > ")
-                                         : sendC.getText() + " at " + juce::String (sendDb.getValue(), 1) + " dB, back on " + returnC.getText();
+            if (from == From::plugins) return chain.names().joinIntoString (" > ");
+            juce::StringArray v; for (auto i : micsOn()) v.add (mics[i].name.getText() + " on " + mics[i].input.getText());
+            return sendC.getText() + " at " + juce::String (sendDb.getValue(), 1) + " dB, back: " + v.joinIntoString (", ");
         }
 
         void run (bool whole)
@@ -573,7 +812,7 @@ namespace umbrella
             const double start = whole ? 0.0 : kQuickFrom;
             auto play = whole ? signal : std::make_shared<const Mono> (signal->begin() + (long) at (kQuickFrom), signal->begin() + (long) at (kQuickTo));
             step = whole ? Step::capture : Step::check;
-            report = {};
+            report = {}; takes.clear();
             const auto what = whole ? Busy::capturing : Busy::checking;
             if (from == From::plugins)
             {
@@ -585,7 +824,7 @@ namespace umbrella
                     auto r = std::make_shared<Report>();
                     if (ok) *r = analyse (*play, *y, From::plugins, start);
                     if (ok && stereo) r->add (Check::note, "Stereo", "One side", "The chain is stereo and a NAM is mono, so the louder side is captured.");
-                    return [this, ok, r, whole] { chain.end(); if (ok) done (*r, whole); else { step = Step::source; fail ("Stopped. Nothing was saved."); } };
+                    return [this, ok, r, whole] { chain.end(); if (ok) { ray = keptRay; settings.resize (kept.size()); done (*r, whole); } else { step = Step::source; fail ("Stopped. Nothing was saved."); } };
                 });
                 return;
             }
@@ -593,7 +832,9 @@ namespace umbrella
             if (d == nullptr) { step = Step::source; fail ("The interface is off. Turn it on in Audio settings."); return; }
             if (stopTape) stopTape();
             const double rate = d->getCurrentSampleRate();
-            const int out = sendC.getSelectedItemIndex(), in = returnC.getSelectedItemIndex();
+            const int out = sendC.getSelectedItemIndex();
+            std::vector<int> in; playingNames.clear();
+            for (auto i : micsOn()) if (kept.size() + in.size() < (size_t) kMaxLayers) { in.push_back (inputOf (i)); playingNames.add (mics[i].name.getText().trim().isEmpty() ? "Mic " + juce::String (i + 1) : mics[i].name.getText().trim()); }
             const float db = (float) sendDb.getValue();
             dropouts = std::max (0, d->getXRunCount());
             lastPosition = 0; stalled = 0; returnDb = -100.0f;
@@ -606,6 +847,7 @@ namespace umbrella
             playing = play; playingStart = start; playingWhole = whole;
         }
         std::shared_ptr<const Mono> playing;
+        juce::StringArray playingNames;
         double playingStart = 0;
         bool playingWhole = false, started = false;
 
@@ -614,16 +856,51 @@ namespace umbrella
             started = false;
             auto* d = devices.getCurrentAudioDevice();
             const int lost = d != nullptr ? std::max (0, d->getXRunCount()) - dropouts : 0;
-            later (Busy::analysing, "Looking at what came back...", [this, play = playing, start = playingStart, whole = playingWhole, lost]
+            later (Busy::analysing, "Looking at what came back...", [this, play = playing, start = playingStart, whole = playingWhole, names = playingNames, lost]
             {
-                auto r = std::make_shared<Report> (analyse (*play, io.result(), From::outboard, start));
-                if (lost > 0)
+                struct Heard { std::vector<std::pair<juce::String, Report>> takes; Layers all; std::shared_ptr<const XRay> ray; };
+                auto h = std::make_shared<Heard>();
+                h->all = kept;
+                const auto got = io.results();
+                bool usable = true;
+                for (size_t i = 0; i < got.size(); ++i)
                 {
-                    r->add (Check::problem, "Dropouts", juce::String (lost), "The computer couldn't keep up. Choose a bigger buffer in Audio settings.");
-                    r->usable = false;
+                    auto r = analyse (*play, got[i], From::outboard, start);
+                    if (lost > 0)
+                    {
+                        r.add (Check::problem, "Dropouts", juce::String (lost), "The computer couldn't keep up. Choose a bigger buffer in Audio settings.");
+                        r.usable = false;
+                    }
+                    usable = usable && r.usable;
+                    auto l = std::make_shared<Layer>();
+                    l->name = names[(int) i]; l->start = start; l->timed = kept.empty();
+                    l->late = i == 0 ? 0 : r.delay - h->takes.front().second.delay;
+                    l->audio = got.size() + kept.size() > 1 ? r.aligned : Mono();
+                    h->all.push_back (l);
+                    h->takes.emplace_back (names[(int) i], std::move (r));
                 }
-                return [this, r, whole] { done (*r, whole); };
+                if (usable && h->all.size() > 1) h->ray = std::make_shared<const XRay> (*signal, h->all);
+                return [this, h, whole, usable]
+                {
+                    if (h->all.size() == 1) { done (h->takes[0].second, whole); return; }
+                    // more than one: all of them have to be right, and then they meet on the X-ray
+                    takes = std::move (h->takes);
+                    for (auto& t : takes) t.second.aligned = {};
+                    if (! usable) { done (takes, whole); return; }
+                    ray = h->ray; settings.resize (h->all.size());
+                    busy = Busy::no;
+                    if (whole) { setLayers (h->all, h->ray); takes.clear(); step = Step::xray; }
+                    else step = Step::capture;
+                    refresh();
+                };
             });
+        }
+
+        void done (const std::vector<std::pair<juce::String, Report>>& all, bool whole)   // one of several mics isn't right
+        {
+            Report r; r.usable = false;
+            for (auto& [name, one] : all) for (auto& c : one.checks) if (c.state == Check::problem) r.checks.push_back ({ c.state, name + "'s " + c.name.toLowerCase(), c.value, c.text });
+            done (r, whole);
         }
 
         void done (const Report& r, bool whole)
@@ -633,12 +910,18 @@ namespace umbrella
             if (! r.usable)
             {
                 juce::StringArray names;
-                for (auto& c : r.checks) if (c.state == Check::problem) names.addIfNotAlreadyThere (c.name.toLowerCase());
+                for (auto& c : r.checks) if (c.state == Check::problem) names.addIfNotAlreadyThere (takes.empty() ? c.name.toLowerCase() : c.name);
                 step = Step::source;
                 fail ("Not yet: look at " + names.joinIntoString (" and ") + " on the right, fix it, and check again.");
                 return;
             }
             if (! whole) { step = Step::capture; refresh(); return; }
+            if (! kept.empty())   // a plugin chain captured to lie over what is on the X-ray
+            {
+                auto l = std::make_shared<Layer>(); l->name = nameE.getText(); l->audio = r.aligned;
+                later (Busy::analysing, "Laying it over the others...", [this, l] { return addLater (l, {}); });
+                return;
+            }
             juce::String err;
             package = Package::save (Package::home(), nameE.getText(), r, from, sourceText(), err);
             if (err.isNotEmpty()) { fail (err); return; }
@@ -656,6 +939,11 @@ namespace umbrella
             if (all.empty()) m.addItem ("No captures yet", false, false, [] {});
             for (size_t i = 0; i < std::min<size_t> (all.size(), 30); ++i)
                 m.addItem (all[i].name() + (all[i].model().existsAsFile() ? "   (trained)" : ""), [this, p = all[i]] { openPackage (p); });
+            m.addSeparator();
+            juce::PopupMenu x;
+            for (size_t i = 0; i < std::min<size_t> (all.size(), 30); ++i) x.addItem (all[i].name(), [this, p = all[i]] { addRecording (p.name(), p.recording()); });
+            m.addSubMenu ("Lay on the X-ray", x, ! all.empty());
+            m.addItem ("X-ray a .nam file...", [this] { chooseNam(); });
             m.addSeparator();
             m.addItem ("Open the captures folder", [] { Package::home().createDirectory(); Package::home().revealToUser(); });
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (otherB));
@@ -732,12 +1020,19 @@ namespace umbrella
             if (now != deviceNow)
             {
                 deviceNow = now;
-                sendC.clear (juce::dontSendNotification); returnC.clear (juce::dontSendNotification);
+                sendC.clear (juce::dontSendNotification);
                 for (int i = 0; i < outs.size(); ++i) sendC.addItem (outs[i], i + 1);
-                for (int i = 0; i < ins.size(); ++i) returnC.addItem (ins[i], i + 1);
+                for (size_t m = 0; m < mics.size(); ++m)   // each keeps its input if it is still there; to begin with, the first one is on
+                {
+                    auto& c = mics[m].input;
+                    const auto was = c.getText();
+                    c.clear (juce::dontSendNotification);
+                    c.addItem ("Off", kOff);
+                    for (int i = 0; i < ins.size(); ++i) c.addItem (ins[i], i + 1);
+                    c.setSelectedId (ins.contains (was) ? ins.indexOf (was) + 1 : m == 0 && ! ins.isEmpty() ? 1 : kOff, juce::dontSendNotification);
+                }
                 sendC.setSelectedItemIndex (outs.size() > 2 ? 2 : outs.size() - 1, juce::dontSendNotification);   // not the speakers, if there is another
-                returnC.setSelectedItemIndex (ins.isEmpty() ? -1 : 0, juce::dontSendNotification);
-                if (io.active() && step == Step::listen) io.stop();
+                if (io.active() && step >= Step::xray) io.stop();
                 changed(); refresh();
             }
             // the chain as loaded
@@ -747,7 +1042,7 @@ namespace umbrella
                 const auto u = chain.unit (s);
                 const auto t = juce::String (s + 1) + "   " + (u == nullptr ? juce::String ("Empty") : u->name() + (u->bypassed.load() ? " (off)" : ""));
                 slots[(size_t) s].setButtonText (t);
-                slots[(size_t) s].setColour (juce::TextButton::textColourOffId, u == nullptr ? look::dim : look::ink);
+                slots[(size_t) s].setColour (juce::TextButton::textColourOffId, u == nullptr ? look::soft : look::ink);
                 c.add (t);
             }
             if (const auto t = c.joinIntoString ("|"); t != chainNow) { chainNow = t; if (from == From::plugins) changed(); }
@@ -761,6 +1056,7 @@ namespace umbrella
                 lastPosition = io.position();
                 if (stalled > 45) { io.stop(); started = false; step = Step::source; fail ("The interface stopped answering, so the take was thrown away. Check its cable and Audio settings."); return; }
             }
+            if (remix > 0 && --remix == 0 && io.active() && step == Step::xray) playMix (0.0);
             if (busy != Busy::no) repaint (foot());
         }
     };
@@ -768,7 +1064,7 @@ namespace umbrella
     class Window final : public juce::DocumentWindow
     {
     public:
-        Window (InsertHost& h, juce::AudioDeviceManager& d, DevicePass& p) : DocumentWindow ("TheUmbrella", look::ground, closeButton | minimiseButton), view (h, d, p)
+        Window (InsertHost& h, juce::AudioDeviceManager& d, DevicePass& p) : DocumentWindow ("TheUmbrella", look::paper, closeButton | minimiseButton), view (h, d, p)
         {
             setUsingNativeTitleBar (true);
             setContentNonOwned (&view, true);

@@ -4,10 +4,10 @@
 //   Chain        a plugin chain of its own (VST3, NAM, IR, The Workshop...), loaded from the usual slot menu or copied
 //                from a track, and run offline on the test signal. The console never hears it.
 //   DevicePass   takes over the interface: sends the test signal out of one output to real gear and records what comes
-//                back on one input; or plays the finished capture against the original. The console is silent meanwhile.
+//                back on one input, or on several mics at once; or plays the finished capture against the original. The console is silent meanwhile.
 //   Package      a capture's folder: the recording, what was captured and how, and the trained .nam once it is there
 //   score        how close a trained .nam is to the recording
-#include "UmbrellaSignal.h"
+#include "UmbrellaXray.h"
 
 namespace umbrella
 {
@@ -116,7 +116,7 @@ namespace umbrella
     public:
         // ---- message thread ----
         // sends `signal` (at 48 kHz) at a level, and records for a second and a half longer
-        void record (const Mono& signal, double deviceRate, int outChannel, int inChannel, float sendDb)
+        void record (const Mono& signal, double deviceRate, int outChannel, const std::vector<int>& inChannels, float sendDb)
         {
             stop();
             rate = deviceRate;
@@ -124,13 +124,15 @@ namespace umbrella
             b.clear();
             const float g = std::pow (10.0f, sendDb / 20.0f);
             for (auto& x : a) x *= g;
-            got.assign (a.size() + (size_t) (1.5 * rate), 0.0f);
-            out = outChannel; in = inChannel; out2 = -1;
+            length = a.size() + (size_t) (1.5 * rate);
+            in = inChannels;
+            got.assign (in.size(), Mono (length, 0.0f));
+            out = outChannel; out2 = -1;
             begin (recording);
         }
 
         // plays two versions of the same passage round and round, one at a time (choose())
-        void audition (const Mono& original, const Mono& captured, double deviceRate, int left, int right, float db)
+        void audition (const Mono& original, const Mono& captured, double deviceRate, int left, int right, float db, double fromSeconds = 0.0)
         {
             stop();
             rate = deviceRate;
@@ -139,8 +141,8 @@ namespace umbrella
             const float g = std::pow (10.0f, db / 20.0f);
             for (auto* v : { &a, &b }) for (auto& x : *v) x *= g;
             b.resize (a.size(), 0.0f);
-            out = left; out2 = right; in = -1; blend = second.load() ? 1.0f : 0.0f;
-            begin (playing);
+            out = left; out2 = right; blend = second.load() ? 1.0f : 0.0f;
+            begin (playing, a.empty() ? 0 : (size_t) (fromSeconds * rate) % a.size());
         }
         void choose (bool captured) { second = captured; }
         bool choseCaptured() const { return second.load(); }
@@ -155,12 +157,13 @@ namespace umbrella
         bool active() const { return mode.load() != idle; }
         bool isRecording() const { return mode.load() == recording; }
         bool finished() const { return done.load(); }
-        double progress() const { return got.empty() ? 0.0 : std::min (1.0, (double) pos.load() / (double) got.size()); }
+        double progress() const { return length == 0 ? 0.0 : std::min (1.0, (double) pos.load() / (double) length); }
         size_t position() const { return pos.load(); }
-        float takePeak() { return peak.exchange (0.0f); }   // the return since the last look, for a meter
+        double seconds() const { return (double) pos.load() / rate; }
+        float takePeak() { return peak.exchange (0.0f); }   // the loudest return since the last look, for a meter
 
-        // the recording at 48 kHz, once finished
-        Mono result() const { return resample (got, rate, kRate); }
+        // the recordings at 48 kHz, once finished: one for each input, in the order they were asked for
+        std::vector<Mono> results() const { std::vector<Mono> v; for (auto& g : got) v.push_back (resample (g, rate, kRate)); return v; }
 
         // ---- audio thread: true if it has taken the block ----
         bool process (const float* const* ins, int numIn, float* const* outs, int numOut, int n)
@@ -174,15 +177,18 @@ namespace umbrella
             float* o2 = out2 >= 0 && out2 < numOut ? outs[out2] : nullptr;
             if (m == recording)
             {
-                const float* x = in >= 0 && in < numIn ? ins[in] : nullptr;
+                const int take = (int) std::min<size_t> ((size_t) n, length - std::min (length, p));
                 float top = peak.load();
-                for (int i = 0; i < n && p < got.size(); ++i, ++p)
+                for (size_t k = 0; k < in.size(); ++k)
                 {
-                    if (o1 != nullptr && p < a.size()) o1[i] = a[p];
-                    if (x != nullptr) { got[p] = x[i]; top = std::max (top, std::abs (x[i])); }
+                    const float* x = in[k] >= 0 && in[k] < numIn ? ins[in[k]] : nullptr;
+                    if (x == nullptr) continue;
+                    for (int i = 0; i < take; ++i) { got[k][p + (size_t) i] = x[i]; top = std::max (top, std::abs (x[i])); }
                 }
+                if (o1 != nullptr) for (int i = 0; i < take && p + (size_t) i < a.size(); ++i) o1[i] = a[p + (size_t) i];
+                p += (size_t) take;
                 peak = top;
-                if (p >= got.size()) { done = true; mode = idle; }
+                if (p >= length) { done = true; mode = idle; }
             }
             else if (! a.empty())
             {
@@ -203,15 +209,18 @@ namespace umbrella
 
     private:
         enum Mode { idle, recording, playing };
-        void begin (Mode m) { pos = 0; done = false; peak = 0.0f; mode = m; }
+        void begin (Mode m, size_t from = 0) { pos = from; done = false; peak = 0.0f; mode = m; }
         std::atomic<int> mode { idle };
         std::atomic<bool> inside { false }, done { false }, second { false };
         std::atomic<size_t> pos { 0 };
         std::atomic<float> peak { 0.0f };
         double rate = kRate;
-        int out = 0, out2 = -1, in = 0;
+        int out = 0, out2 = -1;
+        std::vector<int> in;
         float blend = 0.0f;
-        Mono a, b, got;
+        size_t length = 0;
+        Mono a, b;
+        std::vector<Mono> got;
     };
 
     // ------------------------------------------------------------------------------------------------- the saved capture
@@ -225,6 +234,38 @@ namespace umbrella
         juce::File notebook() const { return folder.getChildFile ("TheUmbrella.ipynb"); }
         juce::File model() const { return folder.getChildFile (folder.getFileName() + ".nam"); }
         juce::String name() const { return folder.getFileName(); }
+        juce::File micsFolder() const { return folder.getChildFile ("mics"); }
+        juce::Array<juce::File> mics() const
+        {
+            auto v = micsFolder().findChildFiles (juce::File::findFiles, false, "*.wav");
+            v.sort();
+            return v;
+        }
+
+        // the mics a mix was made of, each lined up and full length so it can be trained by itself too, and how they were set
+        bool saveMics (const XRay& x, const std::vector<LayerSetting>& set) const
+        {
+            juce::Array<juce::var> list;
+            bool ok = true;
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("name", x.all()[i]->name);
+                o->setProperty ("inTheMix", set[i].on);
+                if (x.all()[i]->timed || i == 0) o->setProperty ("heardLaterBySamples", x.lateness (i));
+                o->setProperty ("nudgedBySamples", set[i].nudge);
+                o->setProperty ("turnedOver", x.signOf (i, set[i], true) < 0);
+                o->setProperty ("levelDb", set[i].levelDb);
+                list.add (juce::var (o));
+                auto v = shifted (x.all()[i]->audio, x.delayOf (i, set[i], true));
+                if (x.signOf (i, set[i], true) < 0) for (auto& s : v) s = -s;
+                const auto file = juce::File::createLegalFileName (juce::String (i + 1) + " " + x.all()[i]->name) + ".wav";
+                ok &= writeWav (micsFolder().getChildFile (file), v);
+            }
+            auto info = juce::JSON::parse (notes());
+            if (auto* o = info.getDynamicObject()) o->setProperty ("mics", list);
+            return ok && notes().replaceWithText (juce::JSON::toString (info));
+        }
 
         // a new folder (an earlier capture of the same name is never written over)
         static Package save (const juce::File& parent, const juce::String& wanted, const Report& r, From from, const juce::String& source, juce::String& err)
@@ -280,10 +321,8 @@ namespace umbrella
         const char* words() const { return error < 0.01 ? "Very close" : error < 0.03 ? "Close" : error < 0.08 ? "Fair" : "Not a good match"; }
     };
 
-    // Not on the message thread for a big model: it plays ten seconds through it.
-    inline Score score (const juce::File& namFile, const Mono& signal, const Mono& recording)
+    inline std::unique_ptr<nam::DSP> openNam (const juce::File& namFile, juce::String& problem)
     {
-        Score s;
         std::unique_ptr<nam::DSP> m;
         try
         {
@@ -293,23 +332,39 @@ namespace umbrella
             m = nam::get_dsp (std::filesystem::path (namFile.getFullPathName().toStdString()));
            #endif
         }
-        catch (const std::exception& e) { s.problem = juce::String ("This .nam can't be read: ") + e.what(); return s; }
-        if (m == nullptr) { s.problem = "This .nam can't be read."; return s; }
-        if (const double r = m->GetExpectedSampleRate(); r > 0 && std::abs (r - kRate) > 1.0) { s.problem = "This .nam wasn't made from a 48 kHz recording."; return s; }
+        catch (const std::exception& e) { problem = juce::String ("This .nam can't be read: ") + e.what(); return nullptr; }
+        if (m == nullptr) { problem = "This .nam can't be read."; return nullptr; }
+        if (const double r = m->GetExpectedSampleRate(); r > 0 && std::abs (r - kRate) > 1.0) { problem = "This .nam wasn't made from a 48 kHz recording."; return nullptr; }
+        return m;
+    }
 
-        const size_t from = at (180.6), pad = at (0.4), n = at (9);   // the quiet before the last passage, then the passage
+    // a sound played through a .nam; empty if it was cancelled
+    inline Mono through (nam::DSP& m, const Mono& x, const std::function<bool (double)>& progress = {})
+    {
         constexpr int block = 512;
-        m->Reset (kRate, block);
-        Mono x (signal.begin() + (long) from, signal.end()), y (x.size(), 0.0f);
+        m.Reset (kRate, block);
+        Mono y (x.size(), 0.0f);
         std::vector<float> i1 (block), o1 (block);
         for (size_t p = 0; p < x.size(); p += block)
         {
             const int k = (int) std::min<size_t> (block, x.size() - p);
             std::copy_n (x.begin() + (long) p, k, i1.begin());
             float* i[1] = { i1.data() }; float* o[1] = { o1.data() };
-            m->process (i, o, k);
+            m.process (i, o, k);
             std::copy_n (o1.begin(), k, y.begin() + (long) p);
+            if (progress && (p / block) % 64 == 0 && ! progress ((double) p / (double) x.size())) return {};
         }
+        return y;
+    }
+
+    // Not on the message thread for a big model: it plays ten seconds through it.
+    inline Score score (const juce::File& namFile, const Mono& signal, const Mono& recording)
+    {
+        Score s;
+        const auto m = openNam (namFile, s.problem);
+        if (m == nullptr) return s;
+        const size_t from = at (180.6), pad = at (0.4), n = at (9);   // the quiet before the last passage, then the passage
+        const Mono y = through (*m, Mono (signal.begin() + (long) from, signal.end()));
         // the trainer takes out the last few samples of delay itself, so the two are lined up again here
         const Mono rec (recording.begin() + (long) from, recording.end());
         const int reach = (int) at (0.03);
