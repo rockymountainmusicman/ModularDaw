@@ -17,6 +17,14 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#if defined (_WIN32)
+ // two kernel32 calls, declared here so the engine headers don't pull in <windows.h>
+ extern "C" __declspec(dllimport) void* __stdcall GetCurrentThread();
+ extern "C" __declspec(dllimport) int __stdcall SetThreadPriority (void* thread, int priority);
+#elif defined (__APPLE__) || defined (__linux__)
+ #include <pthread.h>
+ #include <sched.h>
+#endif
 #if defined (__SSE__) || defined (_M_X64) || defined (_M_IX86)
  #include <xmmintrin.h>
  #define MDAW_X86 1
@@ -266,8 +274,22 @@ namespace mdaw
             }
         }
 
+        // the workers share the audio thread's deadline, so they get the same standing with the system: on Windows
+        // the highest normal priority (a preempted worker holding a heavy chain made the block late), elsewhere a
+        // real-time slot where the system allows it (it quietly stays normal where it doesn't)
+        static void audioPriority()
+        {
+           #if defined (_WIN32)
+            SetThreadPriority (GetCurrentThread(), 15);   // THREAD_PRIORITY_TIME_CRITICAL
+           #elif defined (__APPLE__) || defined (__linux__)
+            sched_param p {}; p.sched_priority = std::max (1, sched_get_priority_max (SCHED_RR) - 10);
+            pthread_setschedparam (pthread_self(), SCHED_RR, &p);
+           #endif
+        }
+
         void workerLoop (int thread)
         {
+            audioPriority();
             noDenormals();
             uint64_t seen = gen.load();
             int idle = 0;
