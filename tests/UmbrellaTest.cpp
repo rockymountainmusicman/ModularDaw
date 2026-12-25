@@ -1,0 +1,428 @@
+// TheUmbrella: the checks, the plugin chain, the interface pass, the saved capture and the score.
+// The test signal is NAM's own and isn't in this repository, so the checks run on a stand-in with the same layout. With
+// the real file (MDAW_TEST_SIGNAL=path) and a capture made from a known circuit, its fingerprint is checked too.
+#include <JuceHeader.h>
+#include "app/StripView.h"
+#include "app/InsertHost.h"
+#include "app/UmbrellaView.h"
+
+#include <cstdio>
+
+static int failures = 0;
+static void check (bool ok, const juce::String& what) { std::printf ("%s  %s\n", ok ? "PASS" : "FAIL", what.toRawUTF8()); std::fflush (stdout); if (! ok) ++failures; }
+
+using namespace umbrella;
+
+// the layout of NAM's signal: 9 s of playing (quiet by 7.75 s), silence, blips, chirps, noise, playing, silence, the
+// first 9 s again. Playing: plucked notes with harmonics.
+static Mono standIn()
+{
+    Mono v ((size_t) kSignalLength, 0.0f);
+    juce::Random rng (7);
+    auto notes = [&] (double from, double to)
+    {
+        for (double t = from; t < to; t += 0.35)
+        {
+            const double f = 82.4 * std::pow (2.0, rng.nextInt (30) / 12.0), g = 0.1 + 0.4 * rng.nextDouble();
+            const size_t a = at (t), b = std::min (at (to), at (t + 1.2));
+            for (size_t i = a; i < b; ++i)
+            {
+                const double s = (double) (i - a) / kRate;
+                double x = 0;
+                for (int h = 1; h < 9; ++h) x += std::sin (juce::MathConstants<double>::twoPi * f * h * s) * std::exp (-s * (2.0 + h)) / h;
+                v[i] += (float) (0.5 * g * x);
+            }
+        }
+    };
+    notes (0.2, 7.7);
+    v[at (10.5)] = v[at (11.5)] = 0.99f;
+    double ph = 0;
+    for (size_t i = at (12); i < at (15); ++i) { const double t = (double) (i - at (12)) / (3 * kRate); ph += juce::MathConstants<double>::twoPi * 20.0 * std::pow (1000.0, t) / kRate; v[i] = 0.5f * (float) std::sin (ph); }
+    for (size_t i = at (15); i < at (17); ++i) v[i] = 0.2f * (float) (rng.nextDouble() * 2 - 1);
+    notes (17, 180);
+    std::copy (v.begin(), v.begin() + (long) at (9), v.begin() + (long) at (181));
+    return v;
+}
+
+// an amp of sorts: a high pass, a soft clip, a low pass, then so many samples late
+static Mono amp (const Mono& x, int delay, float drive = 6.0f, float level = 0.4f, float hiss = 1.0e-4f)
+{
+    Mono y (x.size() + at (1.5), 0.0f);
+    juce::Random rng (3);
+    float hp = 0, prev = 0, lp = 0;
+    for (size_t i = 0; i < y.size(); ++i)
+    {
+        const float s = i >= (size_t) delay && i - (size_t) delay < x.size() ? x[i - (size_t) delay] : 0.0f;
+        hp = 0.99f * (hp + s - prev); prev = s;
+        lp += 0.45f * (std::tanh (drive * hp) - lp);
+        y[i] = level * lp + hiss * (rng.nextFloat() * 2 - 1);
+    }
+    return y;
+}
+
+static juce::String say (const Report& r) { juce::StringArray v; for (auto& c : r.checks) v.add (c.name + " " + c.value); return v.joinIntoString (", "); }
+static bool problem (const Report& r, const char* n) { auto* c = r.find (n); return c != nullptr && c->state == Check::problem; }
+
+// ---- the panel, used as a person would, with an interface that isn't there ----
+// the pretend interface: 4 outs, 2 ins, an amp on a cable from output 3 to input 1, 600 samples round trip, running
+// many times faster than real time
+struct PretendDevice final : juce::AudioIODevice, juce::Thread
+{
+    PretendDevice() : AudioIODevice ("Pretend interface", "Pretend"), Thread ("pretend") {}
+    ~PretendDevice() override { close(); }
+    juce::StringArray getOutputChannelNames() override { return { "Out 1", "Out 2", "Out 3", "Out 4" }; }
+    juce::StringArray getInputChannelNames() override { return { "In 1", "In 2" }; }
+    juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
+    juce::Array<int> getAvailableBufferSizes() override { return { 256 }; }
+    int getDefaultBufferSize() override { return 256; }
+    juce::String open (const juce::BigInteger&, const juce::BigInteger&, double, int) override { opened = true; return {}; }
+    void close() override { stop(); opened = false; }
+    bool isOpen() override { return opened; }
+    void start (juce::AudioIODeviceCallback* c) override { stop(); cb = c; c->audioDeviceAboutToStart (this); startThread(); }
+    void stop() override { stopThread (2000); if (cb != nullptr) { cb->audioDeviceStopped(); cb = nullptr; } }
+    bool isPlaying() override { return isThreadRunning(); }
+    juce::String getLastError() override { return {}; }
+    int getCurrentBufferSizeSamples() override { return 256; }
+    double getCurrentSampleRate() override { return 48000.0; }
+    int getCurrentBitDepth() override { return 24; }
+    juce::BigInteger getActiveOutputChannels() const override { return juce::BigInteger (15); }
+    juce::BigInteger getActiveInputChannels() const override { return juce::BigInteger (3); }
+    int getOutputLatencyInSamples() override { return 0; }
+    int getInputLatencyInSamples() override { return 0; }
+    int getXRunCount() const noexcept override { return 0; }
+    void run() override
+    {
+        std::vector<std::vector<float>> o (4, std::vector<float> (256)), i (2, std::vector<float> (256));
+        float* outs[] = { o[0].data(), o[1].data(), o[2].data(), o[3].data() };
+        const float* ins[] = { i[0].data(), i[1].data() };
+        std::vector<float> cable (600 - 256, 0.0f); size_t w = 0; float lp = 0; juce::Random rng (5);
+        for (int k = 0; ! threadShouldExit(); ++k)
+        {
+            cb->audioDeviceIOCallbackWithContext (ins, 2, outs, 4, 256, {});
+            for (size_t s = 0; s < 256; ++s)
+            {
+                lp += 0.4f * (std::tanh (gain * o[2][s]) - lp);
+                i[0][s] = cable[w]; cable[w] = 0.45f * lp + 1.0e-4f * (rng.nextFloat() * 2 - 1); w = (w + 1) % cable.size();
+            }
+            if (k % 10 == 0) wait (1);
+        }
+    }
+    std::atomic<float> gain { 40.0f };
+    juce::AudioIODeviceCallback* cb = nullptr;
+    bool opened = false;
+};
+struct PretendType final : juce::AudioIODeviceType
+{
+    PretendType() : AudioIODeviceType ("Pretend") {}
+    void scanForDevices() override {}
+    juce::StringArray getDeviceNames (bool) const override { return { "Pretend interface" }; }
+    int getDefaultDeviceIndex (bool) const override { return 0; }
+    int getIndexOfDevice (juce::AudioIODevice* d, bool) const override { return d != nullptr ? 0 : -1; }
+    bool hasSeparateInputsAndOutputs() const override { return false; }
+    juce::AudioIODevice* createDevice (const juce::String&, const juce::String&) override { return new PretendDevice(); }
+};
+struct Router final : juce::AudioIODeviceCallback
+{
+    DevicePass io;
+    void audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut, int n, const juce::AudioIODeviceCallbackContext&) override
+    {
+        if (io.process (in, numIn, out, numOut, n)) return;
+        for (int c = 0; c < numOut; ++c) std::memset (out[c], 0, sizeof (float) * (size_t) n);
+    }
+    void audioDeviceAboutToStart (juce::AudioIODevice*) override {}
+    void audioDeviceStopped() override {}
+};
+
+static void runFor (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+static juce::TextButton* button (juce::Component& v, const juce::String& text)
+{
+    for (auto* c : v.getChildren()) if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->isVisible() && b->isEnabled() && b->getButtonText() == text) return b;
+    return nullptr;
+}
+static bool waitFor (juce::Component& v, const juce::String& text, double seconds)
+{
+    const auto end = juce::Time::getMillisecondCounterHiRes() + seconds * 1000;
+    while (juce::Time::getMillisecondCounterHiRes() < end) { runFor (40); if (button (v, text) != nullptr) return true; }
+    return false;
+}
+static bool press (juce::Component& v, const juce::String& text) { auto* b = button (v, text); if (b != nullptr) b->onClick(); return b != nullptr; }
+static void picture (juce::Component& v, const juce::String& name)
+{
+    const auto dir = juce::SystemStats::getEnvironmentVariable ("MDAW_PICTURES", {});
+    if (dir.isEmpty()) return;
+    auto f = juce::File (dir).getChildFile (name + ".png"); f.deleteFile();
+    juce::FileOutputStream o (f); juce::PNGImageFormat().writeImageToStream (v.createComponentSnapshot (v.getLocalBounds(), true, 1.5f), o);
+}
+
+// needs NAM's own signal, so only with MDAW_TEST_SIGNAL; run it with HOME somewhere temporary
+static void panel (const juce::File& signal, const juce::File& namFile)
+{
+    InsertHost host;
+    juce::AudioDeviceManager devices;
+    devices.addAudioDeviceType (std::make_unique<PretendType>());
+    devices.setCurrentAudioDeviceType ("Pretend", true);
+    devices.initialise (2, 4, nullptr, true, "Pretend interface");
+    Router router;
+    devices.addAudioCallback (&router);
+    check (devices.getCurrentAudioDevice() != nullptr && TestSignal::adopt (signal), "the pretend interface is on and the signal is in place");
+    {
+        View v (host, devices, router.io);
+        check (waitFor (v, "Check", 20), "outboard is ready to check");
+        picture (v, "1 source");
+        press (v, "Check");
+        check (waitFor (v, "Capture", 30), "the check passes");
+        picture (v, "2 checked");
+        press (v, "Capture");
+        runFor (450);
+        picture (v, "3 capturing");
+        check (waitFor (v, "Load the .nam", 90), "the capture is made and saved");
+        picture (v, "4 train");
+        const auto all = Package::all();
+        check (all.size() == 1 && all[0].notebook().existsAsFile() && all[0].notes().loadFileAsString().contains ("\"delayRemoved\": 60"), "with its notebook, its notes and the delay taken out");
+        press (v, "New capture");
+        check (waitFor (v, "Check", 5), "and it is ready for another");
+        if (auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice())) d->gain = 0.0f;
+        press (v, "Check");
+        check (waitFor (v, "Check", 30) && Package::all().size() == 1, "with the cable out, nothing is captured");
+        picture (v, "5 nothing back");
+
+        v.setFrom (From::plugins);
+        juce::XmlElement n ("Insert"); n.setAttribute ("kind", "NAM"); n.setAttribute ("file", namFile.getFullPathName());
+        host.restoreUnit (v.pluginChain().rackOf (0), 0, n, {});
+        runFor (300);
+        check (button (v, "Check") == nullptr, "a plugin chain waits for the license box");
+        for (auto* c : v.getChildren()) if (auto* t = dynamic_cast<juce::ToggleButton*> (c)) t->setToggleState (true, juce::sendNotificationSync);
+        press (v, "Check");
+        check (waitFor (v, "Capture", 60), "the chain checks out");
+        picture (v, "6 chain");
+        press (v, "Capture");
+        check (waitFor (v, "Load the .nam", 200) && Package::all().size() == 2, "the chain is captured and saved");
+        for (auto& p : Package::all()) if (p.notes().loadFileAsString().contains ("plugin chain")) namFile.copyFileTo (p.model());
+    }
+    {
+        // the next day: the earlier capture, trained, from the menu
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        for (auto& p : Package::all()) if (p.model().existsAsFile()) { v.openPackage (p); break; }
+        check (waitFor (v, "Play", 60), "a trained capture opens on Listen");
+        picture (v, "7 listen");
+        press (v, "Play");
+        runFor (300);
+        check (router.io.active() && button (v, "Stop") != nullptr, "it plays");
+        v.leave();
+        check (! router.io.active(), "and closing the window stops it");
+    }
+    devices.removeAudioCallback (&router);
+    devices.closeAudioDevice();
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    if (const auto real = juce::SystemStats::getEnvironmentVariable ("MDAW_PANEL_TEST", {}); real.isNotEmpty())
+    {
+        panel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
+        std::printf (failures == 0 ? "\nAll passed\n" : "\n%d failed\n", failures);
+        return failures == 0 ? 0 : 1;
+    }
+    const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("umbrella-test", "");
+    temp.createDirectory();
+    const auto x = standIn();
+
+    // ---- the checks ----
+    {
+        const auto r = analyse (x, amp (x, 412), From::outboard);
+        check (r.usable && std::abs (r.delay - 412) <= 2, "a good take passes, and its delay is found: " + say (r));
+        check (r.aligned.size() == x.size() && r.repeat >= 0 && r.repeat < 0.001, "the recording comes out lined up and exactly as long as the signal");
+        check (r.bands[0] >= 0 && *std::max_element (r.bands.begin(), r.bands.end()) == 1.0f, "the eight bands are measured against the strongest");
+
+        auto y = amp (x, 100);
+        for (auto& s : y) s = -s;
+        const auto u = analyse (x, y, From::outboard);
+        check (u.usable && u.inverted && std::abs (u.delay - 100) <= 2, "an upside-down return is noticed and still passes");
+
+        check (problem (analyse (x, Mono (x.size(), 0.0f), From::outboard), "Level"), "a silent return is refused");
+        auto c = amp (x, 412, 6.0f, 1.6f);
+        for (auto& s : c) s = juce::jlimit (-1.0f, 1.0f, s);
+        check (problem (analyse (x, c, From::outboard), "Level"), "a clipped return is refused");
+        check (problem (analyse (x, amp (x, 412, 6.0f, 0.02f, 1e-6f), From::outboard), "Level"), "a very quiet return is refused");
+        check (problem (analyse (x, amp (x, 412, 6.0f, 0.4f, 0.12f), From::outboard), "Noise"), "a very noisy return is refused");
+
+        auto d = amp (x, 412);
+        d.erase (d.begin() + (long) at (90), d.begin() + (long) at (90) + 256);   // the interface dropped a buffer
+        check (problem (analyse (x, d, From::outboard), "Delay"), "a dropout in the middle is caught");
+
+        auto k = amp (x, 412), k2 = amp (x, 412, 3.0f);
+        std::copy (k2.begin() + (long) at (100), k2.end(), k.begin() + (long) at (100));   // a knob moved
+        check (problem (analyse (x, k, From::outboard), "Repeatability"), "a knob moved during the take is caught");
+
+        auto e = amp (x, 412);
+        for (size_t i = at (0.4); i < e.size(); ++i) e[i] += 0.6f * e[i - at (0.4)];   // an echo
+        check (problem (analyse (x, e, From::outboard), "Tail"), "a delay left on is caught");
+
+        auto s = amp (x, 412);
+        s.resize (at (120));
+        check (problem (analyse (x, s, From::outboard), "Length"), "a take that stopped early is refused");
+
+        Mono noise (x.size(), 0.0f); juce::Random rng (1);
+        for (auto& v : noise) v = 0.3f * (rng.nextFloat() - 0.5f);
+        check (problem (analyse (x, noise, From::outboard), "Delay"), "another sound on the input is refused");
+
+        const Mono q (x.begin() + (long) at (kQuickFrom), x.begin() + (long) at (kQuickTo));
+        const auto f = analyse (q, amp (q, 900), From::outboard, kQuickFrom);
+        check (f.usable && std::abs (f.delay - 900) <= 2, "the quick check finds the same: " + say (f));
+    }
+
+    // ---- 44.1 kHz and back ----
+    {
+        const Mono q (x.begin() + (long) at (10), x.begin() + (long) at (24));
+        for (double sr : { 44100.0, 96000.0 })
+        {
+            // white noise has sound above 20 kHz, so only the playing is compared
+            const auto back = resample (resample (q, kRate, sr), sr, kRate);
+            const double err = errorRatio (q, at (7.5), back, at (7.5), at (6));
+            check (std::abs ((long) back.size() - (long) q.size()) <= 1 && err < 1.0e-6, "to " + juce::String (sr) + " Hz and back: error " + juce::String (err * 100, 6) + "%");
+        }
+    }
+
+    // ---- the interface: an amp on a cable, in blocks, at 44.1 kHz ----
+    {
+        const Mono q (x.begin() + (long) at (kQuickFrom), x.begin() + (long) at (kQuickTo));
+        DevicePass pass;
+        std::vector<float> o0 (256), o1 (256), i0 (256), i1 (256), wire;
+        const float* ins[] = { i0.data(), i1.data() };
+        float* outs[] = { o0.data(), o1.data() };
+        check (! pass.process (ins, 2, outs, 2, 256), "idle, it leaves the interface to the console");
+        pass.record (q, 44100.0, 1, 1, -6.0f);
+        bool quiet = true;
+        std::vector<float> line (700, 0.0f);   // the round trip
+        size_t w = 0;
+        while (pass.active())
+        {
+            pass.process (ins, 2, outs, 2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                quiet &= o0[(size_t) i] == 0.0f;
+                i1[(size_t) i] = line[w]; line[w] = o1[(size_t) i]; w = (w + 1) % line.size();
+            }
+        }
+        const auto r = analyse (q, pass.result(), From::outboard, kQuickFrom);
+        const int expect = juce::roundToInt ((700 + 256) * kRate / 44100.0);
+        check (pass.finished() && quiet, "it plays only out of the chosen output");
+        check (std::abs (r.delay - expect) <= 1, "round trip through the interface: " + juce::String (r.delay) + " samples, expected " + juce::String (expect) + " (" + say (r) + ")");
+        check (std::abs (toDb (rmsOf (r.aligned, at (3), at (5))) - toDb (rmsOf (q, at (3), at (5))) + 6.0f) < 0.1f, "the send level is applied");
+        pass.audition (Mono (4800, 0.5f), Mono (4800, 0.25f), 48000.0, 0, 1, 0.0f);
+        for (int i = 0; i < 10; ++i) pass.process (ins, 2, outs, 2, 256);
+        const float first = o0[255];
+        pass.choose (true);
+        for (int i = 0; i < 40; ++i) pass.process (ins, 2, outs, 2, 256);
+        check (std::abs (first - 0.5f) < 1e-4f && std::abs (o1[255] - 0.25f) < 1e-4f, "audition switches between the original and the capture");
+        pass.stop();
+        check (! pass.active(), "and stops");
+    }
+
+    // ---- a plugin chain: a NAM into an IR, copied from a track ----
+    InsertHost host;
+    InsertRack track;
+    track.prepare (48000.0, 512);
+    juce::File ir = temp.getChildFile ("cab.wav");
+    {
+        Mono h (400, 0.0f);
+        for (size_t i = 0; i < h.size(); ++i) h[i] = 0.5f * std::exp (-(float) i / 40.0f) * std::cos (0.2f * (float) i);
+        writeWav (ir, h);
+        juce::XmlElement n ("Insert"), c ("Insert");
+        n.setAttribute ("kind", "NAM"); n.setAttribute ("file", MDAW_NAM_EXAMPLE);
+        c.setAttribute ("kind", "IR"); c.setAttribute ("file", ir.getFullPathName());
+        const auto e = host.restoreUnit (track, 0, n, {}) + host.restoreUnit (track, 1, c, {});
+        check (e.isEmpty(), "a track with a NAM and an IR " + e);
+    }
+    {
+        Chain chain;
+        check (chain.empty(), "a new chain is empty");
+        const auto e = chain.copyFrom (host, track);
+        check (e.isEmpty() && chain.names().size() == 2 && chain.unit (0) != track.units()[0], "the track's inserts are copied, not shared: " + chain.names().joinIntoString (" > "));
+        Mono y; bool stereo = true;
+        chain.begin();
+        const bool ran = chain.render (x, y, stereo);
+        chain.end();
+        const auto r = analyse (x, y, From::plugins);
+        check (ran && ! stereo && r.usable, "the chain is captured: " + say (r));
+        check (errorRatio (y, 0, x, 0, x.size()) > 0.01, "and it is the chain's sound, not the bare signal");
+        // what the track itself puts out for the same sound
+        Mono l (x.begin(), x.begin() + (long) at (3)), rr = l, ol (512), orr (512), zero (512, 0.0f);
+        for (int i = 0; i < 3; ++i)   // the track takes its units over
+        {
+            mdaw::StereoBuf in[2] { { zero.data(), zero.data() }, { zero.data(), zero.data() } }, o { ol.data(), orr.data() };
+            track.process (in, &o, 512); track.collect();
+        }
+        track.prepare (48000.0, 512);
+        Mono direct;
+        for (size_t p = 0; p + 512 <= l.size(); p += 512)
+        {
+            mdaw::StereoBuf in[2] { { l.data() + p, rr.data() + p }, { zero.data(), zero.data() } }, o { ol.data(), orr.data() };
+            track.process (in, &o, 512);
+            direct.insert (direct.end(), ol.begin(), ol.end());
+        }
+        const double err = errorRatio (direct, at (1.0), y, at (1.0), at (1.5));
+        check (err < 1.0e-4, "it sounds the same as on the track: error " + juce::String (err * 100, 4) + "%");
+        bool stopped = false;
+        chain.begin(); stopped = ! chain.render (x, y, stereo, [] (double p) { return p < 0.1; }); chain.end();
+        check (stopped, "a capture can be stopped");
+    }
+
+    // ---- saving, and the .nam back ----
+    {
+        // recorded through the example NAM itself, 37 samples late: its own .nam must score as a near perfect match
+        auto m = nam::get_dsp (std::filesystem::path (MDAW_NAM_EXAMPLE));
+        m->Reset (kRate, 512);
+        Mono y (x.size() + at (1.5), 0.0f), in (512), out (512);
+        for (size_t p = 0; p < x.size(); p += 512)
+        {
+            const int n = (int) std::min<size_t> (512, x.size() - p);
+            std::copy_n (x.begin() + (long) p, n, in.begin());
+            float* i[] = { in.data() }; float* o[] = { out.data() };
+            m->process (i, o, n);
+            std::copy_n (out.begin(), n, y.begin() + (long) p + 37);
+        }
+        const auto r = analyse (x, y, From::plugins);
+        juce::String err;
+        const auto p = Package::save (temp, "Tweed: gain 6", r, From::plugins, "a test", err);
+        const auto p2 = Package::save (temp, "Tweed: gain 6", r, From::plugins, "a test", err);
+        check (err.isEmpty() && p.recording().existsAsFile() && p2.folder != p.folder, "a capture is saved in its own folder, never over an earlier one: " + p.folder.getFileName() + ", " + p2.folder.getFileName());
+        const auto info = juce::JSON::parse (p.notes());
+        check (info["name"].toString() == "Tweed: gain 6" && info["checks"].size() >= 4, "with its notes");
+        double rate = 0;
+        const auto back = readWav (p.recording(), rate);
+        check (rate == kRate && back.size() == x.size() && errorRatio (r.aligned, 0, back, 0, back.size()) < 1e-6, "the recording reads back the same: 48 kHz, 3:10");
+        const auto s = score (juce::File (MDAW_NAM_EXAMPLE), x, back);
+        check (s.problem.isEmpty() && s.error < 0.001, "the right .nam scores " + juce::String (s.error * 100, 3) + "% error" + s.problem);
+        const auto wrong = score (juce::File (MDAW_NAM_EXAMPLE), x, r.aligned.empty() ? back : amp (x, 0, 20.0f));
+        check (wrong.error > 0.05, "the wrong one doesn't: " + juce::String (wrong.error * 100, 1) + "%");
+        const auto junk = temp.getChildFile ("junk.nam"); junk.replaceWithText ("{}");
+        check (score (junk, x, back).problem.isNotEmpty(), "a broken .nam is explained");
+    }
+
+    check (TestSignal::load (temp.getChildFile ("cab.wav")).empty(), "a file that isn't the test signal is refused");
+    if (const auto real = juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_SIGNAL", {}); real.isNotEmpty())
+    {
+        double rate = 0;
+        const auto v = readWav (juce::File (real), rate);
+        std::printf ("fingerprint 0x%s\n", juce::String::toHexString ((juce::int64) TestSignal::fingerprint (v)).toRawUTF8());
+        check (! TestSignal::load (juce::File (real)).empty(), "NAM's own test signal is recognised");
+        if (const auto cap = juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", {}); cap.isNotEmpty())
+        {
+            Chain chain; juce::XmlElement n ("Insert"); n.setAttribute ("kind", "NAM"); n.setAttribute ("file", cap);
+            const auto e = host.restoreUnit (chain.rackOf (0), 0, n, {});
+            Mono y; bool stereo;
+            chain.begin(); const auto t0 = juce::Time::getMillisecondCounterHiRes(); chain.render (v, y, stereo); const auto t1 = juce::Time::getMillisecondCounterHiRes(); chain.end();
+            const auto r = analyse (v, y, From::plugins);
+            const auto s = score (juce::File (cap), v, r.aligned);
+            // the chain levels a NAM to -18 dB, so compare the shape: scale first
+            check (e.isEmpty() && r.usable && errorRatio (y, 0, v, 0, v.size()) > 0.01 && s.error < 0.05, "a real capture through the chain in " + juce::String ((t1 - t0) / 1000, 1) + " s: " + say (r) + e + ", scores " + juce::String (s.error * 100, 3) + "% " + s.problem);
+        }
+    }
+
+    temp.deleteRecursively();
+    std::printf (failures == 0 ? "\nAll passed\n" : "\n%d failed\n", failures);
+    return failures == 0 ? 0 : 1;
+}

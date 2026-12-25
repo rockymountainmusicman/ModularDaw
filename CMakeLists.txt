@@ -103,11 +103,12 @@ else()
     target_link_libraries(shine_mp3 PRIVATE m)
 endif()
 
-# the splash screens' pictures, built into the programs
+# the splash screens' pictures, built into the programs, with the emblem and the training notebook for TheUmbrella
 juce_add_binary_data(MdawAssets
     HEADER_NAME MdawAssets.h
     NAMESPACE MdawAssets
-    SOURCES Resources/splash-mdaw.jpg Resources/splash-ridgeline.jpg)
+    SOURCES Resources/splash-mdaw.jpg Resources/splash-ridgeline.jpg
+        Resources/umbrella/umberfield.png Resources/umbrella/TheUmbrella.ipynb)
 
 set(MDAW_APP_SOURCES
     Source/app/Main.cpp
@@ -138,6 +139,9 @@ set(MDAW_APP_SOURCES
     Source/app/MidiTools.h
     Source/app/History.h
     Source/app/Latency.h
+    Source/app/UmbrellaSignal.h
+    Source/app/UmbrellaCapture.h
+    Source/app/UmbrellaView.h
     Source/app/Loupe.h
     Source/app/TapeMachine.h
     Source/app/Lunchbox.h
@@ -250,6 +254,17 @@ juce_generate_juce_header(InsertTest)
 target_link_libraries(InsertTest PRIVATE nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME InsertTest COMMAND InsertTest)
+
+# TheUmbrella: the checks on a recording, the plugin chain, the interface pass and the saved capture
+juce_add_console_app(UmbrellaTest PRODUCT_NAME "UmbrellaTest")
+target_sources(UmbrellaTest PRIVATE tests/UmbrellaTest.cpp)
+target_include_directories(UmbrellaTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}")
+target_compile_definitions(UmbrellaTest PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 MDAW_NO_WORKSHOP=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1
+    MDAW_NAM_EXAMPLE="${neuralampmodelercore_SOURCE_DIR}/example_models/wavenet.nam")
+juce_generate_juce_header(UmbrellaTest)
+target_link_libraries(UmbrellaTest PRIVATE MdawAssets nam_core juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
+    PUBLIC juce::juce_recommended_config_flags)
+add_test(NAME UmbrellaTest COMMAND UmbrellaTest)
 
 # Sessions: save and reopen a console
 juce_add_console_app(SessionTest PRODUCT_NAME "SessionTest")

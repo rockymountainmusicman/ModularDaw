@@ -1,0 +1,330 @@
+#pragma once
+
+// TheUmbrella, part 2: making a capture's recording.
+//   Chain        a plugin chain of its own (VST3, NAM, IR, The Workshop...), loaded from the usual slot menu or copied
+//                from a track, and run offline on the test signal. The console never hears it.
+//   DevicePass   takes over the interface: sends the test signal out of one output to real gear and records what comes
+//                back on one input; or plays the finished capture against the original. The console is silent meanwhile.
+//   Package      a capture's folder: the recording, what was captured and how, and the trained .nam once it is there
+//   score        how close a trained .nam is to the recording
+#include "UmbrellaSignal.h"
+
+namespace umbrella
+{
+    // ------------------------------------------------------------------------------------------------ the plugin chain
+    class Chain
+    {
+    public:
+        static constexpr int kRacks = 3, kSlots = kRacks * InsertRack::kSlots, kBlock = 512;
+
+        Chain() { for (auto& r : racks) { r = std::make_unique<InsertRack>(); r->prepare (kRate, kBlock); } }
+
+        InsertRack& rackOf (int slot) { return *racks[(size_t) (slot / InsertRack::kSlots)]; }
+        static int within (int slot) { return slot % InsertRack::kSlots; }
+        std::shared_ptr<InsertUnit> unit (int slot) const { return racks[(size_t) (slot / InsertRack::kSlots)]->units()[(size_t) within (slot)]; }
+        bool empty() const { for (auto& r : racks) if (! r->empty()) return false; return true; }
+        void collect() { for (auto& r : racks) r->collect(); }
+
+        juce::StringArray names() const
+        {
+            juce::StringArray v;
+            for (int s = 0; s < kSlots; ++s) if (auto u = unit (s); u != nullptr && ! u->bypassed.load()) v.add (u->name());
+            return v;
+        }
+
+        // copies a track's inserts, with their settings, into the free slots from the top. Returns what couldn't be copied.
+        juce::String copyFrom (InsertHost& host, const InsertRack& source)
+        {
+            juce::StringArray problems;
+            for (auto& u : source.units())
+            {
+                if (u == nullptr) continue;
+                int free = 0;
+                while (free < kSlots && unit (free) != nullptr) ++free;
+                if (free == kSlots) { problems.add ("The chain is full."); break; }
+                const auto x = host.saveUnit (*u, {});
+                const auto err = host.restoreUnit (rackOf (free), within (free), *x, {});
+                if (err.isNotEmpty()) problems.add (err);
+            }
+            return problems.joinIntoString ("\n");
+        }
+
+        // message thread, before render(): every unit starts from silence, told it is an offline render
+        void begin()
+        {
+            offline (true);
+            // a rack takes a newly loaded unit over as it processes, which nothing has made it do until now
+            std::vector<float> l (kBlock, 0.0f), r (kBlock, 0.0f), none (kBlock, 0.0f);
+            for (auto& rack : racks)
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    mdaw::StereoBuf in[2] { { none.data(), none.data() }, { none.data(), none.data() } }, o { l.data(), r.data() };
+                    rack->process (in, &o, kBlock);
+                    rack->collect();
+                }
+                rack->prepare (kRate, kBlock);
+            }
+        }
+        void end() { offline (false); for (auto& r : racks) r->prepare (kRate, kBlock); }
+
+        // any thread, between begin() and end(). The result runs on a second past the signal. False: cancelled.
+        bool render (const Mono& signal, Mono& out, bool& stereo, const std::function<bool (double)>& progress = {})
+        {
+            const size_t warm = at (1.0), total = warm + signal.size() + at (1.5);   // a second of silence first, for plugins that settle
+            std::vector<float> l (kBlock), r (kBlock), l2 (kBlock), r2 (kBlock), none (kBlock, 0.0f);
+            Mono left (total - warm), right (total - warm);
+            for (size_t p = 0; p < total; p += kBlock)
+            {
+                const int n = (int) std::min<size_t> (kBlock, total - p);
+                for (int i = 0; i < n; ++i)
+                {
+                    const size_t s = p + (size_t) i;
+                    l[(size_t) i] = r[(size_t) i] = s >= warm && s - warm < signal.size() ? signal[s - warm] : 0.0f;
+                }
+                for (auto& rack : racks)
+                {
+                    mdaw::StereoBuf in[2] { { l.data(), r.data() }, { none.data(), none.data() } }, o { l2.data(), r2.data() };
+                    rack->process (in, &o, n);
+                    std::swap (l, l2); std::swap (r, r2);
+                }
+                for (int i = 0; i < n; ++i)
+                    if (const size_t s = p + (size_t) i; s >= warm)
+                    {
+                        left[s - warm] = std::isfinite (l[(size_t) i]) ? l[(size_t) i] : 0.0f;
+                        right[s - warm] = std::isfinite (r[(size_t) i]) ? r[(size_t) i] : 0.0f;
+                    }
+                if (progress && (p / kBlock) % 64 == 0 && ! progress ((double) p / (double) total)) return false;
+            }
+            // a NAM is mono: both sides are the same after most amps; if not, the louder one is captured
+            stereo = errorRatio (left, 0, right, 0, left.size()) > 0.0001;
+            out = rmsOf (right) > rmsOf (left) * 1.01 ? std::move (right) : std::move (left);
+            return true;
+        }
+
+    private:
+        std::array<std::unique_ptr<InsertRack>, kRacks> racks;
+        void offline (bool on)
+        {
+            for (int s = 0; s < kSlots; ++s) if (auto* v = dynamic_cast<Vst3Unit*> (unit (s).get())) v->plugin->setNonRealtime (on);
+        }
+    };
+
+    // ---------------------------------------------------------------------------------------------------- the interface
+    class DevicePass
+    {
+    public:
+        // ---- message thread ----
+        // sends `signal` (at 48 kHz) at a level, and records for a second and a half longer
+        void record (const Mono& signal, double deviceRate, int outChannel, int inChannel, float sendDb)
+        {
+            stop();
+            rate = deviceRate;
+            a = resample (signal, kRate, rate);
+            b.clear();
+            const float g = std::pow (10.0f, sendDb / 20.0f);
+            for (auto& x : a) x *= g;
+            got.assign (a.size() + (size_t) (1.5 * rate), 0.0f);
+            out = outChannel; in = inChannel; out2 = -1;
+            begin (recording);
+        }
+
+        // plays two versions of the same passage round and round, one at a time (choose())
+        void audition (const Mono& original, const Mono& captured, double deviceRate, int left, int right, float db)
+        {
+            stop();
+            rate = deviceRate;
+            a = resample (original, kRate, rate);
+            b = resample (captured, kRate, rate);
+            const float g = std::pow (10.0f, db / 20.0f);
+            for (auto* v : { &a, &b }) for (auto& x : *v) x *= g;
+            b.resize (a.size(), 0.0f);
+            out = left; out2 = right; in = -1; blend = second.load() ? 1.0f : 0.0f;
+            begin (playing);
+        }
+        void choose (bool captured) { second = captured; }
+        bool choseCaptured() const { return second.load(); }
+
+        // returns once the audio thread has let go of the buffers
+        void stop()
+        {
+            mode = idle;
+            while (inside.load()) juce::Thread::sleep (1);
+        }
+
+        bool active() const { return mode.load() != idle; }
+        bool isRecording() const { return mode.load() == recording; }
+        bool finished() const { return done.load(); }
+        double progress() const { return got.empty() ? 0.0 : std::min (1.0, (double) pos.load() / (double) got.size()); }
+        size_t position() const { return pos.load(); }
+        float takePeak() { return peak.exchange (0.0f); }   // the return since the last look, for a meter
+
+        // the recording at 48 kHz, once finished
+        Mono result() const { return resample (got, rate, kRate); }
+
+        // ---- audio thread: true if it has taken the block ----
+        bool process (const float* const* ins, int numIn, float* const* outs, int numOut, int n)
+        {
+            inside = true;
+            const int m = mode.load();
+            if (m == idle) { inside = false; return false; }
+            for (int c = 0; c < numOut; ++c) if (outs[c] != nullptr) std::memset (outs[c], 0, sizeof (float) * (size_t) n);
+            size_t p = pos.load();
+            float* o1 = out >= 0 && out < numOut ? outs[out] : nullptr;
+            float* o2 = out2 >= 0 && out2 < numOut ? outs[out2] : nullptr;
+            if (m == recording)
+            {
+                const float* x = in >= 0 && in < numIn ? ins[in] : nullptr;
+                float top = peak.load();
+                for (int i = 0; i < n && p < got.size(); ++i, ++p)
+                {
+                    if (o1 != nullptr && p < a.size()) o1[i] = a[p];
+                    if (x != nullptr) { got[p] = x[i]; top = std::max (top, std::abs (x[i])); }
+                }
+                peak = top;
+                if (p >= got.size()) { done = true; mode = idle; }
+            }
+            else if (! a.empty())
+            {
+                const float want = second.load() ? 1.0f : 0.0f, step = (float) (1.0 / (0.02 * rate));   // 20 ms from one to the other
+                for (int i = 0; i < n; ++i)
+                {
+                    blend += juce::jlimit (-step, step, want - blend);
+                    const float v = a[p] * (1.0f - blend) + b[p] * blend;
+                    if (o1 != nullptr) o1[i] = v;
+                    if (o2 != nullptr) o2[i] = v;
+                    if (++p >= a.size()) p = 0;
+                }
+            }
+            pos = p;
+            inside = false;
+            return true;
+        }
+
+    private:
+        enum Mode { idle, recording, playing };
+        void begin (Mode m) { pos = 0; done = false; peak = 0.0f; mode = m; }
+        std::atomic<int> mode { idle };
+        std::atomic<bool> inside { false }, done { false }, second { false };
+        std::atomic<size_t> pos { 0 };
+        std::atomic<float> peak { 0.0f };
+        double rate = kRate;
+        int out = 0, out2 = -1, in = 0;
+        float blend = 0.0f;
+        Mono a, b, got;
+    };
+
+    // ------------------------------------------------------------------------------------------------- the saved capture
+    struct Package
+    {
+        juce::File folder;
+
+        static juce::File home() { return edition::documents().getChildFile ("TheUmbrella captures"); }
+        juce::File recording() const { return folder.getChildFile ("recording.wav"); }
+        juce::File notes() const { return folder.getChildFile ("capture.json"); }
+        juce::File notebook() const { return folder.getChildFile ("TheUmbrella.ipynb"); }
+        juce::File model() const { return folder.getChildFile (folder.getFileName() + ".nam"); }
+        juce::String name() const { return folder.getFileName(); }
+
+        // a new folder (an earlier capture of the same name is never written over)
+        static Package save (const juce::File& parent, const juce::String& wanted, const Report& r, From from, const juce::String& source, juce::String& err)
+        {
+            auto name = juce::File::createLegalFileName (wanted).trim();
+            if (name.isEmpty()) name = "Capture";
+            Package p { parent.getNonexistentChildFile (name, "", true) };
+            if (! p.folder.createDirectory() || ! writeWav (p.recording(), r.aligned))
+            {
+                err = "Couldn't save to " + p.folder.getFullPathName();
+                return {};
+            }
+            auto* o = new juce::DynamicObject();
+            juce::var v (o);
+            o->setProperty ("name", wanted);
+            o->setProperty ("made", juce::Time::getCurrentTime().toISO8601 (true));
+            o->setProperty ("from", from == From::outboard ? "outboard" : "plugin chain");
+            o->setProperty ("source", source);
+            o->setProperty ("testSignal", "NAM v3_0_0");
+            o->setProperty ("delayRemoved", r.delay);
+            o->setProperty ("upsideDown", r.inverted);
+            o->setProperty ("peakDb", r.peakDb);
+            o->setProperty ("noiseDb", r.noiseDb);
+            o->setProperty ("turnedDownDb", r.gainDb);
+            juce::Array<juce::var> list;
+            for (auto& c : r.checks)
+            {
+                auto* k = new juce::DynamicObject();
+                k->setProperty ("check", c.name); k->setProperty ("result", c.value); k->setProperty ("text", c.text);
+                k->setProperty ("state", c.state == Check::good ? "good" : c.state == Check::note ? "note" : "problem");
+                list.add (juce::var (k));
+            }
+            o->setProperty ("checks", list);
+            p.notes().replaceWithText (juce::JSON::toString (v));
+            return p;
+        }
+
+        static std::vector<Package> all()   // newest first
+        {
+            std::vector<Package> v;
+            for (auto& f : home().findChildFiles (juce::File::findDirectories, false)) if (Package p { f }; p.recording().existsAsFile()) v.push_back (p);
+            std::sort (v.begin(), v.end(), [] (const Package& x, const Package& y) { return x.recording().getLastModificationTime() > y.recording().getLastModificationTime(); });
+            return v;
+        }
+    };
+
+    // ----------------------------------------------------------------------------------------------------- the .nam back
+    struct Score
+    {
+        double error = 1.0;        // on playing it never trained on: 0.01 is 1%
+        Mono original, captured;   // that passage, both ways, lined up
+        juce::String problem;      // why there is no score
+        const char* words() const { return error < 0.01 ? "Very close" : error < 0.03 ? "Close" : error < 0.08 ? "Fair" : "Not a good match"; }
+    };
+
+    // Not on the message thread for a big model: it plays ten seconds through it.
+    inline Score score (const juce::File& namFile, const Mono& signal, const Mono& recording)
+    {
+        Score s;
+        std::unique_ptr<nam::DSP> m;
+        try
+        {
+           #if JUCE_WINDOWS
+            m = nam::get_dsp (std::filesystem::path (namFile.getFullPathName().toWideCharPointer()));
+           #else
+            m = nam::get_dsp (std::filesystem::path (namFile.getFullPathName().toStdString()));
+           #endif
+        }
+        catch (const std::exception& e) { s.problem = juce::String ("This .nam can't be read: ") + e.what(); return s; }
+        if (m == nullptr) { s.problem = "This .nam can't be read."; return s; }
+        if (const double r = m->GetExpectedSampleRate(); r > 0 && std::abs (r - kRate) > 1.0) { s.problem = "This .nam wasn't made from a 48 kHz recording."; return s; }
+
+        const size_t from = at (180.6), pad = at (0.4), n = at (9);   // the quiet before the last passage, then the passage
+        constexpr int block = 512;
+        m->Reset (kRate, block);
+        Mono x (signal.begin() + (long) from, signal.end()), y (x.size(), 0.0f);
+        std::vector<float> i1 (block), o1 (block);
+        for (size_t p = 0; p < x.size(); p += block)
+        {
+            const int k = (int) std::min<size_t> (block, x.size() - p);
+            std::copy_n (x.begin() + (long) p, k, i1.begin());
+            float* i[1] = { i1.data() }; float* o[1] = { o1.data() };
+            m->process (i, o, k);
+            std::copy_n (o1.begin(), k, y.begin() + (long) p);
+        }
+        // the trainer takes out the last few samples of delay itself, so the two are lined up again here
+        const Mono rec (recording.begin() + (long) from, recording.end());
+        const int reach = (int) at (0.03);
+        Mono shifted ((size_t) reach, 0.0f);
+        shifted.insert (shifted.end(), rec.begin(), rec.end());
+        const auto match = latency::correlate (y, shifted, 0, 2 * reach);
+        const long lag = match.lag - reach;   // the recording is this much later
+        s.original.assign (n, 0.0f); s.captured.assign (n, 0.0f);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const long j = (long) (pad + i) + lag;
+            if (j >= 0 && j < (long) rec.size()) s.original[i] = rec[(size_t) j];
+            s.captured[i] = y[pad + i];
+        }
+        s.error = errorRatio (s.original, 0, s.captured, 0, n);
+        return s;
+    }
+}
