@@ -1033,7 +1033,7 @@ namespace umbrella
 
         void addMenu()
         {
-            juce::PopupMenu m;
+            juce::PopupMenu m; m.setLookAndFeel (&style);
             if (ringOn)
             {
                 m.addItem (ringPass() * ringMics < ring::kSpots ? "Go on with the ring" : "All eight spots are in", ringPass() * ringMics < ring::kSpots, false, [this] { goOn(); });
@@ -1168,7 +1168,7 @@ namespace umbrella
 
         void templateMenu()
         {
-            juce::PopupMenu m;
+            juce::PopupMenu m; m.setLookAndFeel (&style);
             const char* kinds[] { "To capture as a NAM", "To capture as a cabinet IR", "To capture as a reverb IR" };
             int kind = -1;
             for (auto& t : templates())
@@ -1504,7 +1504,7 @@ namespace umbrella
         // ---- the .nam back, and listening ----
         void earlierMenu()
         {
-            juce::PopupMenu m;
+            juce::PopupMenu m; m.setLookAndFeel (&style);
             const auto all = Package::all();
             if (all.empty()) m.addItem ("No captures yet", false, false, [] {});
             for (size_t i = 0; i < std::min<size_t> (all.size(), 30); ++i)
@@ -1572,7 +1572,7 @@ namespace umbrella
 
         void copyMenu()
         {
-            juce::PopupMenu m;
+            juce::PopupMenu m; m.setLookAndFeel (&style);
             const auto all = tracks ? tracks() : std::vector<Track>();
             if (all.empty()) m.addItem ("No track has anything in its inserts", false, false, [] {});
             for (auto& t : all) m.addItem (t.name, [this, name = t.name]
