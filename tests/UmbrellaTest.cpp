@@ -247,6 +247,39 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         picture (v, "12 captures");
     }
     {
+        // templates, and a cabinet as an IR
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        auto use = [&] (const juce::String& name) { for (auto& t : View::templates()) if (t->getStringAttribute ("name") == name) v.applyTemplate (*t); };
+        if (auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice())) d->gain = 4.0f;   // a clean amp now
+        use ("Cabinet, four mics");
+        picture (v, "13 template");
+        const auto x = v.currentSetup();
+        check (x->getNumChildElements() == 4 && x->getIntAttribute ("make") == 1 && x->getChildElement (3)->getStringAttribute ("input") == "In 4", "the four mic cabinet template sets up four inputs and an IR");
+        press (v, "Check");
+        check (waitFor (v, "Capture", 30), "a cabinet is checked with a sweep");
+        picture (v, "14 cabinet checked");
+        press (v, "Capture");
+        check (waitFor (v, "Save the mix", 30) && v.xray()->size() == 4 && std::abs (v.xray()->lateness (1) - 23) < 0.1, "its four mics meet on the X-ray");
+        press (v, "Save the mix");
+        check (waitFor (v, "Play", 30) && ir::home().getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 5, "and are saved as five IRs, the mix and each mic");
+        picture (v, "15 IR saved");
+        press (v, "Play"); runFor (300);
+        check (router.io.active(), "a guitar plays through it");
+        press (v, "Stop"); press (v, "New capture");
+        use ("Plugin chain");
+        juce::XmlElement n ("Insert"); n.setAttribute ("kind", "NAM"); n.setAttribute ("file", namFile.getFullPathName());
+        host.restoreUnit (v.pluginChain().rackOf (0), 1, n, {}); runFor (200);
+        picture (v, "16 plugin template");
+        check (v.saveTemplate(), "a setup is kept as a template");
+        host.setUnit (v.pluginChain().rackOf (0), 1, nullptr); runFor (100);
+        const auto own = View::templatesFolder().findChildFiles (juce::File::findFiles, false, "*.xml");
+        use ("Room");
+        if (! own.isEmpty()) v.applyTemplate (*juce::parseXML (own[0]));
+        runFor (200);
+        check (own.size() == 1 && v.pluginChain().unit (1) != nullptr && v.pluginChain().unit (0) == nullptr, "and comes back with its plugins in their slots");
+    }
+    {
         // the next day: the earlier capture, trained, from the menu
         View v (host, devices, router.io);
         waitFor (v, "Check", 20);

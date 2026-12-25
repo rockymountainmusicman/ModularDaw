@@ -7,6 +7,8 @@
 //   X-ray    several mics, or several captures, lined up and laid over each other, and mixed into one recording
 //   Train    in Google Colab, with the notebook that is saved beside the recording
 //   Listen   the trained .nam against the original, on playing it never heard
+// A cabinet or a reverb becomes an IR instead: a sweep, no training, and the last two steps are Save and Listen.
+// Templates set all of this up for a kind of gear; your own setups can be kept as templates too.
 // One recording by itself goes from Capture straight to Train.
 #include "UmbrellaLook.h"
 #include "DarkTitle.h"
@@ -27,6 +29,19 @@ namespace umbrella
         {
             setLookAndFeel (&style);
             page = look::newsprint (look::kWidth, look::kHeight);
+
+            for (size_t i = 0; i < makeB.size(); ++i)
+            {
+                makeB[i].setClickingTogglesState (true); makeB[i].setRadioGroupId (4); addAndMakeVisible (makeB[i]);
+                makeB[i].onClick = [this, i] { setMake ((Make) i); };
+            }
+            makeB[0].setTooltip ("A NAM: amps, pedals and anything that distorts");
+            makeB[1].setTooltip ("An impulse response of a speaker cabinet: 13 seconds, and no training");
+            makeB[2].setTooltip ("An impulse response of a room, plate, spring or reverb unit, up to 7 seconds long");
+            makeB[0].setToggleState (true, juce::dontSendNotification);
+            templatesB.setTooltip ("Sets everything up for a kind of gear, or keeps your own setup");
+            templatesB.onClick = [this] { templateMenu(); };
+            addAndMakeVisible (templatesB);
 
             for (auto* b : { &outboardB, &pluginsB }) { b->setClickingTogglesState (true); b->setRadioGroupId (1); addAndMakeVisible (*b); }
             outboardB.setTooltip ("Real gear: out of the interface, through your amp or pedal, and back in");
@@ -87,7 +102,7 @@ namespace umbrella
             addAndMakeVisible (otherB);
 
             colabB.onClick = [] { juce::URL ("https://colab.research.google.com/").launchInDefaultBrowser(); };
-            filesB.onClick = [this] { if (package.folder.exists()) package.recording().revealToUser(); };
+            filesB.onClick = [this] { if (isIr()) irFile.revealToUser(); else if (package.folder.exists()) package.recording().revealToUser(); };
             for (auto* b : { &originalB, &capturedB }) { b->setClickingTogglesState (true); b->setRadioGroupId (2); }
             originalB.setToggleState (true, juce::dontSendNotification);
             originalB.onClick = [this] { io.choose (false); };
@@ -151,6 +166,118 @@ namespace umbrella
         }
         const XRay* xray() const { return ray.get(); }
 
+        enum class Make { nam, cabinet, space };
+        void setMake (Make m)
+        {
+            if (busy != Busy::no || step > Step::capture) { makeB[(size_t) make].setToggleState (true, juce::dontSendNotification); return; }
+            if (m != make)
+            {
+                clearLayers(); hint.clear();   // what was captured with another signal can't lie over this
+                make = m;
+                sweep = isIr() ? std::make_shared<const Mono> (ir::sweep (m == Make::space)) : nullptr;
+                sweepWhole = isIr() ? std::make_shared<const Mono> (ir::whole (*sweep)) : nullptr;
+            }
+            makeB[(size_t) m].setToggleState (true, juce::dontSendNotification);
+            step = Step::source;
+            changed(); repaint();
+        }
+
+        // ---- templates ----
+        static juce::File templatesFolder() { return edition::documents().getChildFile ("TheUmbrella templates"); }
+
+        // the ones that come with it
+        static std::vector<std::unique_ptr<juce::XmlElement>> templates()
+        {
+            struct T { const char* name; int make; bool outboard; double send; std::vector<const char*> mics; const char* hint; };
+            const std::vector<const char*> four { "SM57", "Vin Vet", "TLM102", "Tube condenser" };
+            const std::vector<T> all {
+                { "Amp into a load box", 0, true, -20, { "Line" }, "Output to the amp's input, amp to the load box, its line out to your input. A tube amp must always have a load or a speaker." },
+                { "Amp and cabinet, one mic", 0, true, -20, { "SM57" }, "Output to the amp's input, a mic on its speaker. The NAM will be the amp and the cabinet together." },
+                { "Amp and cabinet, four mics", 0, true, -20, four, "Output to the amp's input, four mics on its speaker. They are lined up for you after the check." },
+                { "Pedal or preamp", 0, true, -20, { "Line" }, "Output to the pedal's input, and its output to your input. A reamp box helps if it sounds thin or too bright." },
+                { "Plugin chain", 0, false, 0, {}, "Load the plugins above, or copy them from a track. Turn off reverb, delay and modulation." },
+                { "Cabinet, one mic", 1, true, -20, { "SM57" }, "Output to a clean power amp, that to the cabinet, a mic on the speaker. Keep it clean and not too loud." },
+                { "Cabinet, four mics", 1, true, -20, four, "Output to a clean power amp, that to the cabinet, four mics on the speaker. Each gets its own IR, and so does the mix." },
+                { "Cabinet or EQ plugin", 1, false, 0, {}, "Load a cabinet or an EQ. Leave out amps and drives: an IR can't hold distortion." },
+                { "Reverb unit, plate or spring", 2, true, -20, { "Line" }, "Output to the unit's input, its output to your input. Set the unit fully wet." },
+                { "Room", 2, true, -20, { "TLM102" }, "Output to a speaker in the room, a mic where you would listen. Keep still and quiet while it plays." },
+                { "Reverb plugin", 2, false, 0, {}, "Load a reverb, fully wet, with its modulation off." } };
+            std::vector<std::unique_ptr<juce::XmlElement>> v;
+            for (auto& t : all)
+            {
+                auto x = std::make_unique<juce::XmlElement> ("UmbrellaTemplate");
+                x->setAttribute ("name", t.name); x->setAttribute ("make", t.make); x->setAttribute ("outboard", t.outboard);
+                x->setAttribute ("sendDb", t.send); x->setAttribute ("hint", t.hint);
+                for (size_t i = 0; i < t.mics.size(); ++i) { auto* m = x->createNewChildElement ("Mic"); m->setAttribute ("name", t.mics[i]); m->setAttribute ("index", (int) i); }
+                v.push_back (std::move (x));
+            }
+            return v;
+        }
+
+        void applyTemplate (const juce::XmlElement& x)
+        {
+            if (busy != Busy::no || step > Step::capture) return;
+            setMake ((Make) juce::jlimit (0, 2, x.getIntAttribute ("make")));
+            const bool out = x.getBoolAttribute ("outboard", true);
+            juce::StringArray problems;
+            if (out)
+            {
+                sendDb.setValue (x.getDoubleAttribute ("sendDb", -20.0), juce::dontSendNotification);
+                for (int i = 0; i < sendC.getNumItems(); ++i) if (sendC.getItemText (i) == x.getStringAttribute ("send")) sendC.setSelectedItemIndex (i, juce::dontSendNotification);
+                const int inputs = mics[0].input.getNumItems() - 1;   // one is "Off"
+                for (auto& m : mics) m.input.setSelectedId (kOff, juce::dontSendNotification);
+                size_t i = 0; int missing = 0;
+                for (auto* m : x.getChildWithTagNameIterator ("Mic"))
+                {
+                    if (i == mics.size()) break;
+                    auto& to = mics[i++];
+                    to.name.setText (m->getStringAttribute ("name"), juce::dontSendNotification);
+                    int id = m->getIntAttribute ("index") + 1;
+                    for (int k = 0; k < to.input.getNumItems(); ++k) if (to.input.getItemText (k) == m->getStringAttribute ("input")) id = to.input.getItemId (k);
+                    if (id <= inputs) to.input.setSelectedId (id, juce::dontSendNotification); else ++missing;
+                }
+                if (missing > 0 && inputs > 0) problems.add ("There aren't enough inputs for " + juce::String (missing) + " of the mics. Capture these first, then use Add a layer for the others.");
+            }
+            else if (auto* c = x.getChildByName ("Chain"))
+            {
+                for (int s = 0; s < Chain::kSlots; ++s)
+                {
+                    if (chain.unit (s) != nullptr) host.setUnit (chain.rackOf (s), Chain::within (s), nullptr);
+                    for (auto* u : c->getChildIterator()) if (u->getIntAttribute ("slot", -1) == s)
+                        if (const auto e = host.restoreUnit (chain.rackOf (s), Chain::within (s), *u, {}); e.isNotEmpty()) problems.add (e);
+                }
+                chain.collect();
+            }
+            hint = x.getStringAttribute ("hint");
+            setFrom (out ? From::outboard : From::plugins);
+            if (! problems.isEmpty()) fail (problems.joinIntoString (" "));
+        }
+
+        // the setup as it stands, under the capture's name
+        std::unique_ptr<juce::XmlElement> currentSetup() const
+        {
+            auto x = std::make_unique<juce::XmlElement> ("UmbrellaTemplate");
+            x->setAttribute ("name", nameE.getText()); x->setAttribute ("make", (int) make); x->setAttribute ("outboard", from == From::outboard);
+            x->setAttribute ("sendDb", sendDb.getValue()); x->setAttribute ("send", sendC.getText()); x->setAttribute ("hint", hint);
+            for (auto i : micsOn())
+            {
+                auto* m = x->createNewChildElement ("Mic");
+                m->setAttribute ("name", mics[i].name.getText()); m->setAttribute ("input", mics[i].input.getText()); m->setAttribute ("index", inputOf (i));
+            }
+            if (from == From::plugins)
+            {
+                auto* c = x->createNewChildElement ("Chain");
+                for (int s = 0; s < Chain::kSlots; ++s) if (auto u = chain.unit (s)) { auto e = host.saveUnit (*u, {}); e->setAttribute ("slot", s); c->addChildElement (e.release()); }
+            }
+            return x;
+        }
+        bool saveTemplate()
+        {
+            auto name = juce::File::createLegalFileName (nameE.getText()).trim();
+            if (name.isEmpty()) name = "My setup";
+            return templatesFolder().createDirectory() && currentSetup()->writeTo (templatesFolder().getNonexistentChildFile (name, ".xml", true));
+        }
+
         // an earlier capture, on Train, or on Listen once its .nam is there
         void openPackage (const Package& p)
         {
@@ -162,7 +289,7 @@ namespace umbrella
                 return [this, p, r, rate, bands]
                 {
                     if (std::abs (rate - kRate) > 0.01 || r->size() != (size_t) kSignalLength) { fail ("That capture's recording is damaged."); return; }
-                    busy = Busy::no; package = p; recording = r; nameE.setText (p.name(), juce::dontSendNotification); report = {}; clearLayers(); report.bands = bands; step = Step::train;
+                    busy = Busy::no; package = p; recording = r; makeB[0].setToggleState (true, juce::dontSendNotification); make = Make::nam; nameE.setText (p.name(), juce::dontSendNotification); report = {}; clearLayers(); report.bands = bands; step = Step::train;
                     if (p.model().existsAsFile()) loadModel (p.model()); else refresh();
                 };
             });
@@ -226,9 +353,16 @@ namespace umbrella
         void resized() override
         {
             auto l = left();
-            l.removeFromTop (32);
+            templatesB.setBounds (l.removeFromTop (28).removeFromRight (104).withHeight (26));
+            l.removeFromTop (6);
+            {
+                auto row = l.removeFromTop (28);
+                makeB[0].setBounds (row.removeFromLeft (64)); row.removeFromLeft (6);
+                makeB[1].setBounds (row.removeFromLeft (row.getWidth() / 2 - 3)); row.removeFromLeft (6); makeB[2].setBounds (row);
+                l.removeFromTop (6);
+            }
             const bool out = from == From::outboard;
-            auto pick = l.removeFromTop (34);
+            auto pick = l.removeFromTop (28);
             outboardB.setBounds (pick.removeFromLeft (pick.getWidth() / 2).withTrimmedRight (4));
             pluginsB.setBounds (pick.withTrimmedLeft (4));
             l.removeFromTop (8);
@@ -292,6 +426,10 @@ namespace umbrella
         juce::TooltipWindow tips { this, 600 };
 
         From from = From::outboard;
+        Make make = Make::nam;
+        std::shared_ptr<const Mono> sweep, sweepWhole;   // what an IR is captured with, and the same as the X-ray counts time
+        juce::File irFile;                     // the one just saved
+        juce::String hint;                     // what the template says about the cables
         Step step = Step::source;
         Busy busy = Busy::no;
         std::shared_ptr<const Mono> signal;    // NAM's test signal, once it is here
@@ -318,6 +456,8 @@ namespace umbrella
         juce::String deviceNow, chainNow;
         float returnDb = -100.0f;
 
+        std::array<juce::TextButton, 3> makeB { juce::TextButton ("NAM"), juce::TextButton ("Cabinet IR"), juce::TextButton ("Reverb IR") };
+        juce::TextButton templatesB { "Templates..." };
         juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, copyB { "Copy from a track..." }, mainB, otherB,
                          colabB { "Open Google Colab" }, filesB { "Show the files" }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
@@ -348,7 +488,7 @@ namespace umbrella
             r.removeFromBottom (8);
             g.setColour (look::ink); g.setFont (look::title (46.0f));
             g.drawText ("TheUmbrella", r.translated (-2, 2), juce::Justification::centredLeft);
-            const char* names[] { "Source", "Check", "Capture", "X-ray", "Train", "Listen" };
+            const char* names[] { "Source", "Check", "Capture", "X-ray", isIr() ? "Save" : "Train", "Listen" };
             constexpr int n = 6, w = 112;
             auto s = r.removeFromRight (n * w).withSizeKeepingCentre (n * w, 34).translated (0, 3);
             for (int i = 0; i < n; ++i)
@@ -396,7 +536,8 @@ namespace umbrella
             g.drawText ("Capture name", nameLabel, juce::Justification::centredLeft);
             if (from == From::outboard && sendC.getSelectedItemIndex() >= 0 && sendC.getSelectedItemIndex() < 2)
                 paragraph (g, hintArea, "This output is usually your speakers. Turn them down, or pick another output.", look::red, 13.5f);
-            else paragraph (g, hintArea, "Turn off reverb, delay and modulation before you capture.", look::soft, 13.5f);
+            else paragraph (g, hintArea, hint.isNotEmpty() ? hint : make == Make::nam ? juce::String ("Turn off reverb, delay and modulation before you capture.")
+                                       : make == Make::cabinet ? juce::String ("Keep it clean: an IR holds the tone of a speaker, not distortion.") : juce::String ("Set the reverb fully wet, with its modulation off."), look::soft, 13.5f);
         }
 
         // "SM57  -6.9 dB" and what there is to say about it
@@ -427,6 +568,14 @@ namespace umbrella
                               "You can close this and come back later: Earlier captures keeps your place.");
                 return;
             }
+            if (step == Step::listen && isIr())
+            {
+                heading (g, r, "Saved"); r.removeFromTop (34);
+                paragraph (g, r.withTrimmedBottom (88), irFile.getFileName() + "\n\nLoad it in any insert slot with Impulse response (IR), or in anything else that takes an IR: 48 kHz, 24-bit, mono."
+                              + (kept.size() > 1 ? "\n\nEach mic has its own IR beside it, in step with the others." : "")
+                              + (signal != nullptr ? "\n\nPress Play to hear a dry guitar, and the same through the IR." : ""));
+                return;
+            }
             if (step == Step::listen)
             {
                 heading (g, r, "Match"); r.removeFromTop (36);
@@ -455,7 +604,7 @@ namespace umbrella
             if (report.checks.empty())
             {
                 paragraph (g, r, busy == Busy::no || busy == Busy::loading || busy == Busy::downloading
-                                     ? "Press Check to play twelve seconds of the test signal. Level, delay and noise show up here."
+                                     ? (isIr() ? "Press Check to play a sweep. Level, delay, noise and distortion show up here." : "Press Check to play twelve seconds of the test signal. Level, delay and noise show up here.")
                                      : "The results show up here as soon as the signal has played.");
                 return;
             }
@@ -481,7 +630,7 @@ namespace umbrella
             juce::String side;
             if (busy == Busy::capturing || busy == Busy::checking)
             {
-                const double total = busy == Busy::capturing ? 190.0 : kQuickTo - kQuickFrom, now = std::min (total, progress.load() * (total + 1.5));
+                const double total = playing == nullptr ? 1.0 : (double) playing->size() / kRate, now = std::min (total, progress.load() * (total + 1.5));
                 auto clock = [] (double s) { return juce::String ((int) s / 60) + ":" + juce::String ((int) s % 60).paddedLeft ('0', 2); };
                 if (from == From::outboard) side = (returnDb > -99.0f ? "Return " + juce::String (juce::roundToInt (returnDb)) + " dB    " : juce::String()) + clock (now) + " of " + clock (total);
             }
@@ -514,6 +663,11 @@ namespace umbrella
             else s = "Lined up";
             return f.inverted ? s + ", upside down" : s;
         }
+
+        bool isIr() const { return make != Make::nam; }
+        bool ready() const { return isIr() || signal != nullptr; }
+        std::shared_ptr<const Mono> timeline() const { return isIr() ? sweepWhole : signal; }
+        Report examine (const Mono& sent, const Mono& rec, From f, double start) const { return isIr() ? ir::analyseSweep (sent, rec, f) : analyse (sent, rec, f, start); }
 
         void clearLayers() { kept.clear(); ray = keptRay = nullptr; settings.clear(); takes.clear(); }
 
@@ -560,7 +714,7 @@ namespace umbrella
         {
             if (l == nullptr) return [this, problem] { fail (problem); };
             auto all = kept; all.push_back (l);
-            auto x = std::make_shared<const XRay> (*signal, all);
+            auto x = std::make_shared<const XRay> (*timeline(), all);
             return [this, all, x] { busy = Busy::no; setLayers (all, x); step = Step::xray; report = {}; takes.clear(); refresh(); };
         }
 
@@ -576,11 +730,18 @@ namespace umbrella
             if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
             if (stopTape) stopTape();
             const int turn = ++mixing;
-            worker.addJob ([this, turn, from, x = ray, set = settings, rate = d->getCurrentSampleRate(), safe = juce::Component::SafePointer<View> (this)]
+            worker.addJob ([this, turn, from, x = ray, set = settings, guitar = signal, swept = sweep, space = make == Make::space, rate = d->getCurrentSampleRate(), safe = juce::Component::SafePointer<View> (this)]
             {
                 if (turn != mixing.load()) return;
                 // the last passage, which every whole capture has; both ways equally loud, so it is the tone that is compared
-                auto a = std::make_shared<Mono> (mix (*x, set, false, 181, 189)), b = std::make_shared<Mono> (mix (*x, set, true, 181, 189));
+                std::shared_ptr<Mono> a, b;
+                if (swept != nullptr)
+                {
+                    const Mono dry (guitar->begin() + (long) at (181), guitar->begin() + (long) at (189));
+                    a = std::make_shared<Mono> (ir::convolve (dry, ir::impulse (mix (*x, set, false), *swept, space).sound));
+                    b = std::make_shared<Mono> (ir::convolve (dry, ir::impulse (mix (*x, set, true), *swept, space).sound));
+                }
+                else { a = std::make_shared<Mono> (mix (*x, set, false, 181, 189)); b = std::make_shared<Mono> (mix (*x, set, true, 181, 189)); }
                 for (auto* v : { a.get(), b.get() })
                 {
                     const float g = (float) std::pow (10.0, std::min (-1.0 - toDb (peakOf (*v)), -20.0 - toDb (rmsOf (*v))) / 20.0);
@@ -603,7 +764,7 @@ namespace umbrella
             const bool room = kept.size() < (size_t) kMaxLayers;
             m.addItem ("Record more mics on the same gear", room, false, [this] { io.stop(); setFrom (From::outboard); step = Step::source; report = {}; refresh(); });
             juce::PopupMenu saved;
-            for (auto& p : Package::all())
+            if (! isIr()) for (auto& p : Package::all())
             {
                 const auto parts = p.mics();
                 if (parts.isEmpty()) { saved.addItem (p.name(), [this, p] { addRecording (p.name(), p.recording()); }); continue; }
@@ -613,7 +774,7 @@ namespace umbrella
                 saved.addSubMenu (p.name(), one);
             }
             m.addSubMenu ("An earlier capture", saved, room && saved.getNumItems() > 0);
-            m.addItem ("A .nam file...", room, false, [this] { chooseNam(); });
+            m.addItem ("A .nam file...", room && ! isIr(), false, [this] { chooseNam(); });
             m.addSeparator();
             m.addItem ("Clear the X-ray", [this] { io.stop(); clearLayers(); step = Step::source; refresh(); });
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (otherB));
@@ -631,6 +792,7 @@ namespace umbrella
             io.stop(); ++mixing;
             juce::StringArray names;
             for (size_t i = 0; i < kept.size(); ++i) if (settings[i].on) names.add (kept[i]->name);
+            if (isIr()) { saveIr (nullptr); return; }
             later (Busy::analysing, "Mixing " + names.joinIntoString (", ") + "...", [this, x = ray, set = settings, name = nameE.getText(), what = names.joinIntoString (" + "), f = from]
             {
                 auto r = std::make_shared<Report> (analyse (*signal, mix (*x, set, true), From::outboard));
@@ -658,6 +820,50 @@ namespace umbrella
             });
         }
 
+        // an IR of one take, or of the mix on the X-ray
+        void saveIr (std::shared_ptr<const Mono> take)
+        {
+            later (Busy::analysing, "Working out the IR...", [this, take, x = take == nullptr ? ray : nullptr, set = settings, name = nameE.getText()]
+            {
+                const Mono rec = take != nullptr ? *take : mix (*x, set, true);
+                juce::String err;
+                const auto f = ir::save (ir::home(), name, rec, *sweep, make == Make::space, x.get(), set, err);
+                auto s = std::make_shared<Score>();
+                if (err.isEmpty() && signal != nullptr)
+                {
+                    double rate = 0;
+                    s->original = Mono (signal->begin() + (long) at (181), signal->begin() + (long) at (189));
+                    s->captured = ir::convolve (s->original, readWav (f, rate));
+                    const float g = (float) (rmsOf (s->original) / std::max (1e-9, rmsOf (s->captured)));   // equally loud
+                    for (auto& v : s->captured) v *= g;
+                }
+                return [this, f, s, err]
+                {
+                    if (err.isNotEmpty()) { fail (err); return; }
+                    busy = Busy::no; irFile = f; result = *s; step = Step::listen;
+                    refresh();
+                };
+            });
+        }
+
+        void templateMenu()
+        {
+            juce::PopupMenu m;
+            const char* kinds[] { "To capture as a NAM", "To capture as a cabinet IR", "To capture as a reverb IR" };
+            int kind = -1;
+            for (auto& t : templates())
+            {
+                if (const int k = t->getIntAttribute ("make"); k != kind) { kind = k; m.addSectionHeader (kinds[k]); }
+                m.addItem (t->getStringAttribute ("name"), [this, x = std::make_shared<juce::XmlElement> (*t)] { applyTemplate (*x); });
+            }
+            m.addSectionHeader ("Yours");
+            auto own = templatesFolder().findChildFiles (juce::File::findFiles, false, "*.xml"); own.sort();
+            for (auto& f : own) m.addItem (f.getFileNameWithoutExtension(), [this, f] { if (auto x = juce::parseXML (f); x != nullptr && x->hasTagName ("UmbrellaTemplate")) applyTemplate (*x); else fail ("That template can't be read."); });
+            m.addItem ("Keep this setup as \"" + nameE.getText() + "\"", [this] { if (saveTemplate()) { message = "Kept as a template."; bad = false; repaint (foot()); } else fail ("Couldn't save the template."); });
+            if (! own.isEmpty()) m.addItem ("Show your templates", [] { templatesFolder().revealToUser(); });
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (templatesB));
+        }
+
         // ---- what the two buttons at the bottom do now ----
         int inputOf (size_t mic) const { const int id = mics[mic].input.getSelectedId(); return id > 0 && id != kOff ? id - 1 : -1; }
         std::vector<size_t> micsOn() const { std::vector<size_t> v; for (size_t i = 0; i < mics.size(); ++i) if (inputOf (i) >= 0) v.push_back (i); return v; }
@@ -667,20 +873,23 @@ namespace umbrella
         void refresh()
         {
             const bool free = busy == Busy::no, setup = free && step <= Step::capture;
-            for (auto* c : std::initializer_list<juce::Component*> { &outboardB, &pluginsB, &sendC, &sendDb, &copyB, &rights, &nameE }) c->setEnabled (setup);
+            for (auto* c : std::initializer_list<juce::Component*> { &outboardB, &pluginsB, &sendC, &sendDb, &copyB, &rights, &nameE, &templatesB }) c->setEnabled (setup);
+            for (auto& b : makeB) b.setEnabled (setup);
             for (auto& b : slots) b.setEnabled (setup);
             for (size_t i = 0; i < mics.size(); ++i) { const bool room = kept.size() + i < (size_t) kMaxLayers; mics[i].name.setEnabled (setup && room); mics[i].input.setEnabled (setup && room); }
             nameE.setEnabled (setup || (free && step == Step::xray));
             const bool seen = ray != nullptr && ray->size() > 0 && step <= Step::xray && (ray->size() > 1 || step == Step::xray);
             plate.setVisible (seen);
-            plate.listen.setVisible (step == Step::xray); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
+            plate.listen.setVisible (step == Step::xray && signal != nullptr); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
             if (seen) drawPlate();
             for (auto& w : rows) w.setEnabled (true);
             fillRows();
             for (auto& w : rows) w.setEnabled (free);
             colabB.setVisible (step == Step::train);
             filesB.setVisible (step >= Step::train);
-            originalB.setVisible (step == Step::listen); capturedB.setVisible (step == Step::listen);
+            const bool heard = step == Step::listen && ! result.original.empty();
+            originalB.setVisible (heard); capturedB.setVisible (heard);
+            originalB.setButtonText (isIr() ? "Dry" : "Original"); capturedB.setButtonText (isIr() ? "Through the IR" : "Capture");
             mainB.setEnabled (true); otherB.setEnabled (free); otherB.setVisible (true);
 
             if (! free) { mainB.setButtonText ("Stop"); mainB.setEnabled (busy != Busy::loading && busy != Busy::scoring && busy != Busy::analysing); otherB.setVisible (false); }
@@ -690,28 +899,31 @@ namespace umbrella
                 mainB.setButtonText (kept.size() > 1 ? "Save the mix" : "Save"); mainB.setEnabled (any && kept.size() > 1); otherB.setButtonText ("Add a layer...");
             }
             else if (step == Step::train) { mainB.setButtonText ("Load the .nam"); otherB.setButtonText ("New capture"); }
-            else if (step == Step::listen) { mainB.setButtonText (io.active() ? "Stop" : "Play"); otherB.setButtonText ("New capture"); }
-            else if (signal == nullptr) { mainB.setButtonText ("Get the signal"); otherB.setButtonText ("Choose the file..."); }
-            else if (step == Step::source) { mainB.setButtonText ("Check"); mainB.setEnabled (sourceReady()); otherB.setButtonText ("Earlier captures..."); }
+            else if (step == Step::listen) { mainB.setButtonText (io.active() ? "Stop" : "Play"); mainB.setEnabled (heard); otherB.setButtonText ("New capture"); }
+            else if (! ready()) { mainB.setButtonText ("Get the signal"); otherB.setButtonText ("Choose the file..."); }
+            else if (step == Step::source) { mainB.setButtonText ("Check"); mainB.setEnabled (sourceReady()); otherB.setButtonText (isIr() ? "Show the IRs" : "Earlier captures..."); }
             else { mainB.setButtonText ("Capture"); mainB.setEnabled (sourceReady()); otherB.setButtonText ("Check again"); }
 
             if (free && ! bad)
             {
                 if (step == Step::xray) tellFinding();
                 else if (step == Step::train) message = package.name() + " is captured and saved. Train it, then load the .nam here.";
+                else if (step == Step::listen && isIr()) message = irFile.getFileName() + " is saved in Documents, " + edition::name() + ", TheUmbrella IRs.";
                 else if (step == Step::listen) message = package.name() + ": the capture against the original.";
-                else if (signal == nullptr) message = "First, NAM's test signal: a 27 MB download, once. After that, capturing needs no internet.";
+                else if (! ready()) message = "First, NAM's test signal: a 27 MB download, once. After that, capturing needs no internet.";
                 else if (step == Step::source)
                     message = from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? "Turn on your interface in Audio settings first."
                                                        : deviceReady() ? (kept.empty() ? "Plug the output into your gear and your gear, or a mic on it, into an input. Then Check." : "Move the mics, leave the gear as it was, and Check. These join the " + juce::String (kept.size()) + " on the X-ray.")
                                                                        : "Turn on an input and an output in Audio settings first.")
                                                      : chain.empty() ? "Load the plugins to capture, or copy them from a track."
                                                      : rights.getToggleState() ? "Ready to check the chain." : "Tick the license box when you know you may capture these plugins.";
-                else message = ray != nullptr && ray->size() > 1 ? "All good. Move a mic and check again, or capture: it plays for 3:10, and the gear must stay as it is."
-                       : from == From::outboard ? "All good. The capture plays for 3:10. Leave the gear alone while it runs." : "All good. Ready to capture.";
+                else message = ray != nullptr && ray->size() > 1 ? "All good. Move a mic and check again, or capture: it plays for " + playTime() + ", and the gear must stay as it is."
+                       : from == From::outboard ? "All good. The capture plays for " + playTime() + ". Leave the gear alone while it runs." : juce::String ("All good. Ready to capture.");
             }
             repaint();
         }
+
+        juce::String playTime() const { return make == Make::nam ? "3:10" : juce::String (juce::roundToInt ((double) sweep->size() / kRate)) + " seconds"; }
 
         void changed()   // the source isn't what was checked any more
         {
@@ -727,7 +939,7 @@ namespace umbrella
             if (step == Step::xray) saveMix();
             else if (step == Step::train) chooseModel();
             else if (step == Step::listen) togglePlay();
-            else if (signal == nullptr) download();
+            else if (! ready()) download();
             else run (step != Step::source);
         }
 
@@ -735,7 +947,8 @@ namespace umbrella
         {
             bad = false;
             if (step >= Step::train) { io.stop(); package = {}; recording = nullptr; clearLayers(); result = {}; report = {}; step = Step::source; refresh(); }
-            else if (signal == nullptr) chooseSignal();
+            else if (! ready()) chooseSignal();
+            else if (step == Step::source && isIr()) { ir::home().createDirectory(); ir::home().revealToUser(); }
             else if (step == Step::xray) addMenu();
             else if (step == Step::source) earlierMenu();
             else run (false);
@@ -809,8 +1022,8 @@ namespace umbrella
 
         void run (bool whole)
         {
-            const double start = whole ? 0.0 : kQuickFrom;
-            auto play = whole ? signal : std::make_shared<const Mono> (signal->begin() + (long) at (kQuickFrom), signal->begin() + (long) at (kQuickTo));
+            const double start = isIr() ? ir::kStart : whole ? 0.0 : kQuickFrom;
+            auto play = isIr() ? sweep : whole ? signal : std::make_shared<const Mono> (signal->begin() + (long) at (kQuickFrom), signal->begin() + (long) at (kQuickTo));
             step = whole ? Step::capture : Step::check;
             report = {}; takes.clear();
             const auto what = whole ? Busy::capturing : Busy::checking;
@@ -822,8 +1035,8 @@ namespace umbrella
                     auto y = std::make_shared<Mono>(); bool stereo = false;
                     const bool ok = chain.render (*play, *y, stereo, [this] (double p) { progress = p; return ! cancel.load(); });
                     auto r = std::make_shared<Report>();
-                    if (ok) *r = analyse (*play, *y, From::plugins, start);
-                    if (ok && stereo) r->add (Check::note, "Stereo", "One side", "The chain is stereo and a NAM is mono, so the louder side is captured.");
+                    if (ok) *r = examine (*play, *y, From::plugins, start);
+                    if (ok && stereo) r->add (Check::note, "Stereo", "One side", "The chain is stereo and a capture is mono, so the louder side is captured.");
                     return [this, ok, r, whole] { chain.end(); if (ok) { ray = keptRay; settings.resize (kept.size()); done (*r, whole); } else { step = Step::source; fail ("Stopped. Nothing was saved."); } };
                 });
                 return;
@@ -865,7 +1078,7 @@ namespace umbrella
                 bool usable = true;
                 for (size_t i = 0; i < got.size(); ++i)
                 {
-                    auto r = analyse (*play, got[i], From::outboard, start);
+                    auto r = examine (*play, got[i], From::outboard, start);
                     if (lost > 0)
                     {
                         r.add (Check::problem, "Dropouts", juce::String (lost), "The computer couldn't keep up. Choose a bigger buffer in Audio settings.");
@@ -879,7 +1092,7 @@ namespace umbrella
                     h->all.push_back (l);
                     h->takes.emplace_back (names[(int) i], std::move (r));
                 }
-                if (usable && h->all.size() > 1) h->ray = std::make_shared<const XRay> (*signal, h->all);
+                if (usable && h->all.size() > 1) h->ray = std::make_shared<const XRay> (*timeline(), h->all);
                 return [this, h, whole, usable]
                 {
                     if (h->all.size() == 1) { done (h->takes[0].second, whole); return; }
@@ -912,16 +1125,18 @@ namespace umbrella
                 juce::StringArray names;
                 for (auto& c : r.checks) if (c.state == Check::problem) names.addIfNotAlreadyThere (takes.empty() ? c.name.toLowerCase() : c.name);
                 step = Step::source;
-                fail ("Not yet: look at " + names.joinIntoString (" and ") + " on the right, fix it, and check again.");
+                const auto last = names[names.size() - 1]; names.remove (names.size() - 1);
+                fail ("Not yet: look at " + (names.isEmpty() ? last : names.joinIntoString (", ") + " and " + last) + " on the right, fix it, and check again.");
                 return;
             }
             if (! whole) { step = Step::capture; refresh(); return; }
             if (! kept.empty())   // a plugin chain captured to lie over what is on the X-ray
             {
-                auto l = std::make_shared<Layer>(); l->name = nameE.getText(); l->audio = r.aligned;
+                auto l = std::make_shared<Layer>(); l->name = nameE.getText(); l->audio = r.aligned; l->start = isIr() ? ir::kStart : 0.0;
                 later (Busy::analysing, "Laying it over the others...", [this, l] { return addLater (l, {}); });
                 return;
             }
+            if (isIr()) { saveIr (std::make_shared<const Mono> (r.aligned)); return; }
             juce::String err;
             package = Package::save (Package::home(), nameE.getText(), r, from, sourceText(), err);
             if (err.isNotEmpty()) { fail (err); return; }
