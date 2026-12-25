@@ -231,6 +231,8 @@ namespace session
         for (auto& u : c.lunchbox) saveInserts (*u.rack, host, dir, *lx->createNewChildElement ("Slot"), live);
         c.busComp->visit (Writer { *root.createNewChildElement ("BusComp") });
         c.ridgeComp->visit (Writer { *root.createNewChildElement ("RidgeComp") });
+        c.diodeComp->visit (Writer { *root.createNewChildElement ("DiodeComp") });
+        c.fetComp->visit (Writer { *root.createNewChildElement ("FetComp") });
         c.tubeComp->visit (Writer { *root.createNewChildElement ("TubeComp") });
         c.click.visit (Writer { *root.createNewChildElement ("Click") });
         {
@@ -525,6 +527,19 @@ namespace session
         }
         if (auto* x = root.getChildByName ("BusComp")) c.busComp->visit (Reader { *x });
         if (auto* x = root.getChildByName ("RidgeComp")) c.ridgeComp->visit (Reader { *x });
+        {
+            // a session from before the diode compressor had none: it starts out, as it was then
+            mdaw::DiodeBusComp fresh;
+            c.diodeComp->in = false; c.diodeComp->type = fresh.type.load(); c.diodeComp->threshDb = fresh.threshDb.load();
+            c.diodeComp->ratio = fresh.ratio.load(); c.diodeComp->recovery = fresh.recovery.load();
+            c.diodeComp->limitDb = fresh.limitDb.load(); c.diodeComp->makeupDb = fresh.makeupDb.load();
+            if (auto* x = root.getChildByName ("DiodeComp")) c.diodeComp->visit (Reader { *x });
+            mdaw::FetBusComp f;
+            auto& e = *c.fetComp;
+            e.in = false; e.threshDb = f.threshDb.load(); e.ratio = f.ratio.load(); e.attack = f.attack.load();
+            e.release = f.release.load(); e.makeupDb = f.makeupDb.load(); e.couple = f.couple.load(); e.mix = f.mix.load();
+            if (auto* x = root.getChildByName ("FetComp")) c.fetComp->visit (Reader { *x });
+        }
         c.tubeComp->setDefaults();   // songs from before the tube desk have none: it stays out
         if (auto* x = root.getChildByName ("TubeComp")) c.tubeComp->visit (Reader { *x });
         if (auto* x = root.getChildByName ("Click")) c.click.visit (Reader { *x });
