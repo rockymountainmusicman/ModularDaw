@@ -588,7 +588,10 @@ struct Console
         g.connect ({ { t.node, 1 }, { t.sendNode, 1 } });
         t.srcPair = bay.addPair ({ "", { t.srcNode, 0 }, { t.stripNode, 0 }, mdaw::Normal::normalled });
         t.outPair = bay.addPair ({ "", { t.node, 0 }, { mixSum, 0 }, mdaw::Normal::normalled });
-        instruments.push_back (t);
+        {
+            const juce::SpinLock::ScopedLockType sl (midiLock);   // a MIDI keyboard may be playing the list right now
+            instruments.push_back (t);
+        }
         renumber();
         return true;
     }
@@ -600,12 +603,21 @@ struct Console
         bay.removePair (t.srcPair); bay.removePair (t.outPair);
         for (int id : { t.srcNode, t.stripNode, t.rackNode, t.node, t.sendNode, t.freezeNode }) engine.graph().remove (id);
         bay.dropDeadCords();
-        instruments.erase (instruments.begin() + i);
+        {
+            const juce::SpinLock::ScopedLockType sl (midiLock);
+            instruments.erase (instruments.begin() + i);
+        }
         renumber();
     }
 
     // MIDI thread: notes go to every instrument track that is listening
-    void midiIn (const juce::MidiMessage& m) { for (auto& t : instruments) t.src->addMessage (m); }
+    // (the lock keeps a hardware keyboard's thread off the list while an instrument track is added or removed)
+    void midiIn (const juce::MidiMessage& m)
+    {
+        const juce::SpinLock::ScopedLockType sl (midiLock);
+        for (auto& t : instruments) t.src->addMessage (m);
+    }
+    juce::SpinLock midiLock;
 
     // ---- outboard rack ----
     bool addOutboard()

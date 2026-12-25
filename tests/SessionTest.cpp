@@ -740,6 +740,62 @@ static void instruments (const juce::File& dir)
     }
 }
 
+// the on-screen keys, as the app wires them (a MidiKeyboardState whose listener feeds the console): a note is heard in
+// the very next block, a chord let go leaves nothing stuck, and a hardware keyboard playing on its own thread while
+// instrument tracks come and go doesn't touch a list being rebuilt
+static void keysPlayInstruments()
+{
+    juce::AudioPluginFormatManager fm; fm.addFormat (std::make_unique<juce::VST3PluginFormat>());
+    juce::OwnedArray<juce::PluginDescription> found;
+    for (auto* f : fm.getFormats()) f->findAllTypesForFile (found, MDAW_TEST_SYNTH);
+    if (found.isEmpty()) return;
+    constexpr int N = 256;
+    InsertHost host; Console c;
+    c.engine.prepare (48000.0, N);
+    c.sections[0].channels[0].dsp->faderDb = -90.0f;
+    c.addInstrument();
+    juce::String err;
+    c.instruments[0].src->setUnit (std::make_shared<Vst3Unit> (fm.createPluginInstance (*found[0], 48000.0, N, err), found[0]));
+    c.commit();
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    auto block = [&] { c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); c.collect(); return std::abs (l[N - 1]); };
+    for (int k = 0; k < 8; ++k) block();
+
+    struct Feed final : juce::MidiKeyboardState::Listener
+    {
+        Console& c; explicit Feed (Console& cc) : c (cc) {}
+        void handleNoteOn (juce::MidiKeyboardState*, int ch, int n, float v) override { c.midiIn (juce::MidiMessage::noteOn (ch, n, v)); }
+        void handleNoteOff (juce::MidiKeyboardState*, int ch, int n, float v) override { c.midiIn (juce::MidiMessage::noteOff (ch, n, v)); }
+    } feed (c);
+    juce::MidiKeyboardState keys; keys.addListener (&feed);
+
+    keys.noteOn (1, 60, 0.7f);
+    int wait = 0;
+    while (block() < 0.05f && wait < 20) ++wait;
+    CHECK (wait <= 1, "a key is heard within one block of being pressed (took %d more)", wait);
+    keys.noteOn (1, 64, 0.5f); keys.noteOn (1, 67, 0.3f);
+    for (int k = 0; k < 4; ++k) block();
+    keys.noteOff (1, 60, 0.0f); keys.noteOff (1, 64, 0.0f);
+    for (int k = 0; k < 4; ++k) block();
+    CHECK (block() > 0.05f, "one key of the chord still held keeps sounding");
+    keys.allNotesOff (1);   // what the keys do when their window loses focus with a key down
+    for (int k = 0; k < 4; ++k) block();
+    CHECK (block() < 1e-6f, "nothing stuck once the keys let go");
+
+    std::atomic<bool> stop { false };
+    std::thread hw ([&] { int n = 0; while (! stop) { c.midiIn (juce::MidiMessage::noteOn (1, 40 + (n % 40), 0.5f)); c.midiIn (juce::MidiMessage::noteOff (1, 40 + (n++ % 40))); } });
+    for (int k = 0; k < 300; ++k)
+    {
+        c.addInstrument();
+        if (c.instruments.size() > 3) c.removeInstrument (1);
+    }
+    stop = true; hw.join();
+    CHECK (c.instruments.size() == 3, "instrument tracks added and removed while a keyboard plays");
+    keys.removeListener (&feed);
+}
+
 // MIDI on the reel: a clip plays its notes with the tape, a stop lets go of them, armed tracks record what is played,
 // and clips survive sessions and MIDI files
 static void midiClips (const juce::File& dir)
@@ -2421,6 +2477,7 @@ int main()
     loopBounceFreeze (dir, take, ir);
     outboard (dir);
     instruments (dir);
+    keysPlayInstruments();
     midiClips (dir);
     namesAndNoteTools (dir);
     undoRedo (dir, take);
