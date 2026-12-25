@@ -245,6 +245,7 @@ namespace session
         c.tubeComp->visit (Writer { *root.createNewChildElement ("TubeComp") });
         c.nineComp->visit (Writer { *root.createNewChildElement ("NineComp") });
         c.safety->visit (Writer { *root.createNewChildElement ("Safety") });
+        c.mixdown->visit (Writer { *root.createNewChildElement ("Mixdown") });
         c.click.visit (Writer { *root.createNewChildElement ("Click") });
         {
             auto* mx = root.createNewChildElement ("Master");
@@ -566,6 +567,8 @@ namespace session
         if (auto* x = root.getChildByName ("NineComp")) c.nineComp->visit (Reader { *x });
         c.safety->setDefaults();   // on in every song, older ones too: below the ceiling it changes nothing
         if (auto* x = root.getChildByName ("Safety")) c.safety->visit (Reader { *x });
+        c.mixdown->setDefaults();   // older songs: no mixdown tape
+        if (auto* x = root.getChildByName ("Mixdown")) c.mixdown->visit (Reader { *x });
         if (auto* x = root.getChildByName ("Click")) c.click.visit (Reader { *x });
         if (auto* x = root.getChildByName ("Master"))
         {

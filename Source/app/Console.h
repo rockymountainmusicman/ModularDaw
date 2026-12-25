@@ -28,7 +28,8 @@
 #include "InsertRack.h"
 #include "Utilities.h"   // makeUtility: The Workshop in slot one
 #include "Edition.h"
-#include "AutomationData.h"   // console automation: the recorded moves of each track
+#include "AutomationData.h"
+#include "MixdownTape.h"     // the mix printed to a two-track after the master fader   // console automation: the recorded moves of each track
 
 #include <map>
 
@@ -179,6 +180,8 @@ struct Console
     // the brick wall at the very end of the main out, after the master fader (SafetyLimiter.h)
     std::shared_ptr<mdaw::SafetyLimiter> safety = std::make_shared<mdaw::SafetyLimiter>();
     int safetyNode = -1;
+    std::shared_ptr<mdaw::MixdownTape> mixdown = std::make_shared<mdaw::MixdownTape>();   // between the master fader and the safety
+    int mixdownNode = -1;
     int mixSum = -1, busCompNode = -1, masterRackNode = -1, masterNode = -1, insertPair = -1, mults = 2;
 
     ~Console()
@@ -218,7 +221,9 @@ struct Console
         g.connect ({ { nineCompNode, 0 }, { ridgeCompNode, 0 } });
         g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
         safetyNode = engine.add (safety, "Safety limiter");
-        g.connect ({ { masterNode, 0 }, { safetyNode, 0 } });
+        mixdownNode = engine.add (mixdown, "Mixdown tape");
+        g.connect ({ { masterNode, 0 }, { mixdownNode, 0 } });
+        g.connect ({ { mixdownNode, 0 }, { safetyNode, 0 } });
         g.connect ({ { safetyNode, 0 }, { engine.outputNode(), 0 } });
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
         for (int m = 0; m < mults; ++m) bay.addMult (std::make_shared<mdaw::MultNode>());

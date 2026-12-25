@@ -2734,6 +2734,43 @@ static void automation()
     std::printf ("automation: %d fader points\n", (int) pts);
 }
 
+// the mixdown tape: off it passes the mix untouched; on it prints it at about the same level; saved with the session
+static float sineLevel (Console& c)   // RMS of the main out with a 1 kHz sine on input 1
+{
+    constexpr int N = 256;
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    c.commit();
+    double sum = 0; int count = 0; int64_t t = 0;
+    for (int k = 0; k < 120; ++k)
+    {
+        for (int i = 0; i < N; ++i, ++t) ins[0][(size_t) i] = 0.3f * (float) std::sin (2.0 * 3.14159265358979 * 1000.0 * (double) t / 48000.0);
+        c.engine.process (in.data(), (int) in.size(), out, 2, N); c.engine.collectGarbage(); c.collect();
+        if (k >= 60) for (int i = 0; i < N; ++i) { sum += (double) l[(size_t) i] * l[(size_t) i]; ++count; }
+    }
+    return (float) std::sqrt (sum / std::max (1, count));
+}
+static void mixdownTape()
+{
+    Console c;
+    c.engine.prepare (48000.0, 256);
+    armAll (c);
+    const float full = sineLevel (c);
+    c.mixdown->machine = 2;   // Meridian Half
+    const float printed = sineLevel (c);
+    CHECK (full > 0.05f && std::abs (20.0f * std::log10 (printed / full)) < 2.0f, "printed to tape at about the same level (%g vs %g)", printed, full);
+    CHECK (c.engine.latency() >= tape::Colour::latency (48000.0), "the tape's delay is counted (%d)", c.engine.latency());
+    InsertHost h1, h2;
+    auto x = session::toXml (c, h1, {});
+    Console e; juce::StringArray w;
+    session::fromXml (e, h2, *x, {}, w);
+    CHECK (e.mixdown->machine.load() == 2, "the mixdown machine is saved");
+    c.mixdown->machine = 0;
+    CHECK (std::abs (sineLevel (c) - full) < 1.0e-4f, "off: the mix as before");
+    std::printf ("mixdown tape: %.4f straight, %.4f printed\n", full, printed);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -2843,6 +2880,7 @@ int main()
     dir.deleteRecursively();
     routing();
     automation();
+    mixdownTape();
     rackLoop();
     joinClips();
     dynamoInsert (dir);

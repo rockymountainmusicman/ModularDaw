@@ -804,6 +804,15 @@ the lunchbox stay put away until called (their keys on the transport bar), and k
 The sample rate and the recording format are saved with the session. Opening a session made at another rate asks the
 interface for that rate, and says so if the interface can't switch.
 
+## Mixdown tape and the 24-track template
+
+**MIX TAPE** above the safety lamp (`Source/app/MixdownTape.h`) prints the whole mix to tape after the master fader,
+the second tape stage of the old studios: the tracks on a 24-track, the mix on a two-track. Its menu offers the
+two-tracks first (Meridian Half, Airwave Two, Coastline Quarter), any other machine, and how hard it is printed (-6 to
++6 dB). Off, the mix goes straight out, to the bit. Bounces go through it, and it is saved with the session.
+**File > New project: 24-track tape, mixed down to a half-inch two-track** starts 24 tracks on the Broadway 24 with the
+mix printed to the Meridian Half.
+
 ## Console automation
 
 **Auto** in the transport bar (`Source/app/Automation.h`, the moves in `Source/app/AutomationData.h`). Turn it on and play

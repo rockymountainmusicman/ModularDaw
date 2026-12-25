@@ -846,6 +846,11 @@ public:
         mainPanel.addAndMakeVisible (*mainMeter);
         safetyLamp = std::make_unique<SafetyLamp> (*console.safety);
         mainPanel.addAndMakeVisible (*safetyLamp);
+        mixTapeB.setTooltip ("Mixdown tape: print the whole mix to a two-track (or any machine) after the master fader, the second tape stage. Bounces go through it");
+        mixTapeB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a2b));
+        mixTapeB.onClick = [this] { mixTapeMenu(); };
+        mainPanel.addAndMakeVisible (mixTapeB);
+        refreshMixTape();
         busComp = std::make_unique<MainComp> (mainCompEngine());
         busComp->onPopOut = [this] { showBusCompWindow(); };
         busComp->onSwap = [this] { layoutMainPanel(); };
@@ -967,7 +972,7 @@ public:
             if (rebuilt) editors.clear();   // the piano rolls belonged to the tracks that were rebuilt
             structureChanged();
             masterFader.setValue (console.master->faderDb.load(), juce::dontSendNotification);
-            busComp->refresh();
+            busComp->refresh(); refreshMixTape();
             if (reelView != nullptr) reelView->refreshMachine();
             if (reelView != nullptr) reelView->repaint();
         };
@@ -1178,6 +1183,35 @@ private:
     std::unique_ptr<MainComp> busComp;
     std::unique_ptr<MainOutMeter> mainMeter;
     std::unique_ptr<SafetyLamp> safetyLamp;
+    juce::TextButton mixTapeB { "MIX TAPE" };
+    void refreshMixTape()
+    {
+        const int m = console.mixdown->machine.load();
+        const bool on = m > 0 && m < (int) tape::models().size();
+        mixTapeB.setToggleState (on, juce::dontSendNotification);
+        mixTapeB.setButtonText (on ? juce::String (tape::models()[(size_t) m].name).upToFirstOccurrenceOf (" ", false, false) : juce::String ("MIX TAPE"));
+    }
+    void mixTapeMenu()
+    {
+        auto& md = *console.mixdown;
+        juce::PopupMenu m, others, drive;
+        const int now = md.machine.load();
+        auto pick = [this] (int k) { return [this, k] { console.mixdown->machine = k; console.commit(); refreshMixTape(); }; };
+        m.addSectionHeader ("Mixdown tape: the whole mix printed to tape");
+        m.addItem ("Off (straight out)", true, now <= 0, pick (0));
+        m.addSeparator();
+        m.addSectionHeader ("Two-tracks, as a mix was printed");
+        for (int k : mdaw::MixdownTape::kSuggested)
+            m.addItem (juce::String (tape::models()[(size_t) k].name) + "  (" + tape::models()[(size_t) k].about + ")", true, now == k, pick (k));
+        for (int k = 1; k < (int) tape::models().size(); ++k)
+            if (std::find (std::begin (mdaw::MixdownTape::kSuggested), std::end (mdaw::MixdownTape::kSuggested), k) == std::end (mdaw::MixdownTape::kSuggested))
+                others.addItem (tape::models()[(size_t) k].name, true, now == k, pick (k));
+        m.addSubMenu ("Any other machine", others);
+        for (float d : { -6.0f, -3.0f, 0.0f, 3.0f, 6.0f })
+            drive.addItem ((d > 0 ? "+" : "") + juce::String (d, 0) + " dB", true, std::abs (md.driveDb.load() - d) < 0.01f, [this, d] { console.mixdown->driveDb = d; });
+        m.addSubMenu ("How hard it is printed (drive)", drive, now > 0);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (mixTapeB));
+    }
     std::unique_ptr<MasterInsert> masterInsert;
     std::unique_ptr<LunchboxView> lunchbox;
     juce::Rectangle<int> lunchArea;
@@ -1336,6 +1370,7 @@ private:
         m.addItem ("Save performance report (for lag or freezing)...", [this] { savePerfReport(); });
         m.addItem ("Start the performance figures over", [this] { perf::monitor().reset(); flash ("Performance figures start over from now"); });
         m.addItem ("New project", [this] { askNewProject(); });
+        m.addItem ("New project: 24-track tape, mixed down to a half-inch two-track", [this] { askNewProject (1); });
         m.addItem ("Open...    Ctrl O", [this] { openSession(); });
         m.addSubMenu ("Open recent", recent, recent.getNumItems() > 0);
         m.addSeparator();
@@ -1388,12 +1423,12 @@ private:
             });
     }
 
-    void askNewProject()
+    void askNewProject (int templ = 0)
     {
         if (console.deck.isRecording()) { info ("New project", "Stop recording first."); return; }
         juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "New project",
             "Start a new, empty project? Save the current one first?", "Save, then new", "New without saving", "Cancel", this,
-            juce::ModalCallbackFunction::create ([this] (int r)
+            juce::ModalCallbackFunction::create ([this, templ] (int r)
             {
                 if (r == 0) return;   // cancel
                 if (r == 1)
@@ -1404,7 +1439,28 @@ private:
                     addRecent (sessionFile);
                 }
                 newProject();
+                if (templ == 1) tapeTemplate();
             }));
+    }
+
+    // the 24-track template: 24 tape tracks on a 2-inch 24-track machine, and the mix printed to a half-inch
+    // two-track, the two tape stages of a studio of the time
+    void tapeTemplate()
+    {
+        if (! console.sections.empty())
+        {
+            const int have = (int) console.sections[0].channels.size();
+            if (have < 24) console.addChannels (0, 24 - have);
+        }
+        console.ensureWorkshops();
+        console.deck.transport.machine = 1;    // Broadway 24
+        console.mixdown->machine = 2;          // Meridian Half
+        console.commit();
+        history.reset();
+        structureChanged();
+        if (reelView != nullptr) reelView->refreshMachine();
+        refreshMixTape();
+        flash ("New project: 24 tracks on the Broadway 24, mixed down to the Meridian Half (change either on the Reel or MIX TAPE)");
     }
 
     // the console as it was when the app opened: eight tracks, nothing loaded; takes go in a new dated folder
@@ -1430,7 +1486,7 @@ private:
         lastSave = juce::Time::getMillisecondCounter();
         structureChanged();
         masterFader.setValue (console.master->faderDb.load(), juce::dontSendNotification);
-        busComp->refresh();
+        busComp->refresh(); refreshMixTape();
         if (auto* w = getTopLevelComponent()) w->setName (edition::title());
         flash ("New project");
     }
@@ -2080,6 +2136,8 @@ private:
             masterArea.removeFromBottom (4);
         }
         safetyLamp->setBounds (masterArea.removeFromBottom (20));
+        masterArea.removeFromBottom (3);
+        mixTapeB.setBounds (masterArea.removeFromBottom (20));
         masterArea.removeFromBottom (4);
         masterFader.setBounds (masterArea);
         mainPanel.repaint();
@@ -2305,7 +2363,7 @@ private:
             if (m == mdaw::GraphiteStrip::marlow73) console.diodeComp->type = 0;
             if (m == mdaw::GraphiteStrip::hartwell80) console.diodeComp->type = 1;
         }
-        busComp->refresh();
+        busComp->refresh(); refreshMixTape();
         structureChanged();
         flash ("The console is now the " + graphite::theme (m).name);
     }
