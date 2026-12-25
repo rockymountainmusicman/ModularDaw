@@ -74,7 +74,7 @@ endif()
 # Dynamo, RaQ and UltimateFX inserts (Source/app/*Unit.h include them from its effects folder).
 FetchContent_Declare(TheWorkshop
     GIT_REPOSITORY https://github.com/rockymountainmusicman/theworkshop.git
-    GIT_TAG 29bef11f5c3af408be69e46bd280a2166ae3a20b)
+    GIT_TAG 1a86337aae7d32fa7554b84db21a5521cf76e366)
 FetchContent_GetProperties(TheWorkshop)
 if(NOT theworkshop_POPULATED)
     FetchContent_Populate(TheWorkshop)
