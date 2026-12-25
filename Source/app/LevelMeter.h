@@ -7,6 +7,7 @@
 // last reset. Click the meter to clear the clip LEDs and the readout.
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "engine/ConsoleModules.h"
+#include "engine/SafetyLimiter.h"
 
 #include <array>
 #include <cmath>
@@ -203,5 +204,73 @@ private:
         g.fillEllipse (s);
         g.setColour (juce::Colours::black.withAlpha (0.7f));
         g.drawLine (s.getX() + 1.5f, c.y, s.getRight() - 1.5f, c.y, 1.0f);
+    }
+};
+
+
+// The safety limiter's lamp under the master fader: SAFETY lit amber while it is on, with how many dB it is taking off
+// right now (held for a moment so the eye can catch it). Click to switch it off or on; right-click for the ceiling.
+class SafetyLamp final : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
+{
+public:
+    explicit SafetyLamp (mdaw::SafetyLimiter& l) : lim (l)
+    {
+        setTooltip ("Safety limiter, last on the main out: nothing goes past the ceiling. It does nothing until a peak "
+                    "would go over. The number is how much it is taking off. Click to switch it off or on, right-click for the ceiling.");
+        startTimerHz (20);
+    }
+
+    std::function<void()> onChange;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+        {
+            juce::PopupMenu m;
+            m.addSectionHeader ("Safety limiter ceiling");
+            for (int i = 0; i < 3; ++i)
+                m.addItem (juce::String (mdaw::SafetyLimiter::kCeilings[i], 1) + " dBFS", true, lim.ceiling.load() == i,
+                           [this, i] { lim.ceiling = i; if (onChange) onChange(); repaint(); });
+            m.addSeparator();
+            m.addItem ("On", true, lim.on.load(), [this] { lim.on = ! lim.on.load(); if (onChange) onChange(); repaint(); });
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+            return;
+        }
+        lim.on = ! lim.on.load();
+        if (onChange) onChange();
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
+        const bool on = lim.on.load();
+        g.setColour (juce::Colour (0xff1a1b1e));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (juce::Colour (on ? 0xffb08a3c : 0xff4a4c50));
+        g.drawRoundedRectangle (r, 4.0f, 1.0f);
+        auto lamp = r.removeFromLeft (r.getHeight()).reduced (r.getHeight() * 0.3f);
+        const juce::Colour lit = shown > 0.05f ? juce::Colour (0xffff7a2a) : juce::Colour (0xfff2b33a);
+        g.setColour (on ? lit : juce::Colour (0xff3a3c40));
+        g.fillEllipse (lamp);
+        g.setColour (juce::Colour (on ? 0xffe8dcc0 : 0xff7a7c80));
+        g.setFont (juce::FontOptions (juce::Font::getDefaultSerifFontName(), 11.5f, juce::Font::bold));
+        const juce::String t = ! on ? "SAFETY OFF" : shown > 0.05f ? "SAFETY -" + juce::String (shown, 1) : "SAFETY";
+        g.drawText (t, r.reduced (2, 0), juce::Justification::centredLeft);
+    }
+
+private:
+    mdaw::SafetyLimiter& lim;
+    float shown = 0.0f;
+    juce::uint32 heldUntil = 0;
+
+    void timerCallback() override
+    {
+        const float gr = lim.grDb.load();
+        const auto now = juce::Time::getMillisecondCounter();
+        float next = shown;
+        if (gr >= shown) { next = gr; heldUntil = now + 800; }
+        else if (now > heldUntil) next = std::max (gr, shown - 0.5f);
+        if (std::abs (next - shown) > 0.01f) { shown = next; repaint(); }
     }
 };

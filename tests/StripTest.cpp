@@ -3,6 +3,8 @@
 #include "engine/RidgeBusComp.h"
 #include "engine/TubeLimiter.h"
 #include "engine/NineBusComp.h"
+#include "engine/SafetyLimiter.h"
+#include <random>
 #include "engine/Resampler.h"
 #include <cstdio>
 #include <vector>
@@ -52,6 +54,37 @@ static double harmonic (Processor& p, double hz, int which, float amp)
 
 int main()
 {
+    {   // the safety limiter: to the bit below the ceiling (63 samples late), never over it, and the warning count
+        SafetyLimiter lim; lim.prepare (SR, 256);
+        CHECK (lim.latencySamples() == 63, "safety limiter latency %d", lim.latencySamples());
+        std::mt19937 rng (7); std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+        std::vector<float> xl, xr, yl, yr;
+        const int blocks = 600;
+        for (int b = 0; b < blocks; ++b)
+        {
+            std::vector<float> il (256), ir (256), ol (256), orr (256);
+            // quiet first (peaks to 0.9), then a loud stretch (to 4, 12 dB over), then quiet again
+            const float amp = b < 100 ? 0.9f : b < 250 ? 4.0f : 0.5f;
+            for (int i = 0; i < 256; ++i) { il[(size_t) i] = amp * u (rng); ir[(size_t) i] = amp * 0.7f * u (rng); }
+            StereoBuf in { il.data(), ir.data() }, out { ol.data(), orr.data() };
+            lim.process (&in, &out, 256);
+            xl.insert (xl.end(), il.begin(), il.end()); xr.insert (xr.end(), ir.begin(), ir.end());
+            yl.insert (yl.end(), ol.begin(), ol.end()); yr.insert (yr.end(), orr.begin(), orr.end());
+            if (b == 249) CHECK (lim.hotMs.load() > 700 && lim.grDb.load() > 6, "safety limiter knows it is working hard (%.0f ms, %.1f dB)", lim.hotMs.load(), lim.grDb.load());
+        }
+        bool exact = true; float over = 0;
+        for (size_t i = 63; i < 100 * 256; ++i) exact = exact && yl[i] == xl[i - 63] && yr[i] == xr[i - 63];
+        for (auto v : yl) over = std::max (over, std::abs (v));
+        for (auto v : yr) over = std::max (over, std::abs (v));
+        CHECK (exact, "safety limiter changes nothing below the ceiling");
+        const float ceil = std::pow (10.0f, -0.3f / 20.0f);
+        CHECK (over <= ceil * 1.00001f, "safety limiter ceiling: peak %.5f against %.5f", over, ceil);
+        bool back = true;
+        for (size_t i = 450 * 256; i < 600 * 256; ++i) back = back && yl[i] == xl[i - 63];
+        CHECK (back, "safety limiter lets go fully after the loud part");
+        lim.on = false; lim.prepare (SR, 256);
+        CHECK (run (lim, 1000, 4.0f) > 11.9, "safety limiter off passes the overs");
+    }
     {   // Northgate's lustre box: out by default (the strip as before), a lift at its point when chosen
         auto make = [] { auto s = std::make_unique<GraphiteStrip>(); s->model = GraphiteStrip::northgate12; return s; };
         auto a = make(); const double plain = run (*a, 3500, 0.1f);

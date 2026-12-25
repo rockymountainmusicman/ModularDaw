@@ -20,6 +20,7 @@
 #include "engine/ZenerBusComp.h"
 #include "engine/TubeLimiter.h"
 #include "engine/NineBusComp.h"
+#include "engine/SafetyLimiter.h"
 #include "engine/Metronome.h"
 #include "TapeDeck.h"
 #include "Freeze.h"
@@ -165,6 +166,9 @@ struct Console
     static bool hasNineComp (int m) { return m == mdaw::GraphiteStrip::evenlode95; }
     int nineCompNode = -1;
     std::shared_ptr<InsertRack> masterRack = std::make_shared<InsertRack>();   // the master's plugin (slot 0), after the bus comp
+    // the brick wall at the very end of the main out, after the master fader (SafetyLimiter.h)
+    std::shared_ptr<mdaw::SafetyLimiter> safety = std::make_shared<mdaw::SafetyLimiter>();
+    int safetyNode = -1;
     int mixSum = -1, busCompNode = -1, masterRackNode = -1, masterNode = -1, insertPair = -1, mults = 2;
 
     ~Console()
@@ -203,7 +207,9 @@ struct Console
         g.connect ({ { tubeCompNode, 0 }, { nineCompNode, 0 } });
         g.connect ({ { nineCompNode, 0 }, { ridgeCompNode, 0 } });
         g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
-        g.connect ({ { masterNode, 0 }, { engine.outputNode(), 0 } });
+        safetyNode = engine.add (safety, "Safety limiter");
+        g.connect ({ { masterNode, 0 }, { safetyNode, 0 } });
+        g.connect ({ { safetyNode, 0 }, { engine.outputNode(), 0 } });
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
         for (int m = 0; m < mults; ++m) bay.addMult (std::make_shared<mdaw::MultNode>());
         addSection ("Tracks", 8);

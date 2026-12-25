@@ -772,6 +772,8 @@ public:
         mainPanel.addAndMakeVisible (corrMeter);
         mainMeter = std::make_unique<MainOutMeter> (*console.master);
         mainPanel.addAndMakeVisible (*mainMeter);
+        safetyLamp = std::make_unique<SafetyLamp> (*console.safety);
+        mainPanel.addAndMakeVisible (*safetyLamp);
         busComp = std::make_unique<MainComp> (mainCompEngine());
         busComp->onPopOut = [this] { showBusCompWindow(); };
         busComp->onSwap = [this] { layoutMainPanel(); };
@@ -1091,6 +1093,7 @@ private:
     MainCompSource& mainCompEngine() { return compSource (console, std::bool_constant<edition::ridgeline> {}); }
     std::unique_ptr<MainComp> busComp;
     std::unique_ptr<MainOutMeter> mainMeter;
+    std::unique_ptr<SafetyLamp> safetyLamp;
     std::unique_ptr<MasterInsert> masterInsert;
     std::unique_ptr<LunchboxView> lunchbox;
     juce::Rectangle<int> lunchArea;
@@ -1170,15 +1173,49 @@ private:
         m.addItem ("Show the session folder", sessionFile.existsAsFile(), false, [this] { sessionFile.revealToUser(); });
         m.addItem ("Session settings (sample rate, recording format, MIDI)...", [this] { showSessionSettings(); });
         m.addItem ("Import audio...  (onto new tracks, at the head of the song)", [this] { chooseAudioToImport (-1, 0); });
+        m.addItem ("Export the song's MIDI...  (every instrument track, one file)", [this] { exportSongMidi(); });
         m.addSeparator();
         m.addItem ("Clean up unused recordings...", [this] { cleanUpRecordings(); });
         m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });
         m.addSeparator();
         m.addItem ("Bounce...", [this] { bounceMenu(); });
+        m.addItem ("Bounce stems...  (each track on its own, the whole song)", [this] { bounceStems (false); });
+        m.addItem ("Bounce stems of the render range...", console.deck.transport.hasArea(), false, [this] { bounceStems (true); });
         m.addItem ("TheUmbrella (capture gear or plugins as a NAM)...", [this] { showUmbrella(); });
         m.addSeparator();
         m.addItem ("Exit", [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileB));
+    }
+
+    // the whole song's MIDI as one file, a track for each instrument track, at the song's tempo
+    std::unique_ptr<juce::FileChooser> midiChooser;
+    void exportSongMidi()
+    {
+        std::vector<midifile::SongTrack> tracks;
+        int notes = 0;
+        for (auto& t : console.instruments)
+        {
+            auto list = t.src->midi.listPtr();
+            for (auto& c : list->clips) if (! c->muted.load()) notes += (int) c->notes.size();
+            tracks.push_back ({ t.src->unit() != nullptr ? juce::String (t.src->unit()->name()) : juce::String (t.name), list });
+        }
+        if (notes == 0) { info ("Export the song's MIDI", "No instrument track has any notes yet."); return; }
+        const auto folder = bounceFolder();
+        folder.createDirectory();
+        const auto song = juce::File::createLegalFileName (folder.getParentDirectory().getFileName());
+        midiChooser = std::make_unique<juce::FileChooser> ("Export the song's MIDI", folder.getChildFile (song + ".mid"), "*.mid");
+        midiChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+            [this, tracks] (const juce::FileChooser& fc)
+            {
+                auto f = fc.getResult();
+                juce::MessageManager::callAsync ([this] { midiChooser.reset(); });
+                if (f == juce::File()) return;
+                if (! f.hasFileExtension (".mid")) f = f.withFileExtension (".mid");
+                auto& ph = HostPlayHead::get();
+                if (midifile::writeSong (tracks, f, ph.bpm.load(), ph.numerator.load(), ph.denominator.load()))
+                    flash ("Exported the song's MIDI to " + f.getFileName() + " (" + juce::String ((int) tracks.size()) + " tracks)");
+                else info ("Export the song's MIDI", "Could not write " + f.getFullPathName());
+            });
     }
 
     void askNewProject()
@@ -1866,6 +1903,8 @@ private:
             corrMeter.setBounds (row);
             masterArea.removeFromBottom (4);
         }
+        safetyLamp->setBounds (masterArea.removeFromBottom (20));
+        masterArea.removeFromBottom (4);
         masterFader.setBounds (masterArea);
         mainPanel.repaint();
     }
@@ -3747,7 +3786,102 @@ private:
             });
     }
 
-    void bounceTo (bool area, const juce::File& f)
+    // ---- stems: every track that plays, bounced on its own (soloed, through the whole chain, as the bounce settings
+    // say), one file each in a folder of their own; the solos and mutes are as they were afterwards ----
+    struct StemJob
+    {
+        struct Track { mdaw::PlainChannel* dsp; juce::String name; };
+        std::vector<Track> tracks;
+        std::vector<std::pair<mdaw::PlainChannel*, bool>> solos;   // every strip's solo before
+        juce::File dir;
+        bool area = false;
+        size_t next = 0;
+        int written = 0;
+        juce::StringArray silent, failed;
+    };
+    std::unique_ptr<StemJob> stems;
+
+    void bounceStems (bool area)
+    {
+        if (render != nullptr || bounceChooser != nullptr || stems != nullptr) return;
+        if (console.deck.isRolling()) { info ("Bounce stems", "Stop the tape first."); return; }
+        auto job = std::make_unique<StemJob>();
+        job->area = area;
+        int n = 0;
+        for (auto& sec : console.sections)
+            for (auto& ch : sec.channels)
+            {
+                ++n;
+                job->solos.push_back ({ ch.dsp.get(), ch.dsp->solo.load() });
+                if (ch.tape->takes->takes.empty() || ch.dsp->mute.load()) continue;
+                job->tracks.push_back ({ ch.dsp.get(), ch.label.empty() ? juce::String (sec.name) + " " + juce::String ((int) (&ch - sec.channels.data()) + 1) : juce::String (ch.label) });
+            }
+        for (auto& t : console.instruments)
+        {
+            job->solos.push_back ({ t.dsp.get(), t.dsp->solo.load() });
+            if (! t.dsp->mute.load() && t.src->unit() != nullptr) job->tracks.push_back ({ t.dsp.get(), juce::String (t.src->unit()->name()) });
+        }
+        if (job->tracks.empty()) { info ("Bounce stems", "No track has anything to bounce (muted tracks are left out)."); return; }
+        const auto folder = bounceFolder();
+        folder.createDirectory();
+        const auto song = juce::File::createLegalFileName (folder.getParentDirectory().getFileName());
+        juce::File suggested;
+        for (int k = 1;; ++k) { suggested = folder.getChildFile (song + " stems " + juce::String (k)); if (! suggested.exists()) break; }
+        stems = std::move (job);
+        bounceChooser = std::make_unique<juce::FileChooser> ("Bounce stems: name the folder they go in (" + juce::String ((int) stems->tracks.size()) + " tracks, "
+                                                             + bounceFormat.describe (console.deck.transport.sampleRate.load()) + ")", suggested);
+        bounceChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+            [this] (const juce::FileChooser& fc)
+            {
+                auto f = fc.getResult();
+                juce::MessageManager::callAsync ([this] { bounceChooser.reset(); });
+                if (f == juce::File() || stems == nullptr) { stems.reset(); return; }
+                if (f.existsAsFile()) f = f.getSiblingFile (f.getFileNameWithoutExtension());
+                if (! f.createDirectory()) { info ("Bounce stems", "Could not make the folder " + f.getFullPathName()); stems.reset(); return; }
+                stems->dir = f;
+                juce::MessageManager::callAsync ([this] { nextStem(); });
+            });
+    }
+
+    void nextStem()
+    {
+        if (stems == nullptr) return;
+        auto& job = *stems;
+        if (job.next >= job.tracks.size())
+        {
+            for (auto& [dsp, was] : job.solos) dsp->solo = was;
+            console.recountSolos();
+            juce::String msg = "Bounced " + juce::String (job.written) + " stems to " + job.dir.getFileName();
+            if (! job.silent.isEmpty()) msg << "  (silent, so left out: " << job.silent.joinIntoString (", ") << ")";
+            if (! job.failed.isEmpty()) msg << "  (could not bounce: " << job.failed.joinIntoString (", ") << ")";
+            flash (msg);
+            job.dir.revealToUser();
+            stems.reset();
+            return;
+        }
+        const auto& t = job.tracks[job.next];
+        for (auto& [dsp, was] : job.solos) dsp->solo = dsp == t.dsp;
+        console.recountSolos();
+        const auto f = job.dir.getChildFile (juce::String (job.next + 1).paddedLeft ('0', 2) + " " + juce::File::createLegalFileName (t.name)
+                                             + BounceFormat::extension (bounceFormat.kind));
+        bounceTo (job.area, f, [this, name = t.name, files = bounceFormat.filesFor (f)] (bool ok, float peak)
+        {
+            if (stems == nullptr) return;
+            if (! ok) stems->failed.add (name);
+            else if (peak <= 0.0f) { stems->silent.add (name); for (auto& x : files) x.deleteFile(); }
+            else ++stems->written;
+            ++stems->next;
+            juce::MessageManager::callAsync ([this] { nextStem(); });
+        });
+        if (render == nullptr && stems != nullptr && stems->next < stems->tracks.size() && &stems->tracks[stems->next] == &t)
+        {   // it could not start: stop here, with the solos put back
+            stems->failed.add (t.name);
+            stems->next = stems->tracks.size();
+            juce::MessageManager::callAsync ([this] { nextStem(); });
+        }
+    }
+
+    void bounceTo (bool area, const juce::File& f, std::function<void (bool ok, float peak)> after = {})
     {
         if (render != nullptr) return;
         auto& t = console.deck.transport;
@@ -3765,7 +3899,7 @@ private:
             return;
         }
         render = std::move (pass);
-        renderWindow = std::make_unique<RenderWindow> ("Bouncing the mix...", *render, [this, mb, from]
+        renderWindow = std::make_unique<RenderWindow> (after ? "Bouncing the stems..." : "Bouncing the mix...", *render, [this, mb, from, after]
         {
             juce::String e;
             const bool ok = mb->finish (e);
@@ -3773,9 +3907,10 @@ private:
             const auto file = mb->output();
             const auto files = mb->outputs();
             const float peak = mb->peakLevel();
-            juce::MessageManager::callAsync ([this, ok, e, file, files, peak, from]
+            juce::MessageManager::callAsync ([this, ok, e, file, files, peak, from, after]
             {
                 renderWindow.reset(); render.reset();
+                if (after) { after (ok, peak); return; }
                 if (! ok) { if (e.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Bounce", e); return; }
                 if (peak <= 0.0f)
                 {   // never a silent file without saying so
@@ -4103,6 +4238,7 @@ private:
         }
         if (std::abs (corrMeter.value - correlation.load()) > 0.01f) { corrMeter.value = correlation.load(); corrMeter.repaint(); }
         if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); console.updateMonitoring(); }   // sends and cords decide which buses a solo keeps
+        if (midiScan % 3 == 0) safetyWarning();
         if (deskMode()) linkDeskTick();
         else
         {
@@ -4134,6 +4270,30 @@ private:
     // a short message after the status line, for a few seconds
     juce::String statusNote;
     juce::uint32 noteUntil = 0;
+    // the safety limiter working hard for more than a second: say how much to come down, and where (Umberto,
+    // December 23: warn before it works so hard that everything goes flat). At most every 15 seconds.
+    juce::uint32 safetyWarnedAt = 0;
+    void safetyWarning()
+    {
+        auto& lim = *console.safety;
+        if (! lim.on.load() || lim.hotMs.load() < 1000.0f) return;
+        const auto now = juce::Time::getMillisecondCounter();
+        if (safetyWarnedAt != 0 && now - safetyWarnedAt < 15000) return;
+        safetyWarnedAt = now;
+        const int db = std::max (1, (int) std::ceil (lim.grDb.load()));
+        juce::String loudest;
+        float top = 0.0f; int n = 0;
+        for (auto& sec : console.sections)
+            for (auto& ch : sec.channels)
+            {
+                ++n;
+                const float m = ch.dsp->meter.load();
+                if (m > top) { top = m; loudest = ch.label.empty() ? "track " + juce::String (n) : juce::String (ch.label); }
+            }
+        flash ("The safety limiter is taking about " + juce::String (db) + " dB off the mix. Bring the master down about "
+               + juce::String (db) + " dB" + (loudest.isNotEmpty() ? ", or start with the loudest, " + loudest : juce::String()) + ".");
+    }
+
     void flash (const juce::String& text) { statusNote = text; noteUntil = juce::Time::getMillisecondCounter() + 6000; updateStatus(); }
 
     void showAudioSettings()

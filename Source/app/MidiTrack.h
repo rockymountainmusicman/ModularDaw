@@ -418,6 +418,53 @@ namespace midifile
     }
 }
 
+namespace midifile
+{
+    // the whole song as one type 1 .mid file: a tempo track, then one named track per instrument track with every
+    // clip that is not muted at its place on the reel (beat 0 = the head of the song). False if it can't be written.
+    struct SongTrack { juce::String name; std::shared_ptr<ClipList> clips; };
+    inline bool writeSong (const std::vector<SongTrack>& tracks, const juce::File& f, double bpm, int num, int den)
+    {
+        constexpr int tpq = 960;
+        juce::MidiFile mf;
+        mf.setTicksPerQuarterNote (tpq);
+        {
+            juce::MidiMessageSequence meta;
+            meta.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::lround (60000000.0 / std::clamp (bpm, 20.0, 400.0))).withTimeStamp (0));
+            meta.addEvent (juce::MidiMessage::timeSignatureMetaEvent (std::max (1, num), std::max (1, den)).withTimeStamp (0));
+            meta.addEvent (juce::MidiMessage::endOfTrack().withTimeStamp (0));
+            mf.addTrack (meta);
+        }
+        for (auto& t : tracks)
+        {
+            juce::MidiMessageSequence seq;
+            seq.addEvent (juce::MidiMessage::textMetaEvent (3, t.name).withTimeStamp (0));   // the track's name
+            if (t.clips != nullptr)
+                for (auto& c : t.clips->clips)
+                {
+                    if (c->muted.load()) continue;
+                    const double from = c->offset, to = c->offset + c->length;
+                    auto at = [&] (double beat) { return (c->start + beat - from) * tpq; };
+                    for (auto& n : c->notes)
+                    {
+                        if (n.beat < from || n.beat >= to) continue;
+                        seq.addEvent (juce::MidiMessage::noteOn (n.channel, n.note, n.velocity).withTimeStamp (at (n.beat)));
+                        seq.addEvent (juce::MidiMessage::noteOff (n.channel, n.note).withTimeStamp (at (std::min (n.beat + n.length, to))));
+                    }
+                    for (auto& e : c->events)
+                        if (e.beat >= from && e.beat < to)
+                            seq.addEvent (juce::MidiMessage (e.bytes.data(), e.size, at (e.beat)));
+                }
+            seq.sort();
+            seq.updateMatchedPairs();
+            mf.addTrack (seq);
+        }
+        f.deleteFile();
+        juce::FileOutputStream out (f);
+        return out.openedOk() && mf.writeTo (out);
+    }
+}
+
 // ---- sessions: a clip as <Clip name start offset length muted> with its notes as text, one "beat length note
 // channel velocity" per line, and other events as "beat hex-bytes" ----
 namespace midixml

@@ -2560,6 +2560,40 @@ static void periodBusComps (const juce::File& dir)
 }
 
 // an imported MP3 starts on the song's first sample: the encoder's lead-in and padding are left out
+// the whole song's MIDI: one track per instrument track, each clip at its place on the reel, muted clips left out
+static void songMidi (const juce::File& dir)
+{
+    auto list = std::make_shared<ClipList>();
+    auto c = std::make_shared<MidiClip>();
+    c->start = 4; c->offset = 1; c->length = 4;
+    c->notes.push_back ({ 0.5, 0.5, 40, 1, 0.8f });   // before the clip's window: left out
+    c->notes.push_back ({ 1.0, 1.0, 60, 1, 0.8f });   // at beat 4 on the reel
+    c->notes.push_back ({ 2.5, 0.5, 64, 2, 0.5f });   // at beat 5.5
+    list->clips.push_back (c);
+    auto m = std::make_shared<MidiClip>(); m->start = 0; m->length = 4; m->muted = true;
+    m->notes.push_back ({ 0.0, 1.0, 72, 1, 0.8f });
+    list->clips.push_back (m);
+    const auto f = dir.getChildFile ("song.mid");
+    CHECK (midifile::writeSong ({ { "Keys", list }, { "Empty", std::make_shared<ClipList>() } }, f, 100.0, 3, 4), "song MIDI: midifile::writeSong ({ { Keys, list }, { Empty, st");
+    juce::FileInputStream in (f);
+    juce::MidiFile mf;
+    CHECK (in.openedOk() && mf.readFrom (in), "song MIDI: in.openedOk() && mf.readFrom (in)");
+    CHECK (mf.getNumTracks() == 3, "song MIDI: mf.getNumTracks() == 3");
+    std::vector<std::pair<double, int>> ons;
+    if (mf.getNumTracks() == 3)
+    {
+        auto* t = mf.getTrack (1);
+        for (int i = 0; i < t->getNumEvents(); ++i)
+            if (t->getEventPointer (i)->message.isNoteOn()) ons.push_back ({ t->getEventPointer (i)->message.getTimeStamp() / mf.getTimeFormat(), t->getEventPointer (i)->message.getNoteNumber() });
+        double tempo = 0;
+        auto* meta = mf.getTrack (0);
+        for (int i = 0; i < meta->getNumEvents(); ++i) if (meta->getEventPointer (i)->message.isTempoMetaEvent()) tempo = 60.0 / meta->getEventPointer (i)->message.getTempoSecondsPerQuarterNote();
+        CHECK (std::abs (tempo - 100.0) < 0.01, "song MIDI: std::abs (tempo - 100.0) < 0.01");
+    }
+    CHECK (ons.size() == 2, "song MIDI: ons.size() == 2");
+    if (ons.size() == 2) { CHECK (ons[0].first == 4.0 && ons[0].second == 60, "song MIDI: ons[0].first == 4.0 && ons[0].second == 60"); CHECK (ons[1].first == 5.5 && ons[1].second == 64, "song MIDI: ons[1].first == 5.5 && ons[1].second == 64"); }
+}
+
 static void mp3Gapless (const juce::File& dir)
 {
     const juce::File src (MDAW_TEST_DATA "/onset.mp3");   // half a second of 440 Hz from its first sample, 44.1 kHz
@@ -2670,6 +2704,7 @@ int main()
     keysPlayInstruments();
     periodBusComps (dir);
     mp3Gapless (dir);
+    songMidi (dir);
     midiClips (dir);
     namesAndNoteTools (dir);
     undoRedo (dir, take);
