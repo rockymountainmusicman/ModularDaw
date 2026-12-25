@@ -2559,6 +2559,25 @@ static void periodBusComps (const juce::File& dir)
     }
 }
 
+// an imported MP3 starts on the song's first sample: the encoder's lead-in and padding are left out
+static void mp3Gapless (const juce::File& dir)
+{
+    const juce::File src (MDAW_TEST_DATA "/onset.mp3");   // half a second of 440 Hz from its first sample, 44.1 kHz
+    const auto gap = audioimport::mp3Gap (src);
+    CHECK (gap.first > 529 && gap.first < 3000, "the MP3's lead-in is read from its tag (%lld)", (long long) gap.first);
+    auto r = audioimport::convert (src, dir.getChildFile ("mp3gap"), 44100, 24);
+    CHECK (r.problem.isEmpty() && r.length == 22050, "its length is the song's, no padding (%lld)", (long long) r.length);
+    std::unique_ptr<juce::AudioFormatReader> rd (audioimport::formats().createReaderFor (r.file));
+    CHECK (rd != nullptr, "the converted file reads back");
+    if (rd == nullptr) return;
+    juce::AudioBuffer<float> b (1, 4000);
+    rd->read (&b, 0, 4000, 0, true, false);
+    int first = -1;
+    for (int i = 0; i < 4000; ++i) if (std::abs (b.getSample (0, i)) > 0.05f) { first = i; break; }
+    CHECK (first >= 0 && first < 32, "it starts at the head, no gap (first sound at sample %d)", first);
+    CHECK (audioimport::mp3Gap (dir.getChildFile ("mp3gap").getChildFile ("none.wav")).first == 0, "not an MP3: nothing left out");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -2650,6 +2669,7 @@ int main()
     instruments (dir);
     keysPlayInstruments();
     periodBusComps (dir);
+    mp3Gapless (dir);
     midiClips (dir);
     namesAndNoteTools (dir);
     undoRedo (dir, take);

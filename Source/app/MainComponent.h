@@ -1112,7 +1112,7 @@ private:
         m.addItem ("Save as...    Ctrl Shift S", [this] { saveSessionAs(); });
         m.addItem ("Show the session folder", sessionFile.existsAsFile(), false, [this] { sessionFile.revealToUser(); });
         m.addItem ("Session settings (sample rate, recording format, MIDI)...", [this] { showSessionSettings(); });
-        m.addItem ("Import audio...  (onto new tracks, at the playhead)", [this] { chooseAudioToImport (-1, console.deck.transport.position.load()); });
+        m.addItem ("Import audio...  (onto new tracks, at the head of the song)", [this] { chooseAudioToImport (-1, 0); });
         m.addSeparator();
         m.addItem ("Clean up unused recordings...", [this] { cleanUpRecordings(); });
         m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });

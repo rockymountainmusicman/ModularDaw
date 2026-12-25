@@ -422,7 +422,9 @@ public:
             const int lane = laneAt (e.position.y);
             const int64_t at = sampleAt (e.position.x);
             juce::PopupMenu m;
-            m.addItem ("Import audio here...", ! deck.isRecording(), false, [this, lane, at] { if (onImportAudioAt) onImportAudioAt (lane >= 0 && lane < tapeLanes() ? lane : -1, at); });
+            juce::ignoreUnused (at);
+            m.addItem ("Import audio...  (onto this track, at the head of the song)", ! deck.isRecording(), false,
+                       [this, lane] { if (onImportAudioAt) onImportAudioAt (lane >= 0 && lane < tapeLanes() ? lane : -1, 0); });
             m.showMenuAsync (juce::PopupMenu::Options());
             return;
         }
@@ -722,16 +724,12 @@ public:
     std::function<void (const juce::StringArray& files, int lane, int64_t at)> onImportAudio;
     std::function<void (int lane, int64_t at)> onImportAudioAt;   // Import audio here... (the app asks for the files)
     bool dropping = false; int dropLane = -1, dropX = 0;
-    // where a dropped file starts: the song's start when dropped near it (within 12 pixels or half a second), else the
-    // playhead when near that, else the nearest beat; Alt held: exactly where it was let go
+    // where a dropped file starts: the head of the song, always (Umberto, December 25); Alt held: exactly where it
+    // was let go
     int64_t dropAt (int x) const
     {
-        const int64_t raw = sampleAt ((float) std::max (x, visibleArea().getX() + kNames));
-        if (juce::ModifierKeys::currentModifiers.isAltDown()) return raw;
-        if (xOf (raw) - xOf (0) <= 12.0f || (double) raw < sr() * 0.5) return 0;
-        const int64_t play = deck.transport.position.load();
-        if (std::abs (xOf (raw) - xOf (play)) <= 12.0f) return play;
-        return snapSample (raw, false);
+        if (! juce::ModifierKeys::currentModifiers.isAltDown()) return 0;
+        return sampleAt ((float) std::max (x, visibleArea().getX() + kNames));
     }
     static bool isMidiFile (const juce::String& f) { return f.endsWithIgnoreCase (".mid") || f.endsWithIgnoreCase (".midi"); }
 

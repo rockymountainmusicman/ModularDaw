@@ -277,9 +277,10 @@ from (WAV, AIFF and FLAC; an MP3 bounce just opens its folder).
 
 Drag audio files from Explorer, Finder or your file manager onto the Reel: onto a track (several files go onto that
 track and the ones below it), or below the last track for new tracks. The spot it will land on is lit while you drag.
-It lands on the song's start when let go near it, otherwise on the playhead when near that, otherwise on the nearest
-beat; hold Alt to drop it exactly where you let go. **File > Import audio...** and **Import audio here...** (right-click
-an empty spot on the Reel) do the same from a file dialog. Every file is converted to the session's sample rate and
+It lands at the head of the song, wherever you let go (hold Alt to drop it exactly where you let go instead).
+**File > Import audio...** and **Import audio...** (right-click an empty spot on the Reel, for that track) do the same
+from a file dialog, also at the head of the song. An MP3 comes in without the encoder's silent lead-in and padding
+(read from the tag LAME and most encoders write), so it starts on its first sample. Every file is converted to the session's sample rate and
 recording format as it comes in (stereo stays stereo, mono stays mono), with a progress bar; files that can't be read
 are listed. Which formats can be read depends on the system (see *Windows, Mac and Linux side by side*).
 
@@ -852,7 +853,7 @@ Drag to select; hold the mouse past the edge of the view and it keeps scrolling,
 ### The Workshop, built in
 The Workshop (uFx's effect rack, with every effect in it) is part of the app, not a hosted plugin. It waits in slot one of every channel, instrument and bus, and in the Master insert: until you open it, it is a placeholder that passes the sound straight through and costs nothing. New effects added to The Workshop come with the next build. Dynamo, RaQ and UltimateFX share The Workshop's code. The outboard Rack is retired: it shows only for sessions that already use it, and those keep working.
 
-A dropped file lands on the song start when let go near it, else on the playhead when near that, else on the nearest beat (Alt: exactly where it was let go); the highlight shows the spot.
+A dropped file lands at the head of the song (Alt: exactly where it was let go); the highlight shows the spot.
 
 Plugins that moved (an installer put them in a uFx Audio folder, say) are found again by themselves: when you load one, and in the background every ten minutes while the tape is stopped (never at startup). Every slot menu has Rescan plugins, which does it at once and then opens the picker. A plugin that is gone says so and how to fix it. An old session or list entry with The Workshop as a VST3 now opens the built-in one, settings and all.
 
