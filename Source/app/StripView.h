@@ -1068,7 +1068,7 @@ private:
             switches[2]->setTooltip ("Fast attack: the compressor in 3 ms, the gate in a tenth of one (off: 3 to 30 ms as the music asks, the gate 1.5 ms)");
             switches[6]->setTooltip ("EQ character. TAPER: the mids narrow as you push them further, and the shelves dip a little before they lift. EVEN: the mids keep their width, and the outer bands can be bells");
             updateHardLabel (*switches[6]);
-            eqHeader = "EQUALISER";
+            eqHeader = "EQUALIZER";
         }
         if (model == M::northgate12 || model == M::cumberland57)   // a chunky rotary channel fader
         {

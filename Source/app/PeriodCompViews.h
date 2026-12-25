@@ -80,8 +80,8 @@ namespace periodcomp
                     auto c = band.removeFromLeft (w);
                     const int labelH = 10;
                     auto inner = c.withTrimmedTop (labelH);
-                    const int kd = juce::jlimit (16, 44, std::min (inner.getWidth() - 40, inner.getHeight() - 24));
-                    const auto kb = juce::Rectangle<int> (kd, kd).withCentre ({ inner.getCentreX(), inner.getY() + kd / 2 + 7 });
+                    const int kd = juce::jlimit (16, 44, std::min (inner.getWidth() - 40, inner.getHeight() - 27));   // room for the scale above and below it
+                    const auto kb = juce::Rectangle<int> (kd, kd).withCentre ({ inner.getCentreX(), inner.getY() + kd / 2 + 17 });
                     spec.knob->setBounds (kb);
                     cells.push_back ({ c.withHeight (labelH), kb, spec.name, spec.scale, spec.stepped });
                 }
