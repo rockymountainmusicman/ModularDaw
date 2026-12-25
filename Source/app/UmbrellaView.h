@@ -34,7 +34,7 @@ namespace umbrella
             for (size_t i = 0; i < makeB.size(); ++i)
             {
                 makeB[i].setClickingTogglesState (true); makeB[i].setRadioGroupId (4); addAndMakeVisible (makeB[i]);
-                makeB[i].onClick = [this, i] { setMake ((Make) i); };
+                makeB[i].onClick = [this, i] { if (makeB[i].getToggleState()) setMake ((Make) i); };   // the one being switched off is told too
             }
             makeB[0].setTooltip ("A NAM: amps, pedals and anything that distorts");
             makeB[1].setTooltip ("An impulse response of a speaker cabinet: 13 seconds, and no training");
@@ -47,8 +47,8 @@ namespace umbrella
             for (auto* b : { &outboardB, &pluginsB }) { b->setClickingTogglesState (true); b->setRadioGroupId (1); addAndMakeVisible (*b); }
             outboardB.setTooltip ("Real gear: out of the interface, through your amp or pedal, and back in");
             pluginsB.setTooltip ("Plugins, NAMs and IRs, played through inside the app");
-            outboardB.onClick = [this] { setFrom (From::outboard); };
-            pluginsB.onClick = [this] { setFrom (From::plugins); };
+            outboardB.onClick = [this] { if (outboardB.getToggleState()) setFrom (From::outboard); };
+            pluginsB.onClick = [this] { if (pluginsB.getToggleState()) setFrom (From::plugins); };
 
             sendC.onChange = [this] { changed(); };
             addChildComponent (sendC);

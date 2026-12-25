@@ -176,6 +176,18 @@ static void panel (const juce::File& signal, const juce::File& namFile)
     {
         View v (host, devices, router.io);
         check (waitFor (v, "Check", 20), "outboard is ready to check");
+        {
+            auto find = [&v] (const char* t) -> juce::Button* { for (auto* c : v.getChildren()) if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText() == t) return b; return nullptr; };
+            auto only = [&] (const char* on, std::initializer_list<const char*> off)   // as a click does
+            {
+                find (on)->setToggleState (true, juce::sendNotificationSync);
+                bool ok = find (on)->getToggleState();
+                for (auto* o : off) ok = ok && ! find (o)->getToggleState();
+                check (ok, juce::String ("a click on ") + on + " leaves only that one lit");
+            };
+            only ("Plugin chain", { "Outboard" }); only ("Outboard", { "Plugin chain" });
+            only ("Cabinet IR", { "NAM", "Reverb IR" }); only ("NAM", { "Cabinet IR", "Reverb IR" });
+        }
         picture (v, "1 source");
         press (v, "Check");
         check (waitFor (v, "Capture", 30), "the check passes");
