@@ -42,3 +42,8 @@ uFxTuner|The U-Tuner|uFx Tuner|{5C2A7E14-9B3D-4F61-A8E2-1D07C4B95F3A}|a:The U-Tu
 PreAmble|PreAmble|PreAmble|{35C89789-AD7B-4703-AF79-A8CD5A496DA7}|||
 SandPlate|Sand Plate|Sand Plate|{5CC57D4C-C9B4-4E11-BCFD-4172D609258B}|||
 TheCuttingRoom|The Cutting Room|The Cutting Room|{EFEB4D33-20AF-42FE-A6CE-81C885466BBF}|||
+GraphiteE|Graphite E|Graphite E|{1A063DC8-C952-4F36-8F68-85F8BE521B0C}|a:uFx Audio/Graphite E||d:Graphite E
+AlbionA|Albion A|Albion A|{9F5B5F1D-6083-47C2-A9EB-74A689369DE8}|a:uFx Audio/Albion A||d:Albion A
+Northgate12|Northgate 12|Northgate 12|{97D636B0-B178-47FF-AD25-083577B775F3}|a:uFx Audio/Northgate 12||d:Northgate 12
+Marlow73|Marlow 73|Marlow 73|{106A2E3C-799E-4F50-A088-74E570849F80}|a:uFx Audio/Marlow 73||d:Marlow 73
+TheBricklayer|The Bricklayer|The Bricklayer|{6E010A51-6F60-4E0B-B356-4B0A07576C33}|||
