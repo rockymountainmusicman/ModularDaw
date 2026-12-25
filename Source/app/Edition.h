@@ -4,6 +4,8 @@
 //   MDAW_EDITION 2  Ridgeline 16: a 16-channel US-style desk with two 500-series slots in every channel
 //   MDAW_EDITION 3  Graphite E, 4  Albion A, 5  Northgate 12, 6  Marlow 73: one desk each, as its own program
 //                   (Umberto, December 24). The same DAW as Modular DAW, opening on and keeping to its own desk.
+//   MDAW_EDITION 7  TheUmbrella: the capture tool on its own, without a console. Its program lives in the TheUmbrella
+//                   repository, which takes these files from here.
 // CMake sets MDAW_EDITION for each app target; tests build as edition 1.
 #include <juce_core/juce_core.h>
 
@@ -14,6 +16,7 @@
 namespace edition
 {
     inline constexpr bool ridgeline = MDAW_EDITION == 2;
+    inline constexpr bool umbrella = MDAW_EDITION == 7;
     // one of the desks as a program of its own: it opens on that desk, and its projects stay on it
     inline constexpr bool singleDesk = MDAW_EDITION >= 3 && MDAW_EDITION <= 6;
     // the console model (GraphiteStrip::Model) the app starts on: Graphite E 0, Albion A 1, Northgate 12 2,
@@ -30,6 +33,7 @@ namespace edition
             case 4: return "Albion A";
             case 5: return "Northgate 12";
             case 6: return "Marlow 73";
+            case 7: return "TheUmbrella";
             default: return "Modular DAW";
         }
     }

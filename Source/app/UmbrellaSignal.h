@@ -87,7 +87,13 @@ namespace umbrella
         static constexpr const char* kUrl = "https://drive.usercontent.google.com/download?id=1KbaS4oXXNEuh2aCPLwKrPdf5KFOjda8G&export=download&confirm=t";
         static constexpr juce::uint64 kFingerprint = 0xc10d56bf0cb28204ULL;
 
-        static juce::File file() { return edition::dataFolder().getChildFile ("TheUmbrella").getChildFile ("test-signal.wav"); }
+        static juce::File file()
+        {
+            const auto f = edition::dataFolder().getChildFile ("TheUmbrella").getChildFile ("test-signal.wav");
+            if (edition::umbrella && ! f.existsAsFile())   // Modular DAW may have fetched it already
+                if (const auto daws = edition::dataFolder().getSiblingFile ("Modular DAW").getChildFile ("TheUmbrella").getChildFile ("test-signal.wav"); daws.existsAsFile()) return daws;
+            return f;
+        }
 
         static juce::uint64 fingerprint (const Mono& v)   // of the 24-bit samples (FNV-1a)
         {
