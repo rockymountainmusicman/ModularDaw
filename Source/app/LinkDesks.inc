@@ -135,7 +135,7 @@ public:
     // host: the desks open with this project, written beside its session (Desks.xml); gone when no desk is open,
     // so the project reopens with just its own console
     static juce::File deskListFile (const juce::File& sessionFile) { return sessionFile.getSiblingFile ("Desks.xml"); }
-    void saveDeskList (const juce::File& hostSession)
+    void saveDeskList (const juce::File& hostSession, bool wait = true)   // wait: for a linked app desk to finish saving
     {
         if (deskMode() || hostSession == juce::File()) return;
         juce::XmlElement root ("LinkedDesks");
@@ -156,7 +156,7 @@ public:
                 const auto want = s.saveSeq.load() + 1;
                 s.saveSeq = want;
                 const auto until = juce::Time::getMillisecondCounter() + 2500;   // it saves on its own timer
-                while (s.savedSeq.load() != want && juce::Time::getMillisecondCounter() < until) juce::Thread::sleep (10);
+                while (wait && s.savedSeq.load() != want && juce::Time::getMillisecondCounter() < until) juce::Thread::sleep (10);   // auto save does not hold the app up: it keeps where the desk last saved
                 s.savedAt[sizeof (s.savedAt) - 1] = 0;
                 at = juce::File (juce::String::fromUTF8 (s.savedAt));
             }

@@ -1569,7 +1569,7 @@ private:
         juce::String err;
         if (session::save (console, inserts, sessionFile, err))
         {
-            saveDeskList (sessionFile);
+            saveDeskList (sessionFile, false);
             flash ("Auto saved at " + juce::Time::getCurrentTime().toString (false, true, false));
             if (auto* w = getTopLevelComponent()) w->setName (edition::title() + " - " + sessionFile.getParentDirectory().getFileName());
         }
