@@ -493,6 +493,34 @@ static void routing()
         outLevel (d);
         CHECK (outLevel (d) > viaBus * 1.5f, "back in the mix as well as the bus");
     }
+    {   // the assign keys: the whole track into a bus as a group, on or off the mix; saved, and after a bus removal
+        Console d;
+        d.engine.prepare (48000.0, 256);
+        armAll (d);
+        auto& k = d.sections[0].channels[0];
+        const float full = outLevel (d);
+        CHECK (d.addBus() && d.addBus(), "two buses");
+        k.route = 1u << 1; d.rewireRoutes();          // group 2, still in the mix: heard twice
+        const float both = outLevel (d);
+        CHECK (std::abs (both - 2.0f * full) < 0.1f * full, "assigned to bus 2 and the mix: twice as loud (%g vs %g)", both, full);
+        k.route |= Console::kOffMix; d.rewireRoutes();   // off the mix: heard only through bus 2
+        const float viaGroup = outLevel (d);
+        CHECK (std::abs (viaGroup - full) < 0.05f * full, "off the mix, through bus 2 only (%g vs %g)", viaGroup, full);
+        d.buses[1].dsp->mute = true;
+        CHECK (outLevel (d) < 1e-6f, "muting the group silences the track");
+        d.buses[1].dsp->mute = false;
+        k.route = Console::kOffMix; d.rewireRoutes();    // off the mix with no group: stays in the mix, never lost
+        CHECK (std::abs (outLevel (d) - full) < 0.05f * full, "off the mix with no group assigned still plays");
+        k.route = (1u << 1) | Console::kOffMix; d.rewireRoutes();
+        d.removeBus (0);                              // bus 2 becomes bus 1: the assignment follows it
+        CHECK (k.route == ((1u << 0) | Console::kOffMix), "the assignment follows the bus after a removal (%u)", (unsigned) k.route);
+        CHECK (std::abs (outLevel (d) - full) < 0.05f * full, "still heard through its group after the removal");
+        InsertHost h1, h2;
+        auto x = session::toXml (d, h1, {});
+        Console e; juce::StringArray w;
+        session::fromXml (e, h2, *x, {}, w);
+        CHECK (e.sections[0].channels[0].route == ((1u << 0) | Console::kOffMix), "the assign keys are saved (%u)", (unsigned) e.sections[0].channels[0].route);
+    }
     std::printf ("routing: pre-fader send level %.4f\n", pre);
 
     // solo: another track soloed silences channel 1 and its sends; soloing it too brings it back; buses are not

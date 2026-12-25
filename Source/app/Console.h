@@ -67,7 +67,11 @@ struct Console
         int wiredA = -3, wiredB = -3, pickNode = -1;
         std::string label;                            // the name given on the reel; empty = "<section> n"
         int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, sendNode = -1, freezeNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
+        uint32_t route = 0;                           // the assign keys: bit k = also into bus k after the fader; kOffMix = not into the mix
     };
+    // the assign keys (route): bits 0-7 send the track, after its fader and pan, into that bus as a group; this bit
+    // takes it off the main mix, so it is heard only through its group(s)
+    static constexpr uint32_t kOffMix = 1u << 8;
 
     // An aux bus: sums its sends and its "in" jack, then a full Graphite E strip, inserts and a fader, normalled to the mix.
     struct Bus
@@ -131,6 +135,7 @@ struct Console
         std::shared_ptr<mdaw::SendNode> sends;
         std::shared_ptr<FreezePlayer> freeze;   // plays the track's render in place of its instrument, strip and inserts
         int srcNode = -1, stripNode = -1, rackNode = -1, node = -1, sendNode = -1, freezeNode = -1, srcPair = -1, outPair = -1;
+        uint32_t route = 0;                     // the assign keys, as on a channel
     };
     static constexpr int kMaxInstruments = 16;
     std::vector<Instrument> instruments;
@@ -269,29 +274,30 @@ struct Console
         for (size_t k = 0; k < buses.size(); ++k) { busSolo[k] = buses[k].dsp->solo.load() ? 1 : 0; nb += busSolo[k]; }
 
         // which buses a track feeds: its aux sends (send k feeds bus k) and cords from its out jack into a bus in jack
-        auto feeds = [this] (const mdaw::SendNode* sends, int outPair, size_t bus)
+        auto feeds = [this] (const mdaw::SendNode* sends, int outPair, size_t bus, uint32_t route)
         {
+            if (routedTo (route, bus)) return true;
             if (sends != nullptr && bus < (size_t) mdaw::SendNode::kSends && sends->levelDb[bus].load() > -89.0f) return true;
             for (auto& c : bay.cords())
                 if (c.from.kind == mdaw::Jack::top && c.from.index == outPair
                     && c.to.kind == mdaw::Jack::bottom && c.to.index == buses[bus].inPair) return true;
             return false;
         };
-        auto track = [&] (mdaw::PlainChannel& dsp, const mdaw::SendNode* sends, int outPair)
+        auto track = [&] (mdaw::PlainChannel& dsp, const mdaw::SendNode* sends, int outPair, uint32_t route)
         {
             const bool soloed = dsp.solo.load();
             t += soloed ? 1 : 0;
             bool implied = false;
             for (size_t k = 0; k < buses.size(); ++k)
-                if (feeds (sends, outPair, k))
+                if (feeds (sends, outPair, k, route))
                 {
                     if (soloed) busFed[k] = 1;
                     if (busSolo[k]) implied = true;
                 }
             dsp.implied = implied;
         };
-        for (auto& s : sections) for (auto& ch : s.channels) track (*ch.dsp, ch.sends.get(), ch.outPair);
-        for (auto& i : instruments) track (*i.dsp, i.sends.get(), i.outPair);
+        for (auto& s : sections) for (auto& ch : s.channels) track (*ch.dsp, ch.sends.get(), ch.outPair, ch.route);
+        for (auto& i : instruments) track (*i.dsp, i.sends.get(), i.outPair, i.route);
         for (size_t k = 0; k < buses.size(); ++k) buses[k].dsp->implied = busFed[k] != 0;
         soloTracks = t; soloBuses = nb; soloAny = t + nb;
     }
@@ -495,6 +501,9 @@ struct Console
     }
     std::array<float, kDeviceInputs> directGain {};   // audio thread
 
+    // after the assign keys (route) or the sends changed: wires them again (call commit() afterwards)
+    void rewireRoutes() { rewireSends(); }
+
     // ---- aux buses ----
     bool addBus (const std::string& name = {})
     {
@@ -611,6 +620,13 @@ struct Console
             if (kb == i) { k.rack->keyBus = -1; k.rack->keyListen = false; }
             else if (kb > i) k.rack->keyBus = kb - 1;
         }
+        auto drop = [i] (uint32_t& r)   // assigned to this bus: no longer; later buses move down
+        {
+            const uint32_t below = r & ((1u << i) - 1u), above = (r & 0xffu) >> (i + 1);
+            r = (r & kOffMix) | below | (above << i);
+        };
+        for (auto& sec : sections) for (auto& ch : sec.channels) drop (ch.route);
+        for (auto& t : instruments) drop (t.route);
         auto& b = buses[(size_t) i];
         bay.removePair (b.inPair); bay.removePair (b.outPair);
         for (int id : { b.sumNode, b.stripNode, b.rackNode, b.freezeNode, b.node }) engine.graph().remove (id);
@@ -881,7 +897,30 @@ private:
                 // a track keyed by bus k can't also feed it (that would be a loop): that one send is left unwired
                 if (k < (int) buses.size() && rack->keyBus.load() != k) g.connect ({ { node, k }, { buses[(size_t) k].sumNode, 0 } });
             }
+        applyRoutes();
     }
+
+    // the assign keys: each track's output (after fader and pan) into the buses it is assigned to, and off the mix
+    // when kOffMix is set. A track keyed by a bus can't feed it; a route that would close a loop is left unwired.
+    void applyRoutes()
+    {
+        auto& g = engine.graph();
+        bool normals = false;
+        auto one = [&] (int node, int outPair, uint32_t route, const InsertRack* rack)
+        {
+            if (node < 0) return;
+            for (auto& b : buses) g.disconnect ({ node, 0 }, { b.sumNode, 0 });
+            for (int k = 0; k < (int) buses.size() && k < 8; ++k)
+                if ((route >> k) & 1u && rack->keyBus.load() != k) g.connect ({ { node, 0 }, { buses[(size_t) k].sumNode, 0 } });
+            const auto want = (route & kOffMix) != 0 && (route & 0xffu) != 0 ? mdaw::Normal::open : mdaw::Normal::normalled;
+            if (outPair >= 0 && bay.pair (outPair).normal != want) { bay.pair (outPair).normal = want; normals = true; }
+        };
+        for (auto& s : sections) for (auto& c : s.channels) one (c.node, c.outPair, c.route, c.rack.get());
+        for (auto& t : instruments) one (t.node, t.outPair, t.route, t.rack.get());
+        if (normals) bay.apply();
+    }
+    // is the track assigned to bus k (and so feeds it)?
+    static bool routedTo (uint32_t route, size_t k) { return k < 8 && ((route >> k) & 1u) != 0; }
 
     static std::string shortName (const std::string& s)
     {

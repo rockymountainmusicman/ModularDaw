@@ -42,6 +42,7 @@ namespace trackcopy
             sx->setAttribute ("level" + juce::String (k + 1), ch.sends->levelDb[(size_t) k].load());
             sx->setAttribute ("pre" + juce::String (k + 1), ch.sends->pre[(size_t) k].load());
         }
+        if (ch.route != 0) x->setAttribute ("assign", (int) ch.route);
         const mdaw::Jack out { mdaw::Jack::top, ch.outPair };
         for (auto& cord : c.bay.cords())
             if (cord.from == out)
@@ -74,6 +75,8 @@ namespace trackcopy
             std::vector<mdaw::Cord> old;
             for (auto& cord : c.bay.cords()) if (cord.from == out) old.push_back (cord);
             for (auto& cord : old) c.bay.unpatch (cord.from, cord.to);
+            ch.route = (uint32_t) x.getIntAttribute ("assign", 0);
+            c.rewireRoutes();
             for (auto* rx : x.getChildWithTagNameIterator ("Route"))
             {
                 mdaw::Jack to;

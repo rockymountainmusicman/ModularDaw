@@ -523,6 +523,8 @@ public:
     std::function<void (juce::Component& anchor)> onTrackMenu;   // right-click (or click) on the track name: copy / paste settings
     std::function<juce::String (int bus)> busName;               // the name of aux bus k, empty if there is none yet
     std::function<void()> onAddBus;                              // make the next aux bus (from the SENDS panel)
+    std::function<juce::uint32()> getRoute;                      // the assign keys (Console::Channel::route), if the track has them
+    std::function<void (juce::uint32)> setRoute;
 
     // the masking tape at the bottom: what it says, and what writing on it does (tracks and instruments only)
     void setScribble (std::function<juce::String()> text, std::function<void (const juce::String&)> write)
@@ -703,8 +705,10 @@ public:
                               "pre and post fader. For a track you only want heard through a reverb, a cue mix or a parallel bus.");
         sendsOnly.onClick = [this] { channel.sendsOnly = sendsOnly.getToggleState(); };
         if (sn != nullptr) addAndMakeVisible (sendsOnly);
-        sendsB.setTooltip ("All eight sends: click for each one's level, before or after the fader, and the bus it goes to by name");
+        sendsB.setTooltip ("All eight sends and the group assign keys: each send's level, before or after the fader, the bus it goes to by name, and which buses take the whole track as a group");
         sendsB.onClick = [this] { showSends(); };
+        sendsB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffe9a33a));
+        sendsB.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
         if (sn != nullptr) addAndMakeVisible (sendsB);
 
         if (model == mdaw::GraphiteStrip::evenlode95)
@@ -794,6 +798,16 @@ public:
         if (solo.getToggleState() != channel.solo.load()) solo.setToggleState (channel.solo.load(), juce::dontSendNotification);
         if (mute.getToggleState() != channel.mute.load()) mute.setToggleState (channel.mute.load(), juce::dontSendNotification);
         if (sendsOnly.getToggleState() != channel.sendsOnly.load()) sendsOnly.setToggleState (channel.sendsOnly.load(), juce::dontSendNotification);
+        if (getRoute)   // the 1-8 key lights while the track is assigned to a group
+        {
+            const auto r = getRoute();
+            const bool grouped = (r & 0xffu) != 0;
+            if (grouped != sendsB.getToggleState())
+            {
+                sendsB.setToggleState (grouped, juce::dontSendNotification);
+                sendsB.setButtonText (grouped ? "GRP" : "1-8");
+            }
+        }
         if (armFlag != nullptr && arm.getToggleState() != armFlag->load()) arm.setToggleState (armFlag->load(), juce::dontSendNotification);
         if (dirFlag != nullptr && dir.getToggleState() != dirFlag->load()) dir.setToggleState (dirFlag->load(), juce::dontSendNotification);
         compGr = std::max (strip.compGrDb.load(), compGr * 0.8f);
@@ -1284,12 +1298,39 @@ private:
         mdaw::SendNode& sn;
         std::function<juce::String (int)> busName;
         std::function<void()> onAddBus;
-        struct Row { juce::Label name; juce::Slider level; juce::ToggleButton pre { "PRE" }; };
+        std::function<juce::uint32()> getRoute;
+        std::function<void (juce::uint32)> setRoute;
+        struct Row { juce::Label name; juce::Slider level; juce::ToggleButton pre { "PRE" }; juce::TextButton group { "GROUP" }; };
         std::array<Row, mdaw::SendNode::kSends> rows;
-        juce::TextButton addBus { "Add an aux bus" };
-        explicit SendsPanel (mdaw::SendNode& s, std::function<juce::String (int)> names, std::function<void()> add)
-            : sn (s), busName (std::move (names)), onAddBus (std::move (add))
+        juce::TextButton addBus { "Add a bus" };
+        juce::ToggleButton toMix { "Into the main mix" };
+        juce::Label head, groupHead;
+        static constexpr juce::uint32 kOffMix = 1u << 8;   // as Console::kOffMix
+        explicit SendsPanel (mdaw::SendNode& s, std::function<juce::String (int)> names, std::function<void()> add,
+                             std::function<juce::uint32()> getR = {}, std::function<void (juce::uint32)> setR = {})
+            : sn (s), busName (std::move (names)), onAddBus (std::move (add)), getRoute (std::move (getR)), setRoute (std::move (setR))
         {
+            for (auto* l : { &head, &groupHead })
+            {
+                l->setFont (juce::FontOptions (10.5f, juce::Font::bold));
+                l->setColour (juce::Label::textColourId, juce::Colour (0xffaab2bb));
+                addAndMakeVisible (*l);
+            }
+            head.setText ("SEND LEVEL", juce::dontSendNotification);
+            groupHead.setText ("ASSIGN", juce::dontSendNotification);
+            groupHead.setJustificationType (juce::Justification::centred);
+            groupHead.setTooltip ("GROUP sends the whole track, after its fader and pan, into that bus");
+            groupHead.setVisible (setRoute != nullptr);
+            toMix.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffe8ebef));
+            toMix.setTooltip ("Off: the track is heard only through the groups it is assigned to (assign at least one first)");
+            toMix.onClick = [this]
+            {
+                if (! setRoute || ! getRoute) return;
+                auto r = getRoute();
+                r = toMix.getToggleState() ? (r & ~kOffMix) : (r | kOffMix);
+                setRoute (r); refresh();
+            };
+            if (setRoute) addAndMakeVisible (toMix);
             for (int k = 0; k < mdaw::SendNode::kSends; ++k)
             {
                 auto& r = rows[(size_t) k];
@@ -1307,11 +1348,21 @@ private:
                 r.pre.setTooltip ("Before the fader (off: after it)");
                 r.pre.onClick = [this, k] { sn.pre[(size_t) k] = rows[(size_t) k].pre.getToggleState(); };
                 addAndMakeVisible (r.pre);
+                r.group.setClickingTogglesState (false);
+                r.group.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffe9a33a));
+                r.group.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+                r.group.setTooltip ("Assign: the whole track, after its fader and pan, into this bus as a group");
+                r.group.onClick = [this, k]
+                {
+                    if (! setRoute || ! getRoute) return;
+                    setRoute (getRoute() ^ (1u << k)); refresh();
+                };
+                if (setRoute) addAndMakeVisible (r.group);
             }
             addBus.onClick = [this] { if (onAddBus) onAddBus(); refresh(); };
             addAndMakeVisible (addBus);
             refresh();
-            setSize (380, 8 + mdaw::SendNode::kSends * 28 + 34);
+            setSize (setRoute ? 450 : 380, 8 + 18 + mdaw::SendNode::kSends * 28 + 34);
             startTimerHz (10);
         }
         void refresh()
@@ -1327,6 +1378,14 @@ private:
                 r.level.setEnabled (n.isNotEmpty()); r.pre.setEnabled (n.isNotEmpty());
                 if (! r.level.isMouseButtonDown()) r.level.setValue (sn.levelDb[(size_t) k].load(), juce::dontSendNotification);
                 r.pre.setToggleState (sn.pre[(size_t) k].load(), juce::dontSendNotification);
+                r.group.setEnabled (n.isNotEmpty());
+                r.group.setToggleState (getRoute && ((getRoute() >> k) & 1u) != 0, juce::dontSendNotification);
+            }
+            if (getRoute)
+            {
+                const auto r = getRoute();
+                toMix.setToggleState ((r & kOffMix) == 0 || (r & 0xffu) == 0, juce::dontSendNotification);
+                toMix.setEnabled ((r & 0xffu) != 0);
             }
             addBus.setEnabled (missing && onAddBus != nullptr);
         }
@@ -1334,12 +1393,23 @@ private:
         void resized() override
         {
             auto r = getLocalBounds().reduced (6, 4);
-            addBus.setBounds (r.removeFromBottom (24).removeFromLeft (160));
+            {
+                auto bottom = r.removeFromBottom (24);
+                addBus.setBounds (bottom.removeFromLeft (110));
+                bottom.removeFromLeft (12);
+                toMix.setBounds (bottom);
+            }
             r.removeFromBottom (6);
+            {
+                auto top = r.removeFromTop (18);
+                if (setRoute) groupHead.setBounds (top.removeFromRight (62).withTrimmedLeft (6));
+                head.setBounds (top.withTrimmedLeft (116));
+            }
             for (auto& row : rows)
             {
                 auto line = r.removeFromTop (28).reduced (0, 3);
                 row.name.setBounds (line.removeFromLeft (120));
+                if (setRoute) { row.group.setBounds (line.removeFromRight (62).withTrimmedLeft (6)); }
                 row.pre.setBounds (line.removeFromRight (52));
                 row.level.setBounds (line);
             }
@@ -1348,7 +1418,7 @@ private:
     void showSends()
     {
         if (sends == nullptr) return;
-        auto p = std::make_unique<SendsPanel> (*sends, busName, onAddBus);
+        auto p = std::make_unique<SendsPanel> (*sends, busName, onAddBus, getRoute, setRoute);
         juce::CallOutBox::launchAsynchronously (std::move (p), sendsB.getScreenBounds(), nullptr);
     }
     juce::Slider fader;

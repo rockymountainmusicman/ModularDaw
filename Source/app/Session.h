@@ -117,6 +117,7 @@ namespace session
             snx->setAttribute ("level" + juce::String (k + 1), t.sends->levelDb[(size_t) k].load());
             snx->setAttribute ("pre" + juce::String (k + 1), t.sends->pre[(size_t) k].load());
         }
+        if (t.route != 0) snx->setAttribute ("assign", (int) t.route);   // the assign keys (Console::Channel::route)
     }
     template <class T> void readSends (T& t, const juce::XmlElement& parent)
     {
@@ -126,6 +127,7 @@ namespace session
                 t.sends->levelDb[(size_t) a] = (float) x->getDoubleAttribute ("level" + juce::String (a + 1), -90.0);
                 t.sends->pre[(size_t) a] = x->getBoolAttribute ("pre" + juce::String (a + 1));
             }
+        t.route = (uint32_t) (parent.getChildByName ("Sends") != nullptr ? parent.getChildByName ("Sends")->getIntAttribute ("assign", 0) : 0);
     }
     template <class T> void readStrip (T& t, const juce::XmlElement& parent) { if (auto* x = parent.getChildByName ("Strip")) t.strip->visit (Reader { *x }); }
 
@@ -589,6 +591,7 @@ namespace session
         }
 
         c.applyKeys();      // the keys (sidechains), now that every bus is there
+        c.rewireRoutes();    // the sends and the assign keys, now that every bus is there
         c.refreshNames();   // channel names from the reel
         for (auto& [ref, f] : frozen)
             if (! FreezeRender::freeze (c, ref, f)) warnings.add (f.getFileName() + ": frozen render not found, the track plays live");
