@@ -1324,6 +1324,7 @@ public:
         }
         const int here = console.model;
         if (mixedOn < 0 || mixedOn == here) { openSessionOn (f, -1); return; }
+        if (edition::singleDesk) { openSessionOn (f, edition::deskModel); return; }   // a desk's own program opens everything on itself
         const auto hereName = graphite::theme (here).name, thereName = graphite::theme (mixedOn).name;
         juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Open " + f.getFileNameWithoutExtension(),
             f.getFileNameWithoutExtension() + " was mixed on the " + thereName + ".\n\n"
@@ -1983,7 +1984,8 @@ private:
         {
             menu.addSectionHeader ("Console");
             for (int m = 0; m < mdaw::GraphiteStrip::kModels; ++m)
-                menu.addItem (graphite::theme (m).name, true, console.model == m, [this, m] { setConsoleModel (m); });
+                if (! edition::singleDesk || m == edition::deskModel)   // a desk's own program is that desk
+                    menu.addItem (graphite::theme (m).name, true, console.model == m, [this, m] { setConsoleModel (m); });
             juce::PopupMenu laws;
             for (int l = 0; l < mdaw::PlainChannel::kPanLaws; ++l)
                 laws.addItem (mdaw::PlainChannel::panLawName (l), true, console.panLaw.load() == l,

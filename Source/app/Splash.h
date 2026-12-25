@@ -10,8 +10,16 @@ class Splash final : public juce::Component, private juce::Timer
 public:
     Splash()
     {
-        mdaw = edition::ridgeline ? juce::ImageCache::getFromMemory (MdawAssets::splashridgeline_jpg, MdawAssets::splashridgeline_jpgSize)
-                                   : juce::ImageCache::getFromMemory (MdawAssets::splashmdaw_jpg, MdawAssets::splashmdaw_jpgSize);
+        auto art = [] (const char* data, int size) { return juce::ImageCache::getFromMemory (data, size); };
+        switch (MDAW_EDITION)
+        {
+            case 2:  mdaw = art (MdawAssets::splashridgeline_jpg, MdawAssets::splashridgeline_jpgSize); break;
+            case 3:  mdaw = art (MdawAssets::splashgraphite_jpg, MdawAssets::splashgraphite_jpgSize); break;   // the desks' own: the
+            case 4:  mdaw = art (MdawAssets::splashalbion_jpg, MdawAssets::splashalbion_jpgSize); break;       // Modular DAW picture
+            case 5:  mdaw = art (MdawAssets::splashnorthgate_jpg, MdawAssets::splashnorthgate_jpgSize); break; // with the desk's name
+            case 6:  mdaw = art (MdawAssets::splashmarlow_jpg, MdawAssets::splashmarlow_jpgSize); break;
+            default: mdaw = art (MdawAssets::splashmdaw_jpg, MdawAssets::splashmdaw_jpgSize); break;
+        }
         setSize (760, 480);
         addToDesktop (juce::ComponentPeer::windowIsTemporary);
         centreWithSize (getWidth(), getHeight());

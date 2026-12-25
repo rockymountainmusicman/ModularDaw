@@ -623,6 +623,7 @@ private:
         juce::PopupMenu inApp, apps;
         for (int m = 0; m < 5; ++m)
         {
+            if (edition::singleDesk && m != edition::deskModel) continue;   // a desk's own program links more of itself
             inApp.addItem (modelName (m), [this, m] { openDeskWindow (m); });
             apps.addItem (modelName (m), [this, m] { openDeskApp (m); });
         }

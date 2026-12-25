@@ -92,7 +92,7 @@ struct Console
 
     // which console every strip sounds and looks like (GraphiteStrip::Model): picked from the console's tab menu
     // each edition opens on its own desk: Modular DAW on the Graphite E, Ridgeline 16 on the Ridgeline
-    static constexpr int kDefaultModel = edition::ridgeline ? mdaw::GraphiteStrip::ridgeline16 : mdaw::GraphiteStrip::graphiteE;
+    static constexpr int kDefaultModel = edition::deskModel;   // Edition.h: Graphite E, or the desk the app is
     int model = kDefaultModel;
     void setModel (int m)
     {

@@ -108,6 +108,7 @@ juce_add_binary_data(MdawAssets
     HEADER_NAME MdawAssets.h
     NAMESPACE MdawAssets
     SOURCES Resources/splash-mdaw.jpg Resources/splash-ridgeline.jpg
+        Resources/splash-graphite.jpg Resources/splash-albion.jpg Resources/splash-northgate.jpg Resources/splash-marlow.jpg
         Resources/umbrella/umberfield.png Resources/umbrella/TheUmbrella.ipynb)
 
 set(MDAW_APP_SOURCES
@@ -210,6 +211,20 @@ endfunction()
 
 mdaw_add_app(ModularDAW "Modular DAW" com.ufxaudio.modulardaw 1 "${CMAKE_CURRENT_SOURCE_DIR}")
 mdaw_add_app(Ridgeline16 "Ridgeline 16" com.ufxaudio.ridgeline16 2 "${CMAKE_CURRENT_SOURCE_DIR}/Resources/ridgeline")
+# each desk as a program of its own (Edition.h), with the Modular DAW icon for now. Each builds the whole DAW and The
+# Workshop again, so they are only made when asked (-DMDAW_DESK_APPS=ON): the GitHub build makes them in a job of their
+# own, beside the Modular DAW one, so they never slow its installer down.
+option(MDAW_DESK_APPS "Build Graphite E, Albion A, Northgate 12 and Marlow 73 as programs of their own" OFF)
+set(MDAW_APPS ModularDAW Ridgeline16)
+set(MDAW_DESKS "")
+if(MDAW_DESK_APPS)
+    mdaw_add_app(GraphiteE "Graphite E" com.ufxaudio.graphitee 3 "${CMAKE_CURRENT_SOURCE_DIR}")
+    mdaw_add_app(AlbionA "Albion A" com.ufxaudio.albiona 4 "${CMAKE_CURRENT_SOURCE_DIR}")
+    mdaw_add_app(Northgate12 "Northgate 12" com.ufxaudio.northgate12 5 "${CMAKE_CURRENT_SOURCE_DIR}")
+    mdaw_add_app(Marlow73 "Marlow 73" com.ufxaudio.marlow73 6 "${CMAKE_CURRENT_SOURCE_DIR}")
+    set(MDAW_DESKS GraphiteE AlbionA Northgate12 Marlow73)
+    list(APPEND MDAW_APPS ${MDAW_DESKS})
+endif()
 set(MDAW_ICON_ARGS ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/icon.png")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
     list(APPEND MDAW_ICON_ARGS ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
@@ -221,7 +236,7 @@ juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAM
 
 # JUCE has just made an .ico or .icns from the PNGs. Use the hand-drawn ones instead: they have a simpler drawing for the
 # smallest sizes. (Ridgeline 16 keeps its own icon.)
-foreach(app ModularDAW SystemCheck)
+foreach(app ModularDAW ${MDAW_DESKS} SystemCheck)
     get_target_property(APP_ICON_FILE ${app} JUCE_ICON_FILE)
     if(APP_ICON_FILE)
         get_filename_component(APP_ICON_EXT "${APP_ICON_FILE}" EXT)
@@ -299,7 +314,7 @@ target_compile_definitions(SessionTest PRIVATE MDAW_TEST_SYNTH="$<GENEX_EVAL:$<T
 # Optional ASIO (Windows), set up as in The Workshop: put the Steinberg ASIO SDK's "common" folder anywhere in this
 # repo. Without it the app uses the Windows drivers (WASAPI, with exclusive mode for low latency).
 if(WIN32)
-    foreach(app ModularDAW Ridgeline16)
+    foreach(app ${MDAW_APPS})
         target_compile_definitions(${app} PRIVATE JUCE_WASAPI_EXCLUSIVE=1)
     endforeach()
     file(GLOB_RECURSE MDAW_ASIO_HDR "${CMAKE_CURRENT_SOURCE_DIR}/*iasiodrv.h")
@@ -318,7 +333,7 @@ if(WIN32)
             string(REPLACE "typedef uint32_t ASIOUInt32;" "typedef unsigned long ASIOUInt32;" MDAW_ASIO_TEXT "${MDAW_ASIO_TEXT}")
             file(WRITE "${MDAW_ASIO_PATCHED}/asio.h" "${MDAW_ASIO_TEXT}")
         endif()
-        foreach(app ModularDAW Ridgeline16)
+        foreach(app ${MDAW_APPS})
             target_compile_definitions(${app} PRIVATE JUCE_ASIO=1 IEEE754_64FLOAT=1 NATIVE_INT64=0)
             target_include_directories(${app} PRIVATE "${MDAW_ASIO_PATCHED}")
         endforeach()

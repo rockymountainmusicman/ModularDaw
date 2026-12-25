@@ -1,7 +1,9 @@
 #pragma once
-// Which app this build is. One source tree makes two standalone apps:
-//   MDAW_EDITION 1  Modular DAW (E-Series): the Graphite consoles, no 500 lunchbox
+// Which app this build is. One source tree makes the standalone apps:
+//   MDAW_EDITION 1  Modular DAW (E-Series): every desk, no 500 lunchbox
 //   MDAW_EDITION 2  Ridgeline 16: a 16-channel US-style desk with two 500-series slots in every channel
+//   MDAW_EDITION 3  Graphite E, 4  Albion A, 5  Northgate 12, 6  Marlow 73: one desk each, as its own program
+//                   (Umberto, December 24). The same DAW as Modular DAW, opening on and keeping to its own desk.
 // CMake sets MDAW_EDITION for each app target; tests build as edition 1.
 #include <juce_core/juce_core.h>
 
@@ -12,9 +14,25 @@
 namespace edition
 {
     inline constexpr bool ridgeline = MDAW_EDITION == 2;
+    // one of the desks as a program of its own: it opens on that desk, and its projects stay on it
+    inline constexpr bool singleDesk = MDAW_EDITION >= 3 && MDAW_EDITION <= 6;
+    // the console model (GraphiteStrip::Model) the app starts on: Graphite E 0, Albion A 1, Northgate 12 2,
+    // Marlow 73 3, Ridgeline 16 4
+    inline constexpr int deskModel = MDAW_EDITION == 2 ? 4 : singleDesk ? MDAW_EDITION - 3 : 0;
 
     // the app's own name, as on its window, folders and messages
-    inline const char* name()      { return ridgeline ? "Ridgeline 16" : "Modular DAW"; }
+    inline const char* name()
+    {
+        switch (MDAW_EDITION)
+        {
+            case 2: return "Ridgeline 16";
+            case 3: return "Graphite E";
+            case 4: return "Albion A";
+            case 5: return "Northgate 12";
+            case 6: return "Marlow 73";
+            default: return "Modular DAW";
+        }
+    }
     inline juce::String title()    { return juce::String (name()) + " by Umberfield Audio"; }
 
     // settings, layout, crash logs and plugin lists: each app keeps its own, so the two can be installed side by side

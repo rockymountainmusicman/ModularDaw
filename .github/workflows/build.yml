@@ -92,3 +92,45 @@ jobs:
         with:
           name: ModularDAW-Linux
           path: linux
+
+  # Ridgeline 16 and each desk as a program of its own, with its own installer (Desk.iss). A job of its own, so the
+  # Modular DAW installer above never waits for them.
+  desks:
+    name: Desks (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DMDAW_DESK_APPS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4 --target Ridgeline16 GraphiteE AlbionA Northgate12 Marlow73
+
+      - name: Installers
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc installer\uninstaller\windows\UmberfieldUninstaller.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Select-String -Path CMakeLists.txt -Pattern '^project\(ModularDAW VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          $desks = @(
+            @{ id = 'Ridgeline16'; app = 'Ridgeline 16'; guid = '{{7C1AE948-6BBC-4CAA-97EE-1AC43875B7FC}' },
+            @{ id = 'GraphiteE';   app = 'Graphite E';   guid = '{{1A063DC8-C952-4F36-8F68-85F8BE521B0C}' },
+            @{ id = 'AlbionA';     app = 'Albion A';     guid = '{{9F5B5F1D-6083-47C2-A9EB-74A689369DE8}' },
+            @{ id = 'Northgate12'; app = 'Northgate 12'; guid = '{{97D636B0-B178-47FF-AD25-083577B775F3}' },
+            @{ id = 'Marlow73';    app = 'Marlow 73';    guid = '{{106A2E3C-799E-4F50-A088-74E570849F80}' })
+          foreach ($d in $desks) {
+            $dist = "$PWD\dist-$($d.id)"
+            New-Item -ItemType Directory -Force -Path $dist | Out-Null
+            Copy-Item -Recurse -Force "build\$($d.id)_artefacts\Release\*" $dist
+            & $iscc "/DMyVersion=$version" "/DDist=$dist" "/DMyApp=$($d.app)" "/DMyId=$($d.id)" "/DMyAppId=$($d.guid)" installer\Desk.iss
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Desks-Windows
+          path: installer/Output/*-Setup-*.exe
