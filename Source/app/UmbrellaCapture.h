@@ -133,15 +133,20 @@ namespace umbrella
         }
 
         // plays two versions of the same passage round and round, one at a time (choose())
-        void audition (const Mono& original, const Mono& captured, double deviceRate, int left, int right, float db, double fromSeconds = 0.0)
+        // with `sides`: those two are the left, and these the right
+        struct Right { const Mono& original; const Mono& captured; };
+        void audition (const Mono& original, const Mono& captured, double deviceRate, int left, int right, float db, double fromSeconds = 0.0, const Right* sides = nullptr)
         {
             stop();
             rate = deviceRate;
             a = resample (original, kRate, rate);
             b = resample (captured, kRate, rate);
+            aR = sides != nullptr ? resample (sides->original, kRate, rate) : Mono();
+            bR = sides != nullptr ? resample (sides->captured, kRate, rate) : Mono();
             const float g = std::pow (10.0f, db / 20.0f);
-            for (auto* v : { &a, &b }) for (auto& x : *v) x *= g;
+            for (auto* v : { &a, &b, &aR, &bR }) for (auto& x : *v) x *= g;
             b.resize (a.size(), 0.0f);
+            if (sides != nullptr) { aR.resize (a.size(), 0.0f); bR.resize (a.size(), 0.0f); }
             out = left; out2 = right; blend = second.load() ? 1.0f : 0.0f;
             begin (playing, a.empty() ? 0 : (size_t) (fromSeconds * rate) % a.size());
         }
@@ -199,7 +204,7 @@ namespace umbrella
                     blend += juce::jlimit (-step, step, want - blend);
                     const float v = a[p] * (1.0f - blend) + b[p] * blend;
                     if (o1 != nullptr) o1[i] = v;
-                    if (o2 != nullptr) o2[i] = v;
+                    if (o2 != nullptr) o2[i] = aR.empty() ? v : aR[p] * (1.0f - blend) + bR[p] * blend;
                     if (++p >= a.size()) p = 0;
                 }
             }
@@ -220,7 +225,7 @@ namespace umbrella
         std::vector<int> in;
         float blend = 0.0f;
         size_t length = 0;
-        Mono a, b;
+        Mono a, b, aR, bR;
         std::vector<Mono> got;
     };
 
@@ -235,6 +240,15 @@ namespace umbrella
         juce::File notebook() const { return folder.getChildFile ("TheUmbrella.ipynb"); }
         juce::File model() const { return folder.getChildFile (folder.getFileName() + ".nam"); }
         juce::String name() const { return folder.getFileName(); }
+        // a ring's left and right are two captures that belong together: each knows its side and the other's folder
+        bool isRight() const { return juce::JSON::parse (notes())["side"].toString() == "right"; }
+        Package partner() const
+        {
+            const auto n = juce::JSON::parse (notes())["pairedWith"].toString();
+            const Package p { n.isEmpty() ? juce::File() : folder.getSiblingFile (n) };
+            return n.isNotEmpty() && p.recording().existsAsFile() ? p : Package {};
+        }
+        juce::File forColab() const { return folder.getChildFile ("For Colab"); }   // a pair's, on the left side: both recordings and the notebook
         juce::File micsFolder() const { return folder.getChildFile ("mics"); }
         juce::Array<juce::File> mics() const
         {
@@ -257,6 +271,7 @@ namespace umbrella
                 o->setProperty ("nudgedBySamples", set[i].nudge);
                 o->setProperty ("turnedOver", x.signOf (i, set[i], true) < 0);
                 o->setProperty ("levelDb", set[i].levelDb);
+                if (x.all()[i]->spot >= 0) { o->setProperty ("spotOnTheRing", x.all()[i]->spot + 1); o->setProperty ("distancePutBack", set[i].apart); }
                 list.add (juce::var (o));
                 auto v = shifted (x.all()[i]->audio, x.delayOf (i, set[i], true));
                 if (x.signOf (i, set[i], true) < 0) for (auto& s : v) s = -s;
@@ -304,6 +319,28 @@ namespace umbrella
             return p;
         }
 
+        // "Name L" and "Name R", neither over an earlier one. `l` and `r`: each side's own report, with its recording in it.
+        static Package savePair (const juce::File& parent, const juce::String& wanted, const Report& l, const Report& r, From from, const juce::String& source, juce::String& err)
+        {
+            auto name = juce::File::createLegalFileName (wanted).trim();
+            if (name.isEmpty()) name = "Capture";
+            auto taken = [&] (const juce::String& n) { return parent.getChildFile (n + " L").exists() || parent.getChildFile (n + " R").exists(); };
+            auto free = name;
+            for (int i = 2; taken (free); ++i) free = name + " " + juce::String (i);
+            const auto left = save (parent, free + " L", l, from, source, err);
+            if (err.isNotEmpty()) return {};
+            const auto right = save (parent, free + " R", r, from, source, err);
+            if (err.isNotEmpty()) return {};
+            auto tell = [&err] (const Package& p, const char* side, const Package& other)
+            {
+                auto info = juce::JSON::parse (p.notes());
+                if (auto* o = info.getDynamicObject()) { o->setProperty ("side", side); o->setProperty ("pairedWith", other.name()); }
+                if (! p.notes().replaceWithText (juce::JSON::toString (info))) err = "Couldn't save to " + p.folder.getFullPathName();
+            };
+            tell (left, "left", right); tell (right, "right", left);
+            return left;
+        }
+
         static std::vector<Package> all()   // newest first
         {
             std::vector<Package> v;
@@ -318,6 +355,7 @@ namespace umbrella
     {
         double error = 1.0;        // on playing it never trained on: 0.01 is 1%
         Mono original, captured;   // that passage, both ways, lined up
+        long lag = 0;              // samples the recording was later than the .nam
         juce::String problem;      // why there is no score
         const char* words() const { return error < 0.01 ? "Very close" : error < 0.03 ? "Close" : error < 0.08 ? "Fair" : "Not a good match"; }
     };
@@ -359,7 +397,8 @@ namespace umbrella
     }
 
     // Not on the message thread for a big model: it plays ten seconds through it.
-    inline Score score (const juce::File& namFile, const Mono& signal, const Mono& recording)
+    // `step`: for the right side of a pair, the left's lag, so that the two originals are heard as they were recorded
+    inline Score score (const juce::File& namFile, const Mono& signal, const Mono& recording, const long* step = nullptr)
     {
         Score s;
         const auto m = openNam (namFile, s.problem);
@@ -381,6 +420,12 @@ namespace umbrella
             s.captured[i] = y[pad + i];
         }
         s.error = errorRatio (s.original, 0, s.captured, 0, n);
+        s.lag = lag;
+        if (step != nullptr) for (size_t i = 0; i < n; ++i)
+        {
+            const long j = (long) (pad + i) + *step;
+            s.original[i] = j >= 0 && j < (long) rec.size() ? rec[(size_t) j] : 0.0f;
+        }
         return s;
     }
 }

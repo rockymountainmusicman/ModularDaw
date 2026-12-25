@@ -107,6 +107,12 @@ struct PretendDevice final : juce::AudioIODevice, juce::Thread
                 i[0][s] = cable[w]; cable[w] = 0.45f * lp + 1.0e-4f * (rng.nextFloat() * 2 - 1); w = (w + 1) % cable.size();
                 air[w2] = i[0][s];
                 auto far = [&] (size_t n) { return air[(w2 + air.size() - n) % air.size()]; };
+                if (spots[0] >= 0)   // two of the same mic on a ring around it, the ones behind it upside down
+                {
+                    for (size_t m = 0; m < 2; ++m) { const auto at = (size_t) spots[m].load(); i[m][s] = (at >= 3 && at <= 5 ? -0.6f : 1.0f) * (1.0f - 0.07f * (float) m) * far (kRing[at]); }
+                    w2 = (w2 + 1) % air.size();
+                    continue;
+                }
                 i[1][s] = 0.8f * far (23);
                 dark += 0.25f * (far (62) - dark); i[2][s] = -0.9f * dark;
                 thin = 0.88f * (thin + far (9) - was); was = far (9); i[3][s] = thin;
@@ -116,6 +122,8 @@ struct PretendDevice final : juce::AudioIODevice, juce::Thread
         }
     }
     std::atomic<float> gain { 40.0f };
+    static constexpr std::array<size_t, 8> kRing { 0, 14, 40, 75, 96, 70, 37, 12 };   // how much later each spot hears it
+    std::array<std::atomic<int>, 2> spots { -1, -1 };
     juce::AudioIODeviceCallback* cb = nullptr;
     bool opened = false;
 };
@@ -259,6 +267,86 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         picture (v, "12 captures");
     }
     {
+        // two of the same mic, moved round the amp in four passes
+        auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice());
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        for (auto& t : View::templates()) if (t->getStringAttribute ("name") == "Amp in a ring of eight mics") v.applyTemplate (*t);
+        picture (v, "20 ring");
+        v.setRing (true, 8);
+        check (button (v, "Check") == nullptr, "eight mics at once wait for eight inputs");
+        picture (v, "21 ring too few inputs");
+        v.setRing (true, 2);
+        bool went = true;
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            for (int m = 0; m < 2; ++m) d->spots[(size_t) m] = ring::spotOf (m, pass, 2);
+            press (v, "Check");
+            went = went && waitFor (v, "Capture", 30);
+            if (pass == 1) picture (v, "22 ring checked");
+            press (v, "Capture");
+            went = went && waitFor (v, pass < 3 ? "Check" : "Save the pair", 90);
+            if (pass == 1) picture (v, "23 ring half way");
+        }
+        d->spots[0] = -1;
+        const auto* x = v.xray();
+        check (went && x != nullptr && x->size() == 8, "two mics go round the ring in four passes");
+        if (x != nullptr && x->size() == 8)
+        {
+            bool right = true; juce::String said;
+            for (size_t i = 0; i < 8; ++i)
+            {
+                said << juce::String (x->lateness (i), 1) << " ";
+                right = right && x->all()[i]->spot == (int) i && x->all()[i]->timed && std::abs (x->lateness (i) - (double) PretendDevice::kRing[i]) < 0.1 && x->fitOf (i).inverted == (i >= 3 && i <= 5);
+            }
+            check (right, "every spot's distance is read across the passes, and the ones behind the amp are turned over: " + said);
+        }
+        picture (v, "24 ring x-ray");
+        v.setDepth (100); runFor (100);
+        picture (v, "25 ring with depth");
+        for (auto* c : v.getChildren()) if (auto* p = dynamic_cast<look::Plate*> (c)) { p->listen.onClick(); runFor (3000); check (router.io.active(), "the ring can be heard in stereo"); p->listen.onClick(); }
+        v.setDepth (30);
+        const auto before = Package::all().size();
+        press (v, "Save the pair");
+        check (waitFor (v, "Load the .nam", 120) && Package::all().size() == before + 2, "the left and the right are saved");
+        picture (v, "26 pair saved");
+        Package l, r;
+        for (auto& p : Package::all()) if (p.partner().folder != juce::File()) (p.isRight() ? r : l) = p;
+        check (l.folder != juce::File() && l.partner().folder == r.folder && r.partner().folder == l.folder && l.mics().size() == 8 && l.folder.getChildFile ("For Colab").getNumberOfChildFiles (juce::File::findFiles) == 3,
+               "each knows the other, the eight mics are kept, and both recordings and the notebook wait in one folder");
+        namFile.copyFileTo (l.model());
+        v.openPackage (l);
+        check (waitFor (v, "Load the .nam", 90), "with the left trained, it asks for the right");
+        runFor (1500); waitFor (v, "Load the .nam", 30);
+        picture (v, "27 right side next");
+        namFile.copyFileTo (r.model());
+        v.openPackage (r);
+        check (waitFor (v, "Play", 90), "with both, the pair can be heard");
+        picture (v, "28 pair listen");
+        press (v, "Play"); runFor (300);
+        check (router.io.active(), "and it plays");
+        v.setGuitar (View::kPickup);
+        check (waitFor (v, "New capture", 90) && button (v, "Through it") != nullptr, "a guitar goes through both sides");
+        press (v, "Stop"); press (v, "New capture");
+        l.folder.deleteRecursively(); r.folder.deleteRecursively();
+        // the same ring round a cabinet, in the sweep's few seconds
+        d->gain = 4.0f;
+        for (auto& t : View::templates()) if (t->getStringAttribute ("name") == "Cabinet in a ring of eight mics") v.applyTemplate (*t);
+        v.setRing (true, 2);
+        went = true;
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            for (int m = 0; m < 2; ++m) d->spots[(size_t) m] = ring::spotOf (m, pass, 2);
+            press (v, "Check"); went = went && waitFor (v, "Capture", 30);
+            press (v, "Capture"); went = went && waitFor (v, pass < 3 ? "Check" : "Save the pair", 30);
+        }
+        d->spots[0] = -1; d->gain = 40.0f;
+        press (v, "Save the pair");
+        check (went && waitFor (v, "Play", 30) && ir::home().getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 12, "a cabinet's ring is saved as a stereo IR, its two sides, the mono mix and eight mics");
+        picture (v, "29 ring IR");
+        ir::home().deleteRecursively();
+    }
+    {
         // templates, and a cabinet as an IR
         View v (host, devices, router.io);
         waitFor (v, "Check", 20);
@@ -343,6 +431,49 @@ static Mono mic (const Mono& amp, double late, float dark, float thin, bool over
         s = (over ? -0.7f : 0.7f) * s + 2.0e-4f * (rng.nextFloat() - 0.5f);
     }
     return v;
+}
+
+// ---- eight spots around an amp, as a left and a right ----
+static void around (const Mono& x)
+{
+    bool all = true;
+    for (int mics : { 1, 2, 4, 8 })
+    {
+        std::array<int, ring::kSpots> seen {};
+        for (int pass = 0; pass < ring::kSpots / mics; ++pass) for (int m = 0; m < mics; ++m) ++seen[(size_t) ring::spotOf (m, pass, mics)];
+        for (int n : seen) all = all && n == 1;
+        all = all && ring::spotOf (0, 0, mics) == 0;
+    }
+    check (all, "1, 2, 4 or 8 mics go round every spot once, from the front");
+    const auto fr = ring::sidesOf (0), le = ring::sidesOf (2), ba = ring::sidesOf (4), ri = ring::sidesOf (6);
+    check (std::abs (fr.left - fr.right) < 1e-6f && std::abs (ba.left - ba.right) < 1e-6f && le.left > 0.999f && le.right < 1e-6f && ri.right > 0.999f && ri.left < 1e-6f, "front and back go to both sides, left and right to their own");
+
+    const auto a = amp (x, 412);
+    const double late[] { 0, 14.3, 40.6, 75.2, 96.7, 70.4, 37.1, 12.8 };
+    Layers eight;
+    for (int i = 0; i < ring::kSpots; ++i)
+    {
+        auto l = std::make_shared<Layer> (*layer (ring::names[(size_t) i], x, mic (a, late[i], i >= 3 && i <= 5 ? 0.35f : 0.0f, 0, i >= 3 && i <= 5, 20 + i), 412));
+        l->spot = i; eight.push_back (l);
+    }
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    const XRay r (x, eight);
+    std::vector<LayerSetting> set (8);
+    const auto tight = mixPair (r, set, true);
+    std::printf ("      eight layers X-rayed and mixed in %.1f s\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000);
+    const auto one = mix (r, set, true);
+    auto both = tight.left; for (size_t i = 0; i < both.size(); ++i) both[i] += tight.right[i];
+    auto offset = [] (const Mono& p, const Mono& q) { const Mono s (p.begin() + (long) at (20), p.begin() + (long) at (24)), t (q.begin() + (long) (at (20) - 200), q.begin() + (long) (at (24) + 200)); return latency::correlate (s, t, 0, 400).lag - 200; };
+    check (offset (tight.left, tight.right) == 0 && offset (one, tight.left) == 0, "the left and the right are in step with each other, and with the mono mix");
+    check (analyse (x, tight.left, From::outboard).usable && analyse (x, tight.right, From::outboard).usable, "and both can be trained");
+    const double near = errorRatio (tight.left, at (20), tight.right, at (20), at (20));
+    for (auto& s : set) s.apart = 1.0;
+    const auto wide = mixPair (r, set, true);
+    const double far = errorRatio (wide.left, at (20), wide.right, at (20), at (20));
+    check (far > near * 2, "the real distances set the two sides further apart: " + juce::String (100 * near, 1) + "% different, then " + juce::String (100 * far, 1) + "%");
+    bool same = true;
+    for (size_t i = 0; i < 8; ++i) same = same && std::abs (r.delayOf (i, set[i], true) - (double) eight[i]->late) < 1e-9 && std::abs (r.lateness (i) - late[i]) < 6;
+    check (same, "with all of the distance back, each mic is exactly as late as it was heard");
 }
 
 static void mics (const Mono& x)
@@ -653,6 +784,7 @@ int main()
     }
 
     mics (x);
+    around (x);
     impulses();
     guitars (juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
 

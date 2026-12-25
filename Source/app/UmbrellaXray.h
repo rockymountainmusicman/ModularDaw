@@ -6,6 +6,7 @@
 //   XRay     how each layer sits against the first: time to a fraction of a sample, and polarity. From the same numbers,
 //            what they share, what each adds, how alike two of them are, and how they sum, as fast as a slider moves
 //   mix      the layers summed into the one mono recording a NAM is trained on
+//   ring     eight spots around one amp, and what each gives to the left and the right of a matched pair of recordings
 //
 // Two mics on one amp hear the same sound through two linear paths, however hard the amp distorts. So the phase between
 // them across the whole range says how far apart they are, and that is what is measured, not the loudest cycle, which
@@ -22,6 +23,7 @@ namespace umbrella
         double start = 0;
         int late = 0;               // samples later than the first mic of its pass, taken out of `audio`
         bool timed = false;         // `late` is a real distance: it was recorded together with the first layer
+        int spot = -1;              // where it stood on the ring, or -1
         std::vector<Check> trouble; // its checks that weren't good
     };
     using Layers = std::vector<std::shared_ptr<const Layer>>;
@@ -31,9 +33,27 @@ namespace umbrella
         bool on = true, flip = false;   // flip: turned over by hand, on top of what was measured
         double nudge = 0;               // samples, later is positive
         float levelDb = 0;              // on top of the loudness match
+        double apart = 0;               // how much of its real distance is put back once it is lined up: 0 none, 1 all of it
     };
 
-    inline constexpr int kMaxLayers = 6;
+    inline constexpr int kMaxLayers = 8;
+
+    // Eight spots around an amp, an eighth of a turn apart, counted from the front and clockwise as seen from above.
+    // Left and right are as you face the amp.
+    namespace ring
+    {
+        inline constexpr int kSpots = 8;
+        inline constexpr std::array<const char*, kSpots> names { "Front", "Front left", "Left", "Back left", "Back", "Back right", "Right", "Front right" };
+        // the spot of a mic in a pass, for 1, 2, 4 or 8 mics: spread evenly, then all of them move on by one
+        inline int spotOf (int mic, int pass, int mics) { return pass + mic * (kSpots / mics); }
+        // what a spot gives to each side, equally loud wherever it is: front and back go to both, the rest to their own side
+        struct Sides { float left, right; };
+        inline Sides sidesOf (int spot)
+        {
+            const double pan = spot < 0 ? 0.0 : -std::sin (spot * juce::MathConstants<double>::twoPi / kSpots), a = (pan + 1.0) * juce::MathConstants<double>::pi / 4.0;
+            return { (float) std::max (0.0, std::cos (a)), (float) std::max (0.0, std::sin (a)) };
+        }
+    }
 
     // a delay of any size, whole or not, negative for earlier. A long windowed sinc between the samples.
     inline Mono shifted (const Mono& v, double delay)
@@ -133,8 +153,12 @@ namespace umbrella
         const Layers& all() const { return layers; }
         const Fit& fitOf (size_t i) const { return fits[i]; }
 
-        // how long a layer has to be delayed in the sum: lined up, or as the mics heard it
-        double delayOf (size_t i, const LayerSetting& s, bool linedUp) const { return linedUp ? s.nudge - fits[i].lag : (double) layers[i]->late; }
+        // how long a layer has to be delayed in the sum: lined up (and moved apart again by as much as was asked), or as the mics heard it
+        double delayOf (size_t i, const LayerSetting& s, bool linedUp) const
+        {
+            if (! linedUp) return (double) layers[i]->late;
+            return s.nudge - fits[i].lag + (layers[i]->timed && fits[i].found ? s.apart * lateness (i) : 0.0);
+        }
         double signOf (size_t i, const LayerSetting& s, bool linedUp) const { return linedUp && (fits[i].inverted != s.flip) ? -1.0 : 1.0; }
         double gainOf (size_t i, const LayerSetting& s) const { return s.on ? gains[i] * std::pow (10.0, s.levelDb / 20.0) : 0.0; }
         // how much later than the first layer the mic heard it, in samples
@@ -317,9 +341,10 @@ namespace umbrella
     };
 
     // the layers that are on, summed; peak at -6 dB. All of them whole recordings.
-    inline Mono mix (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from = 0, double to = 1e9)
+    struct Pair { Mono left, right; };
+    inline Pair sum (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from, double to, bool twoSides)
     {
-        Mono out;
+        Pair out;
         for (size_t i = 0; i < x.size(); ++i)
         {
             if (! set[i].on) continue;
@@ -327,10 +352,15 @@ namespace umbrella
             const size_t p = std::min (a.size(), at (from)), q = to > 1e6 ? a.size() : std::min (a.size(), at (to));
             const auto v = shifted (Mono (a.begin() + (long) p, a.begin() + (long) q), x.delayOf (i, set[i], linedUp));
             const float g = (float) (x.gainOf (i, set[i]) * x.signOf (i, set[i], linedUp));
-            if (out.size() < v.size()) out.resize (v.size(), 0.0f);
-            for (size_t s = 0; s < v.size(); ++s) out[s] += g * v[s];
+            const auto side = ring::sidesOf (x.all()[i]->spot);
+            auto add = [&v] (Mono& into, float gain) { if (into.size() < v.size()) into.resize (v.size(), 0.0f); if (gain != 0.0f) for (size_t s = 0; s < v.size(); ++s) into[s] += gain * v[s]; };
+            add (out.left, twoSides ? g * side.left : g);
+            if (twoSides) add (out.right, g * side.right);
         }
-        if (const float top = peakOf (out); top > 0) for (auto& v : out) v *= 0.5f / top;
+        if (const float top = std::max (peakOf (out.left), peakOf (out.right)); top > 0) for (auto* m : { &out.left, &out.right }) for (auto& v : *m) v *= 0.5f / top;
         return out;
     }
+    inline Mono mix (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from = 0, double to = 1e9) { return sum (x, set, linedUp, from, to, false).left; }
+    // the ring as a left and a right recording, in step with each other and at one common gain
+    inline Pair mixPair (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from = 0, double to = 1e9) { return sum (x, set, linedUp, from, to, true); }
 }

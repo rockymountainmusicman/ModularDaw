@@ -64,7 +64,7 @@ namespace umbrella
         return Mono (b.getReadPointer (best), b.getReadPointer (best) + n);
     }
 
-    inline bool writeWav (const juce::File& f, const Mono& v)   // 24-bit, 48 kHz, mono: what the trainer takes
+    inline bool writeWav (const juce::File& f, const Mono& v, const Mono* right = nullptr)   // 24-bit, 48 kHz, mono: what the trainer takes. With `right`, stereo.
     {
         f.getParentDirectory().createDirectory();
         juce::TemporaryFile temp (f);
@@ -72,11 +72,11 @@ namespace umbrella
             auto stream = temp.getFile().createOutputStream();
             if (stream == nullptr) return false;
             juce::WavAudioFormat wav;
-            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (stream.get(), kRate, 1, 24, {}, 0));
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (stream.get(), kRate, right != nullptr ? 2u : 1u, 24, {}, 0));
             if (w == nullptr) return false;
             stream.release();
-            const float* ch[] = { v.data() };
-            if (! w->writeFromFloatArrays (ch, 1, (int) v.size())) return false;
+            const float* ch[] = { v.data(), right != nullptr ? right->data() : nullptr };
+            if (! w->writeFromFloatArrays (ch, right != nullptr ? 2 : 1, (int) (right != nullptr ? std::min (v.size(), right->size()) : v.size()))) return false;
         }
         return temp.overwriteTargetFileWithTemporary();
     }
