@@ -1,7 +1,7 @@
-# Modular DAW by uFx Audio
+# Modular DAW by Umberfield Audio
 
 A standalone recording console built like a large-format analog studio: console modules in a frame, wired on a virtual
-patchbay, with VST3, IR and NAM in any insert. Design: *Modular DAW by uFx Audio: design* (project doc).
+patchbay, with VST3, IR and NAM in any insert. Design: *Modular DAW by uFx Audio: design* (the doc's old title) (project doc).
 
 This is an independent design. It is not affiliated with or endorsed by any console maker.
 
@@ -479,6 +479,17 @@ routing (cords from the track's *Track n* jack, for example into a bus). Each pa
 **Paste all to every track** (in the section, or in the whole console) sets up many tracks at once. The fader, mute,
 record arm and takes stay as they are.
 
+The same menu has **Duplicate track, with its recordings** (a new track at the end of the section with everything above
+plus the fader, trim, mute and the same takes; the files are shared, not copied), **Duplicate track, settings only**,
+**Add a track**, and **Reset this strip to its defaults**: every control of the strip back to how a new track of the
+desk has it, pan centred, fader and trim at 0 dB, sends down. Plugins and cords stay, and one Ctrl Z brings it all back.
+
+In an insert's menu, **Open** comes first (Open The Workshop, or the plugin's name). On a bypassed insert it turns it on
+as it opens.
+
+A take that was trimmed so it starts or ends in the middle of its recording, with no fade there, gets 3 ms of fade at
+that edge, so it doesn't click (in playback and bounces). Pieces of a split that still meet carry straight on.
+
 ## 500 lunchbox
 
 **Not in Modular DAW (the E-Series).** The lunchbox, the 500 button and the "500 modules" insert submenu are only in
@@ -514,7 +525,7 @@ Each machine adds saturation, its own low-end bump and top roll-off, wow and flu
 
 ## Splash screen and icon
 
-The app opens with a splash of the Modular DAW and uFx Audio logos; click it or press a key to close it sooner. The app icon comes from icon.png at the top of the project.
+The app opens on a 1930s-style splash with the Edison bulb and the Umberfield Audio name (each desk shows its own name on it); click it or press a key to close it sooner. The app icon comes from icon.png at the top of the project.
 
 ## Installing on Windows
 
@@ -530,8 +541,8 @@ It then checks the Windows settings that matter for audio: power plan, USB selec
 
 ## Installing on a Mac or on Linux
 
-- **Mac**: the *Build Mac* run makes **ModularDAW-Mac**, a `.pkg` for Intel and Apple Silicon (macOS 11 or later). It puts Modular DAW in Applications / uFx Audio, with a Desktop shortcut if you want one. It is not signed with an Apple developer account, so macOS blocks it the first time: open System Settings > Privacy & Security and click Open Anyway. The first time you record, macOS asks to use the microphone, which means any audio input.
-- **Linux**: the *Build* run makes **ModularDAW-Linux**. Unpack it and run `./install.sh` (`--uninstall` removes it, your sessions stay). It installs for your own user, no root needed: the app in `~/.local/share/uFx Audio/Modular DAW` with an entry in the applications menu, and a Desktop shortcut if you want one. Built on Ubuntu 24.04 (needs glibc 2.39 or later).
+- **Mac**: the *Build Mac* run makes **ModularDAW-Mac**, a `.pkg` for Intel and Apple Silicon (macOS 11 or later). It puts Modular DAW in Applications / Umberfield Audio, with a Desktop shortcut if you want one. It is not signed with an Apple developer account, so macOS blocks it the first time: open System Settings > Privacy & Security and click Open Anyway. The first time you record, macOS asks to use the microphone, which means any audio input.
+- **Linux**: the *Build* run makes **ModularDAW-Linux**. Unpack it and run `./install.sh` (`--uninstall` removes it, your sessions stay). It installs for your own user, no root needed: the app in `~/.local/share/Umberfield Audio/Modular DAW` with an entry in the applications menu, and a Desktop shortcut if you want one. Built on Ubuntu 24.04 (needs glibc 2.39 or later).
 - The **uFx Uninstaller** comes with every uFx product on all three: it removes any or all of them.
 
 Sessions open on all three. A session folder holds its takes, IRs and NAM captures; VST3 plugins must be installed on the other computer, and are found there wherever they are.
@@ -668,7 +679,7 @@ before.
 
 ## UltimateFX
 
-UltimateFX is uFx Audio's 13-in-one effects unit: digital reverbs and a gold-foil plate, delays with sweep and hold, a
+UltimateFX is Umberfield Audio's 13-in-one effects unit: digital reverbs and a gold-foil plate, delays with sweep and hold, a
 two-voice harmonizer, a four-depth spatial chorus and a sonic enhancer. Load it in any insert slot, the rack or the
 master insert from the Load menu ("UltimateFX"). Its window is the full rack face, with the machine list, the program
 keys, a green display that shows the last control you moved, and the knobs that machine has. In the rack it shows the
@@ -677,14 +688,14 @@ same engine as the UltimateFX VST3 plugin and The Workshop's UltimateFX.
 
 ## RaQ
 
-RaQ is uFx Audio's outboard EQ rack: four slots, each holding one of twelve EQs. Load it in any insert slot, the rack
+RaQ is Umberfield Audio's outboard EQ rack: four slots, each holding one of twelve EQs. Load it in any insert slot, the rack
 or the master insert from the Load menu ("RaQ"). Its window is the full rack, with the input and output trims and a
 response display. In the rack it shows the four slot choices plus In and Out, with Edit to open the window. Every
 control is saved with the session. It is the same engine as the RaQ VST3 plugin and The Workshop's RaQ.
 
 ## TheDynamo
 
-TheDynamo is uFx Audio's 23-in-one dynamics unit: tube vari-mu, optical, FET, diode-bridge and VCA compressors,
+TheDynamo is Umberfield Audio's 23-in-one dynamics unit: tube vari-mu, optical, FET, diode-bridge and VCA compressors,
 broadcast limiters, a three-band optical, a twin gate and a transient shaper. Load it in any insert slot, the rack or
 the master insert from the Load menu ("TheDynamo"). Its window is the full faceplate, with the style list, mode keys,
 the knobs for that style and a gain-reduction VU. In the rack it shows In, Thr, Out and Mix, plus Edit to open the
