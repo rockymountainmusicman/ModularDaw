@@ -24,6 +24,7 @@ namespace umbrella
         struct Track { juce::String name; InsertRack* rack; };
         std::function<std::vector<Track>()> tracks;
         std::function<void()> stopTape;
+        std::function<void()> audioSettings;   // TheUmbrella on its own opens them from its panel; in the DAW they are on the console
 
         View (InsertHost& h, juce::AudioDeviceManager& d, DevicePass& p) : host (h), devices (d), io (p)
         {
@@ -33,7 +34,7 @@ namespace umbrella
             for (size_t i = 0; i < makeB.size(); ++i)
             {
                 makeB[i].setClickingTogglesState (true); makeB[i].setRadioGroupId (4); addAndMakeVisible (makeB[i]);
-                makeB[i].onClick = [this, i] { setMake ((Make) i); };
+                makeB[i].onClick = [this, i] { if (makeB[i].getToggleState()) setMake ((Make) i); };   // the one being switched off is told too
             }
             makeB[0].setTooltip ("A NAM: amps, pedals and anything that distorts");
             makeB[1].setTooltip ("An impulse response of a speaker cabinet: 13 seconds, and no training");
@@ -46,8 +47,8 @@ namespace umbrella
             for (auto* b : { &outboardB, &pluginsB }) { b->setClickingTogglesState (true); b->setRadioGroupId (1); addAndMakeVisible (*b); }
             outboardB.setTooltip ("Real gear: out of the interface, through your amp or pedal, and back in");
             pluginsB.setTooltip ("Plugins, NAMs and IRs, played through inside the app");
-            outboardB.onClick = [this] { setFrom (From::outboard); };
-            pluginsB.onClick = [this] { setFrom (From::plugins); };
+            outboardB.onClick = [this] { if (outboardB.getToggleState()) setFrom (From::outboard); };
+            pluginsB.onClick = [this] { if (pluginsB.getToggleState()) setFrom (From::plugins); };
 
             sendC.onChange = [this] { changed(); };
             addChildComponent (sendC);
@@ -84,6 +85,9 @@ namespace umbrella
             copyB.setTooltip ("Copies a track's inserts with their settings. The track itself isn't touched.");
             copyB.onClick = [this] { copyMenu(); };
             addChildComponent (copyB);
+            settingsB.setTooltip ("Your interface, its inputs and outputs, and the buffer size");
+            settingsB.onClick = [this] { if (audioSettings) audioSettings(); };
+            addChildComponent (settingsB);
             rights.setTooltip ("Some amp plugins don't allow captures of them to be made or shared. Check their license.");
             rights.onClick = [this] { refresh(); };
             addChildComponent (rights);
@@ -230,7 +234,7 @@ namespace umbrella
                 { "Amp and cabinet, one mic", 0, true, -20, { "SM57" }, "Output to the amp's input, a mic on its speaker. The NAM will be the amp and the cabinet together." },
                 { "Amp and cabinet, four mics", 0, true, -20, four, "Output to the amp's input, four mics on its speaker. They are lined up for you after the check." },
                 { "Pedal or preamp", 0, true, -20, { "Line" }, "Output to the pedal's input, and its output to your input. A reamp box helps if it sounds thin or too bright." },
-                { "Plugin chain", 0, false, 0, {}, "Load the plugins above, or copy them from a track. Turn off reverb, delay and modulation." },
+                { "Plugin chain", 0, false, 0, {}, edition::umbrella ? "Load the plugins above. Turn off reverb, delay and modulation." : "Load the plugins above, or copy them from a track. Turn off reverb, delay and modulation." },
                 { "Cabinet, one mic", 1, true, -20, { "SM57" }, "Output to a clean power amp, that to the cabinet, a mic on the speaker. Keep it clean and not too loud." },
                 { "Cabinet, four mics", 1, true, -20, four, "Output to a clean power amp, that to the cabinet, four mics on the speaker. Each gets its own IR, and so does the mix." },
                 { "Cabinet or EQ plugin", 1, false, 0, {}, "Load a cabinet or an EQ. Leave out amps and drives: an IR can't hold distortion." },
@@ -404,9 +408,10 @@ namespace umbrella
             for (auto* x : std::initializer_list<juce::Component*> { &sendC, &sendDb }) x->setVisible (out);
             for (auto& m : mics) { m.name.setVisible (out); m.input.setVisible (out); }
             for (auto& b : slots) b.setVisible (! out);
-            copyB.setVisible (! out); rights.setVisible (! out);
+            copyB.setVisible (! out && ! edition::umbrella); settingsB.setVisible (edition::umbrella); rights.setVisible (! out);
             if (out)
             {
+                settingsB.setBounds (l.withHeight (22).removeFromRight (124).translated (0, -6));
                 l.removeFromTop (18); sendC.setBounds (l.removeFromTop (28)); l.removeFromTop (6);
                 l.removeFromTop (18); sendDb.setBounds (l.removeFromTop (24)); l.removeFromTop (6);
                 l.removeFromTop (18);
@@ -421,7 +426,7 @@ namespace umbrella
             {
                 for (auto& b : slots) { b.setBounds (l.removeFromTop (27)); l.removeFromTop (4); }
                 l.removeFromTop (4);
-                copyB.setBounds (l.removeFromTop (28)); l.removeFromTop (6);
+                (edition::umbrella ? settingsB : copyB).setBounds (l.removeFromTop (28)); l.removeFromTop (6);
                 rights.setBounds (l.removeFromTop (24).translated (-3, 0));
             }
             l.removeFromTop (6);
@@ -498,7 +503,7 @@ namespace umbrella
 
         std::array<juce::TextButton, 3> makeB { juce::TextButton ("NAM"), juce::TextButton ("Cabinet IR"), juce::TextButton ("Reverb IR") };
         juce::TextButton templatesB { "Templates..." };
-        juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, copyB { "Copy from a track..." }, mainB, otherB,
+        juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, copyB { "Copy from a track..." }, settingsB { "Audio settings..." }, mainB, otherB,
                          colabB { "Open Google Colab" }, filesB { "Show the files" }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
         struct Mic { juce::ComboBox name, input; juce::Rectangle<int> disc; };
@@ -612,7 +617,7 @@ namespace umbrella
             if (step == Step::listen && isIr())
             {
                 heading (g, r, "Saved"); r.removeFromTop (34);
-                paragraph (g, r.withTrimmedBottom (88), irFile.getFileName() + "\n\nLoad it in any insert slot with Impulse response (IR), or in anything else that takes an IR: 48 kHz, 24-bit, mono."
+                paragraph (g, r.withTrimmedBottom (88), irFile.getFileName() + (edition::umbrella ? "\n\nLoad it in anything that takes an IR: 48 kHz, 24-bit, mono." : "\n\nLoad it in any insert slot with Impulse response (IR), or in anything else that takes an IR: 48 kHz, 24-bit, mono.")
                               + (kept.size() > 1 ? "\n\nEach mic has its own IR beside it, in step with the others." : "")
                               + "\n\nPress Play to hear a dry guitar, and the same through the IR.");
                 guitarLabel (g);
@@ -624,7 +629,7 @@ namespace umbrella
                 g.setColour (look::green); g.setFont (look::title (52.0f));
                 g.drawText (juce::String (result.error * 100.0, result.error < 0.1 ? 2 : 1) + "%", r.removeFromTop (56), juce::Justification::centredLeft);
                 paragraph (g, r, juce::String (result.words()) + ". This is how much of the original the capture misses, on playing it never heard in training. Lower is better.\n\n"
-                                 "Press Play, then switch between the two while it plays. The console is silent meanwhile.");
+                                 "Press Play, then switch between the two while it plays." + (edition::umbrella ? "" : " The console is silent meanwhile."));
                 guitarLabel (g);
                 return;
             }
@@ -1032,7 +1037,7 @@ namespace umbrella
                     message = from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? "Turn on your interface in Audio settings first."
                                                        : deviceReady() ? (kept.empty() ? "Plug the output into your gear and your gear, or a mic on it, into an input. Then Check." : "Move the mics, leave the gear as it was, and Check. These join the " + juce::String (kept.size()) + " on the X-ray.")
                                                                        : "Turn on an input and an output in Audio settings first.")
-                                                     : chain.empty() ? "Load the plugins to capture, or copy them from a track."
+                                                     : chain.empty() ? (edition::umbrella ? "Load the plugins to capture." : "Load the plugins to capture, or copy them from a track.")
                                                      : rights.getToggleState() ? "Ready to check the chain." : "Tick the license box when you know you may capture these plugins.";
                 else message = ray != nullptr && ray->size() > 1 ? "All good. Move a mic and check again, or capture: it plays for " + playTime() + ", and the gear must stay as it is."
                        : from == From::outboard ? "All good. The capture plays for " + playTime() + ". Leave the gear alone while it runs." : juce::String ("All good. Ready to capture.");
