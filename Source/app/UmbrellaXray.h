@@ -154,7 +154,7 @@ namespace umbrella
         {
             const size_t n = size();
             double all = 0;
-            for (size_t i = 0; i < n; ++i) all += gainOf (i, set[i]);
+            for (size_t i = 0; i < n; ++i) if (set[i].on) all += std::pow (10.0, set[i].levelDb / 20.0);   // the loudness match isn't counted: it only brings them to the same scale
             return smooth ([&] (size_t k)
             {
                 double e = 0;

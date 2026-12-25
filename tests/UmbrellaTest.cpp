@@ -367,6 +367,15 @@ static void mics (const Mono& x)
         for (int p = 0; p < XRay::kPoints; ++p) if (XRay::hz (p) >= from && XRay::hz (p) <= to) { s += c[(size_t) p]; ++n; }
         return s / n;
     };
+    {
+        // the same mic twice, one a tenth as loud as it was: matched, and their sum is drawn right on top of them
+        auto quiet = std::make_shared<Layer> (*four[0]);
+        for (auto& v : quiet->audio) v *= 0.1f;
+        const XRay two (x, { four[0], quiet });
+        const std::vector<LayerSetting> s (2);
+        const auto one = two.curve (0, {}), other = two.curve (1, {}), both = two.together (s, true);
+        check (std::abs (one[90] - other[90]) < 0.1 && std::abs (one[90] - both[90]) < 0.1, "however loud they came in, the sum is drawn on their scale: " + juce::String (one[90], 2) + ", " + juce::String (both[90], 2) + " dB");
+    }
     set[1].levelDb = -6; set[3].on = false;
     const auto sum = mix (r, set, true), raw = mix (r, set, false);
     const auto lined = r.together (set, true), before = r.together (set, false);

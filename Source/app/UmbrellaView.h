@@ -829,6 +829,7 @@ namespace umbrella
                 juce::String err;
                 const auto f = ir::save (ir::home(), name, rec, *sweep, make == Make::space, x.get(), set, err);
                 auto s = std::make_shared<Score>();
+                const auto bands = bandsOf (rec, at (ir::kFrom - ir::kStart), rec.size());
                 if (err.isEmpty() && signal != nullptr)
                 {
                     double rate = 0;
@@ -837,10 +838,10 @@ namespace umbrella
                     const float g = (float) (rmsOf (s->original) / std::max (1e-9, rmsOf (s->captured)));   // equally loud
                     for (auto& v : s->captured) v *= g;
                 }
-                return [this, f, s, err]
+                return [this, f, s, err, bands]
                 {
                     if (err.isNotEmpty()) { fail (err); return; }
-                    busy = Busy::no; irFile = f; result = *s; step = Step::listen;
+                    busy = Busy::no; irFile = f; result = *s; report.bands = bands; step = Step::listen;
                     refresh();
                 };
             });
