@@ -256,18 +256,15 @@ namespace umbrella
     // The passage a quick check plays: silence, the blips, chirps, noise and a little playing
     inline constexpr double kQuickFrom = 9.0, kQuickTo = 21.0;
 
-    // `signal` is the test signal, or the piece of it that starts at `start` seconds; `rec` starts when it started
-    // playing and should run on past its end by at least the delay.
-    inline Report analyse (const Mono& signal, const Mono& rec, From from, double start = 0.0)
+    // how loud a recording came back. False: there is nothing in it.
+    inline bool checkLevel (Report& r, const Mono& rec, bool loop, bool whole)
     {
-        Report r;
-        const bool whole = signal.size() == (size_t) kSignalLength && start <= 0.0, loop = from == From::outboard;
         r.peakDb = toDb (peakOf (rec));
         if (r.peakDb < -70.0f)
         {
             r.add (Check::problem, "Level", "Nothing", loop ? "Nothing came back. Check the cables, the output and input you chose, and that the gear is on."
                                                             : "The chain is silent. Check that nothing in it is muted or gated shut.");
-            return r;
+            return false;
         }
 
         // level
@@ -283,6 +280,16 @@ namespace umbrella
             else if (r.peakDb < -12.0f) r.add (Check::note, "Level", v, "A little quiet. -12 to -3 dB is best.");
             else r.add (Check::good, "Level", v, "Loud enough, and no clipping.");
         }
+        return true;
+    }
+
+    // `signal` is the test signal, or the piece of it that starts at `start` seconds; `rec` starts when it started
+    // playing and should run on past its end by at least the delay.
+    inline Report analyse (const Mono& signal, const Mono& rec, From from, double start = 0.0)
+    {
+        Report r;
+        const bool whole = signal.size() == (size_t) kSignalLength && start <= 0.0, loop = from == From::outboard;
+        if (! checkLevel (r, rec, loop, whole)) return r;
 
         // delay: matched over the blips, chirps, noise and first playing (or all there is of it)
         auto piece = [&] (const Mono& v, double a, double b) { const size_t n = v.size(), i = std::min (n, at (a)), j = std::min (n, at (b)); return Mono (v.begin() + (long) i, v.begin() + (long) j); };

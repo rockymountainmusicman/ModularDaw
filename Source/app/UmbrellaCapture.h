@@ -7,7 +7,7 @@
 //                back on one input, or on several mics at once; or plays the finished capture against the original. The console is silent meanwhile.
 //   Package      a capture's folder: the recording, what was captured and how, and the trained .nam once it is there
 //   score        how close a trained .nam is to the recording
-#include "UmbrellaXray.h"
+#include "UmbrellaIr.h"
 
 namespace umbrella
 {

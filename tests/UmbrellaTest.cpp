@@ -375,6 +375,69 @@ static void mics (const Mono& x)
     temp.deleteRecursively();
 }
 
+// ---- a cabinet and a room, as impulse responses ----
+static void impulses()
+{
+    const auto sent = ir::sweep (false);
+    // a speaker of sorts: ringing at 110 Hz and 2.4 kHz
+    Mono cab (3000);
+    for (size_t i = 0; i < cab.size(); ++i) { const float t = (float) i / 48000.0f; cab[i] = 0.5f * std::exp (-t * 90) * std::sin (691.0f * t) + 0.6f * std::exp (-t * 1500) * std::cos (15080.0f * t); }
+    auto play = [&] (const Mono& what, const Mono& h, int late, float over, float bend = 0)
+    {
+        Mono in = what; in.resize (what.size() + at (1.5), 0.0f);
+        if (bend > 0) for (auto& s : in) s += bend * s * s;
+        auto y = ir::convolve (in, h), o = Mono (y.size(), 0.0f);
+        juce::Random rng (4);
+        for (size_t i = 0; i < o.size(); ++i) o[i] = (i >= (size_t) late ? over * y[i - (size_t) late] : 0.0f) + 2.0e-5f * (rng.nextFloat() - 0.5f);
+        return o;
+    };
+    // how far one is from another once both are as loud, over what a speaker plays; the two may start a few samples apart
+    auto apart = [] (const Mono& a, const Mono& b)
+    {
+        Mono pad (64, 0.0f); pad.insert (pad.end(), b.begin(), b.end());
+        const auto m = latency::correlate (a, pad, 0, 128);
+        return 1.0 - (double) m.score * m.score;
+    };
+    const auto r = ir::analyseSweep (sent, play (sent, cab, 700, 0.004f), From::outboard);
+    check (r.usable && std::abs (r.delay - 700) < 20, "a cabinet is swept: " + say (r));
+    const auto h = ir::impulse (r.aligned, sent, false);
+    check (h.sound.size() == (size_t) ir::kCabinet && apart (cab, h.sound) < 0.01, "and its IR is the cabinet: " + juce::String (100 * apart (cab, h.sound), 2) + "% off");
+    const auto bent = ir::analyseSweep (sent, play (sent, cab, 700, 0.004f, 1.2f), From::outboard);
+    check (problem (bent, "Distortion"), "an amp that distorts is refused as an IR: " + say (bent));
+    check (problem (ir::analyseSweep (sent, Mono (sent.size() + 72000, 0.0f), From::outboard), "Level"), "so is silence");
+    Mono hiss (sent.size() + 72000); juce::Random n (8); for (auto& s : hiss) s = 0.2f * (n.nextFloat() - 0.5f);
+    check (problem (ir::analyseSweep (sent, hiss, From::outboard), "Delay"), "and another sound");
+
+    // two mics on it, one further away and upside down
+    Layers two; int first = 0;
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto p = ir::analyseSweep (sent, play (sent, cab, 700 + 35 * i, i == 0 ? 0.004f : -0.003f), From::outboard);
+        if (i == 0) first = p.delay;
+        auto l = std::make_shared<Layer>(); l->name = i == 0 ? "SM57" : "Vin Vet"; l->audio = p.aligned; l->start = ir::kStart; l->late = p.delay - first; l->timed = true;
+        two.push_back (l);
+    }
+    const XRay x (ir::whole (sent), two);
+    check (std::abs (x.lateness (1) - 35) < 0.05 && x.fitOf (1).inverted, "two mics on a cabinet are lined up on the sweep: " + juce::String (x.lateness (1), 2));
+    const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("umbrella-ir", "");
+    juce::String err; double rate = 0;
+    const std::vector<LayerSetting> set (2);
+    const auto f = ir::save (temp, "4x12", mix (x, set, true), sent, false, &x, set, err);
+    const auto g = ir::save (temp, "4x12", mix (x, set, true), sent, false, nullptr, set, err);
+    const auto back = readWav (f, rate);
+    check (err.isEmpty() && rate == kRate && apart (cab, back) < 0.01 && f != g && temp.getNumberOfChildFiles (juce::File::findFiles) == 4, "the mix and each mic are saved as IRs, never over an earlier one");
+    temp.deleteRecursively();
+
+    // a room, two seconds long. It is white up to 24 kHz and the sweep stops at 20, so a sixth of it is out of reach.
+    const auto longer = ir::sweep (true);
+    Mono room (at (2.5)); juce::Random q (6);
+    for (size_t i = 0; i < room.size(); ++i) room[i] = (i == 0 ? 1.0f : 0.12f * (q.nextFloat() - 0.5f) * 2.0f) * std::exp (-(float) i / 14000.0f);
+    const auto s = ir::analyseSweep (longer, play (longer, room, 300, 0.05f), From::outboard);
+    const auto tail = ir::impulse (s.aligned, longer, true);
+    check (s.usable && tail.sound.size() > at (1.2) && tail.sound.size() < at (3.5) && apart (room, tail.sound) < 0.2,
+           "a room comes out whole and no longer than it rings: " + juce::String ((double) tail.sound.size() / kRate, 2) + " s, " + juce::String (100 * apart (room, tail.sound), 1) + "% off (" + say (s) + ")");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -483,6 +546,7 @@ int main()
     }
 
     mics (x);
+    impulses();
 
     // ---- a plugin chain: a NAM into an IR, copied from a track ----
     InsertHost host;
