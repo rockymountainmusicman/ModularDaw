@@ -266,6 +266,9 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         picture (v, "15 IR saved");
         press (v, "Play"); runFor (300);
         check (router.io.active(), "a guitar plays through it");
+        v.setGuitar (View::kPickup + 7);
+        check (waitFor (v, "New capture", 30) && button (v, "Through the IR") != nullptr, "a neck humbucker takes over while it plays");
+        picture (v, "17 IR with a guitar");
         press (v, "Stop"); press (v, "New capture");
         use ("Plugin chain");
         juce::XmlElement n ("Insert"); n.setAttribute ("kind", "NAM"); n.setAttribute ("file", namFile.getFullPathName());
@@ -289,6 +292,17 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         press (v, "Play");
         runFor (300);
         check (router.io.active() && button (v, "Stop") != nullptr, "it plays");
+        v.setGuitar (View::kPickup);
+        check (waitFor (v, "New capture", 60) && button (v, "Through it") != nullptr && router.io.active(), "a bridge single coil plays through the trained capture");
+        picture (v, "18 NAM with a guitar");
+        const auto mine = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("mine", ".wav");
+        writeWav (mine, guitar::play (guitar::pickups()[2]));
+        v.useOwnGuitar (mine);
+        check (waitFor (v, "New capture", 60) && button (v, "Through it") != nullptr && router.io.active(), "and so does a recording of your own");
+        mine.deleteFile();
+        v.setGuitar (View::kPassage);
+        runFor (200);
+        check (button (v, "Original") != nullptr, "and the test passage comes back");
         v.leave();
         check (! router.io.active(), "and closing the window stops it");
     }
@@ -480,6 +494,45 @@ static void impulses()
            "a room comes out whole and no longer than it rings: " + juce::String ((double) tail.sound.size() / kRate, 2) + " s, " + juce::String (100 * apart (room, tail.sound), 1) + "% off (" + say (s) + ")");
 }
 
+// ---- the test guitar ----
+static void guitars (const juce::File& namFile)
+{
+    auto energy = [] (const Mono& v, double hz)   // around one frequency
+    {
+        double re = 0, im = 0;
+        for (size_t i = 0; i < v.size(); ++i) { const double w = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * (double) i / (double) v.size()), p = juce::MathConstants<double>::twoPi * hz * (double) i / kRate; re += w * v[i] * std::cos (p); im += w * v[i] * std::sin (p); }
+        return std::sqrt (re * re + im * im);
+    };
+    {
+        // a pickup a quarter of the way along an open A can't hear its fourth overtone, and one at the bridge can
+        guitar::Pickup quarter { "", "", 648, { 162, 0 }, 0, 0, 5000, 1, 0 }, bridge = quarter; bridge.at = { 38, 0 };
+        Mono a (at (1.0), 0.0f), b = a;
+        guitar::pluck (a, quarter, { 0, 0.9, 1, 0, 0.8 }, 110.0, 0, 1); guitar::pluck (b, bridge, { 0, 0.9, 1, 0, 0.8 }, 110.0, 0, 1);
+        const double q = energy (a, 440.2) / energy (a, 110), r = energy (b, 440.2) / energy (b, 110);
+        check (q < 0.02 && r > 0.3, "a pickup doesn't hear an overtone that stands still above it: " + juce::String (q, 4) + " against " + juce::String (r, 2));
+    }
+    auto bright = [] (const Mono& v) { const auto b = bandsOf (v, 0, v.size()); return (b[5] + b[6]) / 2 - (b[1] + b[2]) / 2; };
+    juce::String said; bool sound = true; std::map<juce::String, float> how;
+    const auto pictures = juce::SystemStats::getEnvironmentVariable ("MDAW_GUITARS", {});
+    std::unique_ptr<nam::DSP> amp; juce::String err;
+    if (pictures.isNotEmpty()) amp = openNam (namFile, err);
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    for (auto& p : guitar::pickups())
+    {
+        const auto v = guitar::play (p);
+        const auto name = juce::String (p.group) + ", " + p.name;
+        how[name] = bright (v);
+        sound &= v.size() == at (guitar::kSeconds) && peakOf (v) < 0.95f && std::abs (toDb (rmsOf (v)) + 24.0f - p.level) < 0.3f;
+        for (float s : v) sound &= std::isfinite (s);
+        said << name << " " << juce::String (how[name], 2) << "; ";
+        if (pictures.isNotEmpty()) { writeWav (juce::File (pictures).getChildFile (name + " - dry.wav"), v); if (amp != nullptr) writeWav (juce::File (pictures).getChildFile (name + " - amp.wav"), through (*amp, v)); }
+    }
+    std::printf ("      all the guitars in %.1f s\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000);
+    check (sound, "every guitar plays, at its own level and without clipping");
+    check (how["Single coil, two pickups, Bridge"] > how["Single coil, two pickups, Neck"] + 0.05f && how["Humbucker, Bridge"] > how["Humbucker, Neck"] + 0.05f && how["Single coil, two pickups, Bridge"] > how["Humbucker, Bridge"],
+           "the bridge is brighter than the neck, and a single coil than a humbucker: " + said);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -589,6 +642,7 @@ int main()
 
     mics (x);
     impulses();
+    guitars (juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
 
     // ---- a plugin chain: a NAM into an IR, copied from a track ----
     InsertHost host;
@@ -671,6 +725,7 @@ int main()
         check (score (junk, x, back).problem.isNotEmpty(), "a broken .nam is explained");
     }
 
+    { double r = 0; check (readWav (temp.getChildFile ("gone.wav"), r).empty(), "a recording that is gone is no trouble"); }
     check (TestSignal::load (temp.getChildFile ("cab.wav")).empty(), "a file that isn't the test signal is refused");
     if (const auto real = juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_SIGNAL", {}); real.isNotEmpty())
     {

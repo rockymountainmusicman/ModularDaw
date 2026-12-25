@@ -8,6 +8,7 @@
 //   Package      a capture's folder: the recording, what was captured and how, and the trained .nam once it is there
 //   score        how close a trained .nam is to the recording
 #include "UmbrellaIr.h"
+#include "UmbrellaGuitar.h"
 
 namespace umbrella
 {

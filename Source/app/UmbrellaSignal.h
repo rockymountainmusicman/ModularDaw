@@ -51,7 +51,9 @@ namespace umbrella
     inline Mono readWav (const juce::File& f, double& rate)
     {
         juce::WavAudioFormat wav;
-        std::unique_ptr<juce::AudioFormatReader> r (wav.createReaderFor (f.createInputStream().release(), true));
+        auto stream = f.createInputStream();
+        if (stream == nullptr) return {};   // moved or deleted
+        std::unique_ptr<juce::AudioFormatReader> r (wav.createReaderFor (stream.release(), true));
         if (r == nullptr || r->lengthInSamples <= 0 || r->lengthInSamples > (int64_t) (600 * 192000)) return {};
         rate = r->sampleRate;
         const int n = (int) r->lengthInSamples, ch = (int) std::max (1u, r->numChannels);
