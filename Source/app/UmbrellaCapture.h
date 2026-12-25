@@ -129,7 +129,37 @@ namespace umbrella
             in = inChannels;
             got.assign (in.size(), Mono (length, 0.0f));
             out = outChannel; out2 = -1;
+            const auto far = elsewhere ? elsewhere (outChannel) : Elsewhere {};
+            split = far.on; rolling = far.rolling;
+            lead = (long long) (0.25 * rate); early = (long long) (0.01 * rate);
+            origin = kNoTime; sent = heard = kNoTime; broken = false;
             begin (recording);
+        }
+
+        // In a plugin, the signal can leave from another place than where it is recorded: a second TheUmbrella in the DAW,
+        // which calls send() from its own track, and so from its own thread. While the song plays, both go by its position,
+        // because a DAW may work one track out ahead of another; while it doesn't, by counting from the first block sent.
+        // Asked for as a pass begins: whether this output is such a place, and whether the song is playing.
+        struct Elsewhere { bool on = false, rolling = false; };
+        std::function<Elsewhere (int out)> elsewhere;
+        static constexpr long long kNoTime = std::numeric_limits<long long>::min();
+        bool lostTheSong() const { return broken.load(); }   // it stopped, started or jumped in the middle of a pass
+
+        // audio thread of the other one: true if it has written the block. `song`: the position in samples, or kNoTime when it isn't playing
+        bool send (float* const* outs, int numOut, int n, long long song)
+        {
+            const Inside here (inside);
+            if (mode.load() != recording || ! split) return false;
+            if (follow (sent, n, song))
+            {
+                if (origin.load() == kNoTime) origin = sent + (rolling ? lead : 0);
+                const long long from = sent - origin.load();
+                for (int c = 0; c < numOut; ++c) if (outs[c] != nullptr)
+                    for (int i = 0; i < n; ++i) { const long long k = from + i; outs[c][i] = k >= 0 && k < (long long) a.size() ? a[(size_t) k] : 0.0f; }
+                sent += n;
+            }
+            else for (int c = 0; c < numOut; ++c) if (outs[c] != nullptr) std::memset (outs[c], 0, sizeof (float) * (size_t) n);
+            return true;
         }
 
         // plays two versions of the same passage round and round, one at a time (choose())
@@ -157,10 +187,11 @@ namespace umbrella
         void stop()
         {
             mode = idle;
-            while (inside.load()) juce::Thread::sleep (1);
+            while (inside.load() > 0) juce::Thread::sleep (1);
         }
 
         bool active() const { return mode.load() != idle; }
+        int output() const { return out.load(); }
         bool isRecording() const { return mode.load() == recording; }
         bool finished() const { return done.load(); }
         double progress() const { return length == 0 ? 0.0 : std::min (1.0, (double) pos.load() / (double) length); }
@@ -172,11 +203,12 @@ namespace umbrella
         std::vector<Mono> results() const { std::vector<Mono> v; for (auto& g : got) v.push_back (resample (g, rate, kRate)); return v; }
 
         // ---- audio thread: true if it has taken the block ----
-        bool process (const float* const* ins, int numIn, float* const* outs, int numOut, int n)
+        bool process (const float* const* ins, int numIn, float* const* outs, int numOut, int n, long long song = kNoTime)
         {
-            inside = true;
+            const Inside here (inside);
             const int m = mode.load();
-            if (m == idle) { inside = false; return false; }
+            if (m == idle) return false;
+            if (m == recording && split) { hear (ins, numIn, n, song); for (int c = 0; c < numOut; ++c) if (outs[c] != nullptr) std::memset (outs[c], 0, sizeof (float) * (size_t) n); return true; }
             for (int c = 0; c < numOut; ++c) if (outs[c] != nullptr) std::memset (outs[c], 0, sizeof (float) * (size_t) n);
             size_t p = pos.load();
             float* o1 = out >= 0 && out < numOut ? outs[out] : nullptr;
@@ -209,19 +241,57 @@ namespace umbrella
                 }
             }
             pos = p;
-            inside = false;
             return true;
         }
 
     private:
         enum Mode { idle, recording, playing };
+        struct Inside   // stop() waits until nobody is; there can be two, each on a thread of its own
+        {
+            explicit Inside (std::atomic<int>& c) : count (c) { ++count; }
+            ~Inside() { --count; }
+            std::atomic<int>& count;
+        };
+
+        // keeps one end's place, `mine`: by the song while it plays, by itself if not. False when it can't go on.
+        bool follow (long long& mine, int, long long song)
+        {
+            if (broken.load()) return false;
+            if (rolling != (song != kNoTime)) { broken = true; return false; }
+            if (mine == kNoTime) { mine = rolling ? song : 0; return true; }
+            if (rolling && std::abs (song - mine) > 2) { broken = true; return false; }   // some DAWs are a sample off now and then
+            return true;
+        }
+        void hear (const float* const* ins, int numIn, int n, long long song)
+        {
+            if (! rolling && origin.load() == kNoTime) return;   // nothing has been sent yet
+            if (! follow (heard, n, song)) return;
+            const long long zero = origin.load();
+            const long long from = zero == kNoTime ? 0 : heard - zero + early;   // a little before the start: this end may be the one that is ahead
+            heard += n;
+            if (zero == kNoTime) return;
+            float top = peak.load();
+            for (size_t k = 0; k < in.size(); ++k)
+                if (const float* x = in[k] >= 0 && in[k] < numIn ? ins[in[k]] : nullptr; x != nullptr)
+                    for (int i = 0; i < n; ++i) if (const long long at = from + i; at >= 0 && at < (long long) length) { got[k][(size_t) at] = x[i]; top = std::max (top, std::abs (x[i])); }
+            peak = top;
+            const auto p = (size_t) juce::jlimit (0LL, (long long) length, from + n);
+            pos = p;
+            if (p >= length) { done = true; mode = idle; }
+        }
+        bool split = false, rolling = false;
+        long long lead = 0, early = 0, sent = kNoTime, heard = kNoTime;   // each of the last two belongs to one end's thread
+        std::atomic<long long> origin { kNoTime };
+        std::atomic<bool> broken { false };
         void begin (Mode m, size_t from = 0) { pos = from; done = false; peak = 0.0f; mode = m; }
         std::atomic<int> mode { idle };
-        std::atomic<bool> inside { false }, done { false }, second { false };
+        std::atomic<int> inside { 0 };
+        std::atomic<bool> done { false }, second { false };
         std::atomic<size_t> pos { 0 };
         std::atomic<float> peak { 0.0f };
         double rate = kRate;
-        int out = 0, out2 = -1;
+        std::atomic<int> out { 0 };
+        int out2 = -1;
         std::vector<int> in;
         float blend = 0.0f;
         size_t length = 0;

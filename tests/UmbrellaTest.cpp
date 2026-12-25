@@ -73,10 +73,10 @@ struct PretendDevice final : juce::AudioIODevice, juce::Thread
     ~PretendDevice() override { close(); }
     juce::StringArray getOutputChannelNames() override { return { "Out 1", "Out 2", "Out 3", "Out 4" }; }
     juce::StringArray getInputChannelNames() override { return { "In 1", "In 2", "In 3", "In 4" }; }
-    juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
+    juce::Array<double> getAvailableSampleRates() override { return { 44100.0, 48000.0 }; }
     juce::Array<int> getAvailableBufferSizes() override { return { 256 }; }
     int getDefaultBufferSize() override { return 256; }
-    juce::String open (const juce::BigInteger&, const juce::BigInteger&, double, int) override { opened = true; return {}; }
+    juce::String open (const juce::BigInteger&, const juce::BigInteger&, double r, int) override { rate = r > 0 ? r : 48000.0; opened = true; return {}; }
     void close() override { stop(); opened = false; }
     bool isOpen() override { return opened; }
     void start (juce::AudioIODeviceCallback* c) override { stop(); cb = c; c->audioDeviceAboutToStart (this); startThread(); }
@@ -84,7 +84,7 @@ struct PretendDevice final : juce::AudioIODevice, juce::Thread
     bool isPlaying() override { return isThreadRunning(); }
     juce::String getLastError() override { return {}; }
     int getCurrentBufferSizeSamples() override { return 256; }
-    double getCurrentSampleRate() override { return 48000.0; }
+    double getCurrentSampleRate() override { return rate; }
     int getCurrentBitDepth() override { return 24; }
     juce::BigInteger getActiveOutputChannels() const override { return juce::BigInteger (15); }
     juce::BigInteger getActiveInputChannels() const override { return juce::BigInteger (15); }
@@ -122,6 +122,7 @@ struct PretendDevice final : juce::AudioIODevice, juce::Thread
         }
     }
     std::atomic<float> gain { 40.0f };
+    double rate = 48000.0;
     static constexpr std::array<size_t, 8> kRing { 0, 14, 40, 75, 96, 70, 37, 12 };   // how much later each spot hears it
     std::array<std::atomic<int>, 2> spots { -1, -1 };
     juce::AudioIODeviceCallback* cb = nullptr;
@@ -232,6 +233,30 @@ static void panel (const juce::File& signal, const juce::File& namFile)
             only ("Plugin chain", { "Outboard" }); only ("Outboard", { "Plugin chain" });
             only ("Cabinet IR", { "NAM", "Reverb IR" }); only ("NAM", { "Cabinet IR", "Reverb IR" });
         }
+        {
+            // the interface at another rate: a NAM is warned about, an IR isn't, and nothing starts by itself
+            auto at441 = [&] { auto s = devices.getAudioDeviceSetup(); s.sampleRate = 44100; devices.setAudioDeviceSetup (s, true); runFor (200); };
+            at441();
+            press (v, "Check"); runFor (300);
+            check (! router.io.active() && button (v, "Go on anyway") != nullptr && devices.getCurrentAudioDevice()->getCurrentSampleRate() == 44100.0, "at 44.1 kHz it warns before a NAM's check, and doesn't start");
+            picture (v, "1b not at 48 kHz");
+            check (press (v, "Go on anyway"), "with a way to go on");
+            check (waitFor (v, "Capture", 30), "it can go on at that rate, if asked to");
+            press (v, "Check again"); check (waitFor (v, "Capture", 30), "and doesn't ask again");
+            devices.setAudioDeviceSetup ([&] { auto s = devices.getAudioDeviceSetup(); s.sampleRate = 48000; return s; }(), true); runFor (200);
+            check (waitFor (v, "Check", 5), "a new rate means a new check");
+            at441();
+            press (v, "Check"); check (press (v, "Set to 48 kHz") || button (v, "Go on anyway") != nullptr, "or to change it");
+            if (devices.getCurrentAudioDevice()->getCurrentSampleRate() != 48000.0) v.setRate();   // built as Modular DAW, it leaves the rate to Settings
+            check (devices.getCurrentAudioDevice()->getCurrentSampleRate() == 48000.0 && waitFor (v, "Check", 5) && ! router.io.active(), "or it sets the interface to 48 kHz, and waits for Check");
+            auto* amp = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice()); amp->gain = 0.5f;
+            v.setMake (View::Make::cabinet); at441(); press (v, "Check");
+            check (waitFor (v, "Capture", 30), "an IR's check just starts");
+            if (auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice())) d->gain = 40.0f;
+            v.setMake (View::Make::nam);
+            devices.setAudioDeviceSetup ([&] { auto s = devices.getAudioDeviceSetup(); s.sampleRate = 48000; return s; }(), true); runFor (200);
+            waitFor (v, "Check", 5);
+        }
         picture (v, "1 source");
         press (v, "Check");
         check (waitFor (v, "Capture", 30), "the check passes");
@@ -242,7 +267,7 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         check (waitFor (v, "Load the .nam", 90), "the capture is made and saved");
         picture (v, "4 train");
         const auto all = Package::all();
-        check (all.size() == 1 && all[0].notebook().existsAsFile() && all[0].notes().loadFileAsString().contains ("\"delayRemoved\": 60"), "with its notebook, its notes and the delay taken out");
+        check (all.size() == 1 && all[0].notebook().loadFileAsString().contains ("capture_name = \\\"" + all[0].name() + "\\\"") && ! juce::JSON::parse (all[0].notebook()).isVoid() && all[0].notes().loadFileAsString().contains ("\"delayRemoved\": 60"), "with its notebook, its notes and the delay taken out");
         press (v, "New capture");
         check (waitFor (v, "Check", 5), "and it is ready for another");
         if (auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice())) d->gain = 0.0f;
