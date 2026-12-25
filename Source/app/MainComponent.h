@@ -28,6 +28,7 @@
 #include "WaveEditor.h"
 #include "RenderTracksDialog.h"
 #include "LunchboxView.h"
+#include "PerfMonitor.h"
 #include "Link.h"
 #include "SongClock.h"
 #include "Welcome.h"
@@ -682,7 +683,16 @@ public:
         zoomLabel.setJustificationType (juce::Justification::centred);
         zoomLabel.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
         for (auto* c : { (juce::Component*) &zoomOut, (juce::Component*) &zoomLabel, (juce::Component*) &zoomIn }) addAndMakeVisible (*c);
-        juce::MessageManager::callAsync ([this] { setZoom (loadZoom()); });
+        juce::MessageManager::callAsync ([this]
+        {   // the zoom is the whole app's: a desk shows it and leaves it alone
+            if (deskMode())
+            {
+                zoom = juce::Desktop::getInstance().getGlobalScaleFactor();
+                zoomLabel.setText (juce::String (juce::roundToInt (zoom * 100.0f)) + "%", juce::dontSendNotification);
+                for (auto* b : { &zoomOut, &zoomIn }) b->setTooltip ("The size of every window is set on the main desk (Ctrl + and Ctrl - there)");
+            }
+            else setZoom (loadZoom());
+        });
         for (auto* b : { &settings, &addSection }) addAndMakeVisible (*b);
         for (auto* l : { &status, &brand }) { l->setColour (juce::Label::textColourId, juce::Colour (0xffb8bec6)); addAndMakeVisible (*l); }
         brand.setText (juce::String (edition::name()) + "  by uFx Audio", juce::dontSendNotification);
@@ -710,6 +720,13 @@ public:
                                       : "Desks: more consoles on this transport, each feeding this desk's mix (A: windows in this app, B: linked apps)");
         desksB.onClick = [this] { if (deskMode()) info ("Desks", "This is a linked desk. Open and close desks, and use the safety switches, on the host desk."); else desksMenu(); };
         addAndMakeVisible (desksB);
+        addChildComponent (inUseMark);
+        if (linkHost == nullptr)   // once in each app: the main desk, or a linked app desk
+        {
+            perf::monitor().named (0, linkSlot >= 0 ? "linked app desk " + juce::String (linkSlot + 2) : "this app's own desk");
+            juce::Desktop::getInstance().addGlobalMouseListener (&clickLog);
+            juce::Desktop::getInstance().addFocusChangeListener (&focusGuard);
+        }
         keyState.addListener (this);
         startTimerHz (30);
         masterInsert = std::make_unique<MasterInsert> (*console.masterRack, inserts);
@@ -753,6 +770,8 @@ public:
 
     ~MainComponent() override
     {
+        if (linkHost == nullptr)   // while every desk is still open, so the report lists them
+            writePerfReport (perfFolder().getChildFile (linkSlot >= 0 ? "Last run, linked app desk.txt" : "Last run.txt"));
         if (! deskMode()) closeAllDesks();
         if (linkSlot >= 0)
         {
@@ -765,6 +784,12 @@ public:
             saveDeviceState();
             saveLayout();
         }
+        if (linkHost == nullptr)
+        {
+            juce::Desktop::getInstance().removeGlobalMouseListener (&clickLog);
+            juce::Desktop::getInstance().removeFocusChangeListener (&focusGuard);
+        }
+        if (inUsePtr() == this) inUsePtr() = nullptr;
         masterFader.setLookAndFeel (nullptr);
         history.onRestored = nullptr;
         loupe.setPower (0);
@@ -780,6 +805,7 @@ public:
 
     bool keyPressed (const juce::KeyPress& k) override
     {
+        perf::monitor().event (perfSlot, "key " + k.getTextDescription() + (isInUse() ? "" : "   (this desk was not the one in use)"));
         if (k.getModifiers().isCommandDown())
         {
             if (undoKey (k)) return true;
@@ -841,6 +867,7 @@ public:
         addSection.setBounds (head.removeFromLeft (110));
         head.removeFromLeft (4);
         desksB.setBounds (head.removeFromLeft (64));
+        if (inUseMark.isVisible()) { head.removeFromLeft (4); inUseMark.setBounds (head.removeFromLeft (64)); }
         head.removeFromLeft (12);
         zoomOut.setBounds (head.removeFromLeft (38));
         zoomLabel.setBounds (head.removeFromLeft (52));
@@ -981,6 +1008,8 @@ private:
         }
         if (recent.getNumItems() > 0) { recent.addSeparator(); recent.addItem ("Clear the list", [] { recentFile().deleteFile(); }); }
         m.addItem ("Welcome screen (new, open, recent, settings)", [this] { showWelcome(); });
+        m.addItem ("Save performance report (for lag or freezing)...", [this] { savePerfReport(); });
+        m.addItem ("Start the performance figures over", [this] { perf::monitor().reset(); flash ("Performance figures start over from now"); });
         m.addItem ("New project", [this] { askNewProject(); });
         m.addItem ("Open...    Ctrl O", [this] { openSession(); });
         m.addSubMenu ("Open recent", recent, recent.getNumItems() > 0);
@@ -2090,18 +2119,20 @@ private:
         }
         return x;
     }
+    // a desk keeps its own layout, so arranging a desk never moves the main desk's windows next time
+    juce::File ownLayoutFile() const { return deskMode() ? layoutFile().getSiblingFile ("layout-desk.xml") : layoutFile(); }
     void saveLayout()
     {
         if (reelModule.frame == nullptr) return;
-        layoutFile().getParentDirectory().createDirectory();
-        layoutXml()->writeTo (layoutFile());
+        ownLayoutFile().getParentDirectory().createDirectory();
+        layoutXml()->writeTo (ownLayoutFile());
     }
     // layouts saved before version 2 could leave a module a sliver or the main output across a whole row: they start
     // over from the default layout once
     static constexpr int kLayoutVersion = 2;
     void loadLayout()
     {
-        auto x = juce::XmlDocument::parse (layoutFile());
+        auto x = juce::XmlDocument::parse (ownLayoutFile());
         if (x != nullptr && x->getIntAttribute ("version") >= kLayoutVersion) { readLayout (*x); return; }
         for (auto* m : allModules()) { m->shown = true; m->docked = true; }
     }
@@ -2240,13 +2271,16 @@ private:
     bool floating = false;
     void floatWindows (bool force = false)
     {
-        const bool front = juce::Process::isForegroundProcess();
+        // with more desks open only the desk in use floats its windows: the others' never cover it
+        const bool appFront = juce::Process::isForegroundProcess();
+        const bool front = appFront && isInUse();
         if (front == floating && ! force) return;
         floating = front;
+        const bool sink = ! appFront;
         for (juce::DocumentWindow* w : { (juce::DocumentWindow*) rackModule.window.get(), (juce::DocumentWindow*) reelModule.window.get(), (juce::DocumentWindow*) mainModule.window.get(), (juce::DocumentWindow*) consoleModule.window.get(), busCompWindow.get(), (juce::DocumentWindow*) keysWindow.get(), (juce::DocumentWindow*) waveWindow.get() })
-            if (w != nullptr) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
-        for (auto& [id, w] : editors) { w->setAlwaysOnTop (front); if (! front) InsertHost::sinkWindow (*w); }
-        if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (true);   // asked for: it always floats
+            if (w != nullptr) { w->setAlwaysOnTop (front); if (sink) InsertHost::sinkWindow (*w); }
+        for (auto& [id, w] : editors) { w->setAlwaysOnTop (front); if (sink) InsertHost::sinkWindow (*w); }
+        if (transportWindow != nullptr) transportWindow->setAlwaysOnTop (appFront ? isInUse() : true);   // asked for: it floats (over the other desks, the one in use's)
         inserts.setFloatOnTop (front);
     }
 
@@ -2498,7 +2532,7 @@ private:
 
     void handleNoteOn (juce::MidiKeyboardState*, int ch, int note, float vel) override { console.midiIn (juce::MidiMessage::noteOn (ch, note, vel)); }
     void handleNoteOff (juce::MidiKeyboardState*, int ch, int note, float vel) override { console.midiIn (juce::MidiMessage::noteOff (ch, note, vel)); }
-    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override { console.midiIn (m); forwardMidi (m); }
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override { forwardMidi (m); }   // the desk in use plays
 
     // turns on every MIDI input (a keyboard plugged in later is picked up by the timer)
     // the ones turned off in Session settings stay off; a device never seen before turns on unless that is switched off
@@ -3482,7 +3516,21 @@ private:
     {
         // a block that crosses the loop end runs in two parts, so the jump back is on the exact sample
         if (probe.active()) { probe.process (in, numIn, out, numOut, n); return; }   // loopback calibration has the interface
+        // the performance report: the whole block, and this desk's own share after the other desks rendered
+        struct BlockTimed
+        {
+            bool on; double sr; int n; juce::int64 t0 = juce::Time::getHighResolutionTicks(), own = 0;
+            ~BlockTimed()
+            {
+                if (! on) return;
+                const auto t1 = juce::Time::getHighResolutionTicks();
+                const double budget = 800.0 * n / std::max (1.0, sr);
+                perf::monitor().block.add (juce::Time::highResolutionTicksToSeconds (t1 - t0) * 1000.0, budget);
+                perf::monitor().desk (0).audio.add (juce::Time::highResolutionTicksToSeconds (t1 - own) * 1000.0, budget);
+            }
+        } blockTimed { ! deskMode(), console.deck.transport.sampleRate.load(), n };
         if (! deskMode()) runDesks (in, numIn, n);   // linked desks first, into their returns on this mix
+        blockTimed.own = juce::Time::getHighResolutionTicks();
         auto& t = console.deck.transport;
         std::array<const float*, 64> ins {};
         std::array<float*, 64> outs {};
@@ -3565,9 +3613,30 @@ private:
 
     void audioDeviceStopped() override {}
 
+    // when the last tick ran, to see the gaps a busy message thread leaves
+    double lastTickAt = 0;
+    juce::uint32 lastFreezeReport = 0; uint64_t freezesSeen = 0;
     void timerCallback() override
     {
-        if (++midiScan % 60 == 0) { if (! deskMode()) enableMidiInputs(); autoSaveTick(); }
+        auto& pd = perf::monitor().desk (perfSlot);
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        if (lastTickAt > 0) pd.gap.add (now - lastTickAt, 100.0);
+        lastTickAt = now;
+        perf::Monitor::Timed timed (pd.timer, 10.0);
+        if (++midiScan % 60 == 0)
+        {
+            if (! deskMode())
+            {
+                const double t0 = juce::Time::getMillisecondCounterHiRes();
+                enableMidiInputs();
+                if (const double ms = juce::Time::getMillisecondCounterHiRes() - t0; ms > 5.0) perf::monitor().event (perfSlot, "looking for MIDI devices took " + juce::String (ms, 1) + " ms");
+                autoPerfReport();
+            }
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto savedBefore = lastSave;
+            autoSaveTick();
+            if (lastSave != savedBefore) perf::monitor().event (perfSlot, "auto save took " + juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 1) + " ms");
+        }
         floatWindows();
         console.engine.collectGarbage();
         console.deck.collect();
@@ -3603,7 +3672,8 @@ private:
         else
             s << "No audio device   ";
         s << console.totalChannels() << " channels in " << (int) console.sections.size() << ((int) console.sections.size() == 1 ? " section" : " sections") << "   latency "
-          << console.engine.latency() << " samples   CPU " << juce::String (100.0 * deviceManager.getCpuUsage(), 1) << "%";
+          << console.engine.latency() << " samples   CPU " << juce::String (100.0 * interfaceCpu(), 1) << "%" << (deskMode() ? " (the shared interface)" : "");
+        if (const double c = interfaceCpu(); c > 0.8) s << "  - near the limit";
         if (statusNote.isNotEmpty() && juce::Time::getMillisecondCounter() < noteUntil) s << "      " << statusNote;
         status.setText (s, juce::dontSendNotification);
     }
@@ -3640,6 +3710,8 @@ private:
 
     void setZoom (float z)
     {
+        if (deskMode()) { flash ("The size of every window is set on the main desk, so this desk does not change the others"); return; }
+        perf::monitor().event (perfSlot, "zoom " + juce::String (juce::roundToInt (z * 100.0f)) + "%");
         zoom = juce::jlimit (0.7f, 2.0f, std::round (z * 10.0f) / 10.0f);
         juce::Desktop::getInstance().setGlobalScaleFactor (zoom);
         zoomLabel.setText (juce::String (juce::roundToInt (zoom * 100.0f)) + "%", juce::dontSendNotification);
@@ -3661,6 +3733,128 @@ private:
             stateFile().getParentDirectory().createDirectory();
             xml->writeTo (stateFile());
         }
+    }
+
+    // ---- the desk in use, and the performance report ----
+    bool isInUse() { auto* p = inUsePtr(); return p == nullptr ? linkHost == nullptr : p == this; }
+
+    // a small lit lamp by Desks on every desk, while there is more than one: lit on the desk the keyboard goes to
+    struct InUseMark final : juce::Component
+    {
+        bool lit = false;
+        InUseMark() { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (1.0f, 5.0f);
+            g.setColour (juce::Colour (lit ? 0xff3a2a10 : 0xff222427));
+            g.fillRoundedRectangle (r, 4.0f);
+            auto lamp = r.removeFromLeft (r.getHeight()).reduced (r.getHeight() * 0.28f);
+            if (lit) { g.setColour (juce::Colour (0x66ffb040)); g.fillEllipse (lamp.expanded (2.5f)); }
+            g.setColour (juce::Colour (lit ? 0xffffb040 : 0xff4a4d52));
+            g.fillEllipse (lamp);
+            g.setColour (juce::Colour (lit ? 0xffffd9a0 : 0xff7d828a));
+            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            g.drawText ("IN USE", r, juce::Justification::centred);
+        }
+    } inUseMark;
+
+    // the host notes every click, with the window it landed in and the desk that window belongs to
+    struct ClickLog final : juce::MouseListener
+    {
+        MainComponent& main;
+        explicit ClickLog (MainComponent& m) : main (m) {}
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            auto* top = e.eventComponent != nullptr ? e.eventComponent->getTopLevelComponent() : nullptr;
+            int slot = -1;
+            if (main.ownsWindow (top)) slot = 0;
+            for (int k = 0; k < desklink::kMaxDesks && slot < 0; ++k)
+                if (auto& d = main.deskList[(size_t) k]; d != nullptr && d->main != nullptr && d->main->ownsWindow (top)) slot = k + 1;
+            juce::String what = "click";
+            if (auto* c = e.eventComponent)
+            {
+                if (auto* b = dynamic_cast<juce::Button*> (c)) what << " on button \"" << b->getButtonText() << "\"";
+                else if (dynamic_cast<juce::Slider*> (c) != nullptr) what << " on a knob or fader";
+                else if (c->getName().isNotEmpty()) what << " on " << c->getName();
+            }
+            if (top != nullptr) what << " in window \"" << top->getName() << "\"";
+            if (slot < 0) what << " (a dialog or plugin window)";
+            perf::monitor().event (std::max (0, slot), what);
+        }
+    } clickLog { *this };
+
+    // a clicked button keeps no keyboard focus: otherwise the space bar presses that button again (Rec, Mute, a
+    // Desks item) instead of Play and Stop, the "sticky command" - the keys go back to the desk the button is on
+    struct FocusGuard final : juce::FocusChangeListener
+    {
+        void globalFocusChanged (juce::Component* c) override
+        {
+            auto* b = dynamic_cast<juce::Button*> (c);
+            if (b == nullptr) return;
+            b->setWantsKeyboardFocus (false);
+            juce::Component::SafePointer<juce::Component> safe (b);
+            juce::MessageManager::callAsync ([safe]
+            {
+                if (safe == nullptr || ! safe->hasKeyboardFocus (false)) return;
+                if (auto* m = safe->findParentComponentOfClass<MainComponent>()) m->grabKeyboardFocus();
+                else safe->giveAwayKeyboardFocus();
+            });
+        }
+    } focusGuard;
+
+    static juce::File perfFolder() { return edition::documents().getChildFile ("Performance reports"); }
+
+    juce::String perfExtra()
+    {
+        juce::String s;
+        if (auto* d = deviceManager.getCurrentAudioDevice())
+            s << "Interface: " << d->getTypeName() << ", " << d->getName() << ", " << juce::String (d->getCurrentSampleRate() / 1000.0, 1) << " kHz, "
+              << d->getCurrentBufferSizeSamples() << " samples (" << juce::String (1000.0 * d->getCurrentBufferSizeSamples() / std::max (1.0, d->getCurrentSampleRate()), 2)
+              << " ms a block), " << d->getActiveInputChannels().countNumberOfSetBits() << " inputs on\n";
+        else s << "Interface: none\n";
+        s << "Audio load now: " << juce::String (100.0 * deviceManager.getCpuUsage(), 1) << "%\n";
+        s << "App: " << edition::title() << " " << juce::JUCEApplication::getInstance()->getApplicationVersion() << "\n";
+        s << "This desk: " << console.totalChannels() << " channels, " << (int) console.instruments.size() << " instrument tracks\n";
+        int open = 0;
+        for (int k = 0; k < desklink::kMaxDesks; ++k)
+            if (auto& d = deskList[(size_t) k])
+            {
+                ++open;
+                s << "Desk " << (k + 2) << ": " << d->name << (d->inApp ? " (window in this app" : " (linked app") ;
+                if (d->main != nullptr) s << ", " << d->main->console.totalChannels() << " channels";
+                s << ", return " << (d->ret->cut.load() ? "cut" : "on") << ")\n";
+            }
+        s << open << " more desks open. Keyboard and MIDI go to: " << (inUseDesk.load() < 0 ? juce::String ("the main desk") : "desk " + juce::String (inUseDesk.load() + 2)) << "\n";
+        return s;
+    }
+
+    bool writePerfReport (const juce::File& f)
+    {
+        f.getParentDirectory().createDirectory();
+        return f.replaceWithText (perf::monitor().report (perfExtra()));
+    }
+
+    void savePerfReport()
+    {
+        if (deskMode() && linkHost != nullptr) { linkHost->savePerfReport(); return; }   // one report covers every desk in this app
+        const auto f = perfFolder().getChildFile ("Performance " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".txt");
+        if (! writePerfReport (f)) { info ("Performance report", "Could not write " + f.getFullPathName()); return; }
+        f.revealToUser();
+        info ("Performance report", "Saved as\n" + f.getFullPathName() + "\n\nIt is a short text file: send it over and it shows where the time went, "
+              "desk by desk, and every click, key and transport command with the desk that took it.");
+    }
+
+    // a freeze over a second writes a report by itself (at most one a minute), so nothing has to be remembered
+    void autoPerfReport()
+    {
+        const auto n = perf::monitor().freeze1000.load();
+        if (n == freezesSeen) return;
+        freezesSeen = n;
+        const auto now = juce::Time::getMillisecondCounter();
+        if (lastFreezeReport != 0 && now - lastFreezeReport < 60000u) return;
+        lastFreezeReport = now;
+        writePerfReport (perfFolder().getChildFile ("After a freeze " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".txt"));
+        flash ("The screen froze for over a second: a performance report was saved in Documents > " + juce::String (edition::name()) + " > Performance reports");
     }
 
 #include "LinkDesks.inc"

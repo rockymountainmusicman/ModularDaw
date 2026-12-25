@@ -58,8 +58,10 @@ public:
     }
 
     // host, message thread: a transport key pressed on a desk
-    void linkCommand (int cmd)
+    void linkCommand (int cmd, int fromDesk = -1)
     {
+        static const char* names[] = { "none", "play", "stop", "record", "to zero" };
+        perf::monitor().event (fromDesk + 1, juce::String ("transport: ") + names[juce::jlimit (0, 4, cmd)] + " (shared with every desk)");
         switch (cmd)
         {
             case desklink::play:   console.deck.play(); break;
@@ -105,7 +107,7 @@ private:
     // a transport key on this app: a desk sends it to its host
     void tapeCommand (int cmd)
     {
-        if (linkHost != nullptr) { linkHost->linkCommand (cmd); return; }
+        if (linkHost != nullptr) { linkHost->linkCommand (cmd, perfSlot - 1); return; }
         if (linkSlot >= 0) { if (auto* s = mySlot()) s->command = cmd; return; }
         linkCommand (cmd);
     }
@@ -206,6 +208,9 @@ private:
         if (sh == nullptr || s == nullptr) return;
         s->armed = anyArmed();
         s->latency = console.engine.latency();
+        s->front = juce::Process::isForegroundProcess();
+        setInUseMark (s->inUse.load());
+        sharedCpu = sh->hostCpu.load();
         if (s->prepareSeq.load() > s->preparedSeq.load()) { const auto want = s->prepareSeq.load(); linkPrepareRecord(); s->preparedSeq = want; }
         if (s->quit.load())
         {
@@ -288,13 +293,17 @@ private:
     // A: a desk window in this app
     void openDeskWindow (int model)
     {
+        if (! cpuRoomFor ([this, model] { openDeskWindow (model); })) return;
         const int k = freeDesk();
         if (k < 0) { info ("Desks", "All " + juce::String (desklink::kMaxDesks) + " desks are in use."); return; }
         auto d = std::make_unique<Desk>();
         d->model = model;
         d->name = "Desk " + juce::String (k + 2) + ": " + modelName (model);
         auto* main = new MainComponent (this, -1);
+        main->perfSlot = k + 1;
         main->setDeskModel (model);
+        perf::monitor().named (k + 1, d->name + ", window in this app");
+        perf::monitor().event (k + 1, "desk opened: " + d->name + " (window in this app)");
         repointPlayHead();
         if (auto* dev = deviceManager.getCurrentAudioDevice()) main->linkPrepare (dev->getCurrentSampleRate(), dev->getCurrentBufferSizeSamples());
         else main->linkPrepare (console.deck.transport.sampleRate.load(), 512);
@@ -311,6 +320,7 @@ private:
     // B: a linked copy of the app
     void openDeskApp (int model)
     {
+        if (! cpuRoomFor ([this, model] { openDeskApp (model); })) return;
         const int k = freeDesk();
         if (k < 0) { info ("Desks", "All " + juce::String (desklink::kMaxDesks) + " desks are in use."); return; }
         if (linkShared.load() == nullptr)
@@ -343,6 +353,8 @@ private:
         d->model = model; d->inApp = false; d->slot = slot;
         d->name = "Desk " + juce::String (k + 2) + ": " + modelName (model);
         d->beatAt = juce::Time::getMillisecondCounter();
+        perf::monitor().named (k + 1, d->name + ", linked app");
+        perf::monitor().event (k + 1, "desk opened: " + d->name + " (linked app)");
         addReturn (*d);
         deskRet[(size_t) k] = d->ret.get();
         deskSlot[(size_t) k] = slot;
@@ -364,6 +376,9 @@ private:
     {
         if (k < 0 || k >= desklink::kMaxDesks || deskList[(size_t) k] == nullptr) return;
         auto& d = *deskList[(size_t) k];
+        perf::monitor().event (k + 1, "desk closed: " + d.name);
+        if (inUseDesk.load() == k) inUseDesk = -1;
+        if (d.main != nullptr && inUsePtr() == d.main) inUsePtr() = this;
         if (d.main != nullptr) d.main->saveQuietly();
         { const juce::SpinLock::ScopedLockType sl (midiLock); deskMain[(size_t) k] = nullptr; }
         deskSlot[(size_t) k] = -1;
@@ -379,6 +394,7 @@ private:
         bool any = false;
         for (auto& e : deskList) any = any || e != nullptr;
         desksOn = any;
+        if (! any) { inUsePtr() = this; inUseDesk = -1; setInUseMark (true); floatWindows (true); }
     }
 
     // host, audio thread, before this app's own console: every desk renders this block into its return
@@ -406,6 +422,7 @@ private:
                 desk->linkRender (in, numIn, ret->left(), ret->right(), n, c);
                 ret->begin (n);
                 const double took = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+                perf::monitor().desk (k + 1).audio.add (took * 1000.0, 800.0 * n / std::max (1.0, c.sampleRate));
                 if (took > 0.8 * n / c.sampleRate) { if (++ret->late >= 8) ret->status = desklink::overloaded; }
                 else ret->late = 0;
             }
@@ -414,7 +431,11 @@ private:
                 auto cb = c;
                 if (c.state != Transport::stopped) cb.position += n;   // the desk renders one block ahead
                 cb.latency += n;                                        // and hears its input one block late
-                if (desklink::exchange (sh->slots[s], *ret, in, numIn, n, cb))
+                const auto t0 = juce::Time::getHighResolutionTicks();
+                const bool got = desklink::exchange (sh->slots[s], *ret, in, numIn, n, cb);
+                perf::monitor().desk (k + 1).audio.add (juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0,
+                                                        800.0 * n / std::max (1.0, c.sampleRate));
+                if (got)
                 {
                     ret->late = 0;
                     if (st == desklink::notResponding) ret->status = desklink::live;
@@ -431,8 +452,11 @@ private:
         auto* sh = linkShared.load();
         const auto now = juce::Time::getMillisecondCounter();
         hostRoundTrip = roundTrip();
-        for (auto& dp : deskList)
+        if (sh != nullptr) sh->hostCpu = (float) deviceManager.getCpuUsage();
+        updateInUse();
+        for (int dk = 0; dk < desklink::kMaxDesks; ++dk)
         {
+            auto& dp = deskList[(size_t) dk];
             if (dp == nullptr) continue;
             auto& d = *dp;
             int lat = 0;
@@ -440,7 +464,7 @@ private:
             else if (sh != nullptr && d.slot >= 0)
             {
                 auto& s = sh->slots[d.slot];
-                if (const int cmd = s.command.exchange (0); cmd != 0) linkCommand (cmd);
+                if (const int cmd = s.command.exchange (0); cmd != 0) linkCommand (cmd, dk);
                 lat = s.latency.load();
                 const auto beat = s.deskBeat.load();
                 if (beat != d.lastBeat) { d.lastBeat = beat; d.beatAt = now; }
@@ -475,14 +499,113 @@ private:
         return any;
     }
 
-    // host, MIDI thread: the keyboard plays every desk too (each desk's instrument tracks decide whether they listen)
+    // ---- the desk in use: the one in front gets the keyboard, MIDI and floating windows; only the transport is shared ----
+    static MainComponent*& inUsePtr() { static MainComponent* p = nullptr; return p; }   // message thread, this process
+    std::atomic<int> inUseDesk { -1 };   // host: -1 this desk, else the desk list index the keyboard goes to
+    float sharedCpu = 0.0f;              // B desk: the host's interface load
+    int perfSlot = 0;                    // the performance report's row: 0 the main desk, n+1 desk list index n
+
+    // true when w is one of this desk's own windows (its console, or a module, editor or keyboard window of it)
+    bool ownsWindow (juce::Component* w)
+    {
+        if (w == nullptr) return false;
+        if (w == getTopLevelComponent()) return true;
+        for (juce::Component* c : { (juce::Component*) rackModule.window.get(), (juce::Component*) reelModule.window.get(), (juce::Component*) mainModule.window.get(),
+                                    (juce::Component*) consoleModule.window.get(), (juce::Component*) busCompWindow.get(), (juce::Component*) keysWindow.get(),
+                                    (juce::Component*) waveWindow.get(), (juce::Component*) transportWindow.get() })
+            if (c == w) return true;
+        for (auto& [id, e] : editors) if (e.get() == w) return true;
+        return false;
+    }
+
+    // message thread: the desk whose window has the focus becomes the desk in use; a click on a dialog or plugin window
+    // keeps the last one
+    static void claimInUse (MainComponent& any)
+    {
+        juce::Component* active = nullptr;
+        for (int i = juce::TopLevelWindow::getNumTopLevelWindows(); --i >= 0;)
+            if (auto* w = juce::TopLevelWindow::getTopLevelWindow (i); w != nullptr && w->isActiveWindow()) { active = w; break; }
+        if (active == nullptr) return;
+        MainComponent* host = any.linkHost != nullptr ? any.linkHost : &any;
+        MainComponent* found = host->ownsWindow (active) ? host : nullptr;
+        for (auto& d : host->deskList) if (found == nullptr && d != nullptr && d->main != nullptr && d->main->ownsWindow (active)) found = d->main;
+        if (found != nullptr && found != inUsePtr())
+        {
+            inUsePtr() = found;
+            perf::monitor().event (found->perfSlot, "now in use (its window came to the front)");
+        }
+    }
+
+    // host, timer: which desk the keyboard goes to, and the lit marks
+    void updateInUse()
+    {
+        claimInUse (*this);
+        int use = inUseDesk.load();
+        if (juce::Process::isForegroundProcess())
+        {
+            use = -1;
+            for (int k = 0; k < desklink::kMaxDesks; ++k)
+                if (deskList[(size_t) k] != nullptr && deskList[(size_t) k]->main != nullptr && deskList[(size_t) k]->main == inUsePtr()) use = k;
+        }
+        else if (auto* sh = linkShared.load())
+            for (int k = 0; k < desklink::kMaxDesks; ++k)
+                if (const int sl = deskSlot[(size_t) k].load(); sl >= 0 && sh->slots[sl].front.load()) use = k;
+        if (use != inUseDesk.load())
+        {
+            inUseDesk = use;
+            perf::monitor().event (use + 1, "keyboard and MIDI now go to this desk");
+        }
+        auto* sh = linkShared.load();
+        setInUseMark (use < 0);
+        for (int k = 0; k < desklink::kMaxDesks; ++k)
+        {
+            auto& d = deskList[(size_t) k];
+            if (d == nullptr) continue;
+            if (d->main != nullptr) d->main->setInUseMark (use == k);
+            else if (sh != nullptr && d->slot >= 0) sh->slots[d->slot].inUse = use == k;
+        }
+    }
+
+    void setInUseMark (bool on)
+    {
+        const bool show = deskMode() || desksOn.load();
+        if (inUseMark.isVisible() != show) { inUseMark.setVisible (show); resized(); }
+        if (inUseMark.lit != on) { inUseMark.lit = on; inUseMark.repaint(); }
+    }
+
+    // the interface load, as this desk sees it (a desk has no interface of its own)
+    double interfaceCpu()
+    {
+        if (linkHost != nullptr) return linkHost->deviceManager.getCpuUsage();
+        if (linkSlot >= 0) return sharedCpu;
+        return deviceManager.getCpuUsage();
+    }
+
+    // before a desk opens: a warning when the interface is already near its limit. False: asked, and `open` runs on yes.
+    bool cpuOk = false;
+    bool cpuRoomFor (std::function<void()> open)
+    {
+        if (std::exchange (cpuOk, false)) return true;
+        const double cpu = deviceManager.getCpuUsage();
+        if (cpu < 0.7) return true;
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Open another desk?",
+            "The audio is using " + juce::String (juce::roundToInt (cpu * 100.0)) + "% of its time already. Another desk adds its own share, "
+            "and past 100% the sound breaks up and the screen can lag. A larger buffer in Settings gives it more room.",
+            "Open it anyway", "Not now", nullptr,
+            juce::ModalCallbackFunction::create ([this, open] (int r) { if (r == 1) { cpuOk = true; open(); } }));
+        return false;
+    }
+
+    // host, MIDI thread: the keyboard plays the desk in use only (this desk, when it is the one in use)
     void forwardMidi (const juce::MidiMessage& m)
     {
-        if (! desksOn.load() || m.getRawDataSize() > 3) return;
+        const int use = desksOn.load() ? inUseDesk.load() : -1;
+        if (use < 0) { console.midiIn (m); return; }
+        if (m.getRawDataSize() > 3) return;
         const juce::SpinLock::ScopedLockType sl (midiLock);
-        for (auto& d : deskMain) if (auto* desk = d.load()) desk->console.midiIn (m);
+        if (auto* desk = deskMain[(size_t) use].load()) { desk->console.midiIn (m); return; }
         if (auto* sh = linkShared.load())
-            for (int k = 0; k < desklink::kMaxDesks; ++k)
+            for (int k = use; k == use; ++k)
                 if (const int s = deskSlot[(size_t) k].load(); s >= 0)
                 {
                     auto& slot = sh->slots[s];
