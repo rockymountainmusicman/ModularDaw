@@ -2,6 +2,7 @@
 #include "engine/GraphiteE.h"
 #include "engine/RidgeBusComp.h"
 #include "engine/TubeLimiter.h"
+#include "engine/NineBusComp.h"
 #include "engine/Resampler.h"
 #include <cstdio>
 #include <vector>
@@ -51,6 +52,150 @@ static double harmonic (Processor& p, double hz, int which, float amp)
 
 int main()
 {
+    {   // Evenlode 95: no colour of its own, curves that keep their shape at the top, Taper and Even, averaging dynamics
+        using M = GraphiteStrip;
+        auto make = [] { auto s = std::make_unique<M>(); s->model = M::evenlode95; return s; };
+        auto rel = [&] (M& s, double hz) { return run (s, hz, 0.05f) - run (*make(), hz, 0.05f); };
+        for (double hz : { 5.0, 20.0, 997.0 })
+            CHECK (std::abs (run (*make(), hz, 0.05f) - 20 * std::log10 (0.05)) < 0.02, "Evenlode flat at %.0f Hz", hz);
+        auto s = make();
+        const double c1 = harmonic (*s, 500, 1, 0.5f), c2 = harmonic (*s, 500, 2, 0.5f) - c1, c3 = harmonic (*s, 500, 3, 0.5f) - c1;
+        M old; const double g1 = harmonic (old, 500, 1, 0.5f), g3 = harmonic (old, 500, 3, 0.5f) - g1;
+        CHECK (c2 < -90 && c3 < g3 - 12, "Evenlode is cleaner than Graphite E (2nd %.1f, 3rd %.1f against %.1f dB)", c2, c3, g3);
+
+        // the curves against the analog ones they stand for
+        auto analog = [] (double x, double n2, double n1, double n0, double d2, double d1, double d0)   // x: frequency over the band's own
+        { auto m = [x] (double a, double b, double c) { return (c - a * x * x) * (c - a * x * x) + b * b * x * x; }; return 10 * std::log10 (m (n2, n1, n0) / m (d2, d1, d0)); };
+        auto digital = [] (const wide::Coefs& c, double hz)
+        {
+            const double w = 2 * kPi * hz / SR, r = std::cos (w), i = std::sin (w), r2 = std::cos (2 * w), i2 = std::sin (2 * w);
+            const double nr = c[0] + c[1] * r + c[2] * r2, ni = c[1] * i + c[2] * i2, dr = 1 + c[3] * r + c[4] * r2, di = c[3] * i + c[4] * i2;
+            return 10 * std::log10 ((nr * nr + ni * ni) / (dr * dr + di * di));
+        };
+        double worst = 0, worstOld = 0;
+        for (double f : { 40.0, 300.0, 3000.0, 8000.0, 12000.0, 16000.0, 21600.0 })
+            for (double db : { -18.0, -6.0, 6.0, 18.0 })
+                for (double hz : { 30.0, 200.0, 1000.0, 4000.0, 8000.0, 12000.0, 16000.0, 20000.0 })
+                {
+                    const double A = std::pow (10.0, db / 40.0), x = hz / f;
+                    for (double q : { 0.5, 1.0, 2.5 })
+                    {
+                        const double want = analog (x, 1, A / q, 1, 1, 1 / (A * q), 1);
+                        worst = std::max (worst, std::abs (digital (wide::bell (SR, f, q, db), hz) - want));
+                        Biquad b; b.bell (SR, f, q, db);
+                        worstOld = std::max (worstOld, std::abs (digital ({ b.b0, b.b1, b.b2, b.a1, b.a2 }, hz) - want));
+                    }
+                    for (double sl : { 0.9, 1.7 })
+                    {
+                        const double k = wide::slope (A, sl);
+                        const double e1 = std::abs (digital (wide::lowShelf (SR, f, sl, db), hz) - analog (x, A, A * k, A * A, A, k, 1));
+                        const double e2 = std::abs (digital (wide::highShelf (SR, f, sl, db), hz) - analog (x, A * A, A * k, A, 1, k, A));
+                        if (f < 1000) worst = std::max (worst, e1);          // the low band goes up to 450 Hz
+                        if (f > 1000) worst = std::max (worst, e2);          // the high band starts at 1.5 kHz
+                    }
+                }
+        CHECK (worst < 3.5 && worst < worstOld * 0.4, "Evenlode's curves stay within %.2f dB of the analog ones (the usual ones: %.2f dB)", worst, worstOld);
+
+        // Taper narrows as it goes further; Even keeps its width; both agree at full lift
+        auto share = [&] (int v, float db) { auto e = make(); e->voicing = v; e->hmfDb = db; e->hmfHz = 1000; e->hmfQ = 2; return rel (*e, 1500) / rel (*e, 1000); };
+        const double t4 = share (0, 4), t20 = share (0, 20), e4 = share (1, 4), e20 = share (1, 20);
+        CHECK (t4 > e4 + 0.15 && std::abs (t20 - e20) < 0.01, "Taper is broader at small lifts (%.2f against %.2f) and the same at full (%.2f, %.2f)", t4, e4, t20, e20);
+        s = make(); s->lfDb = 12; s->lfHz = 100;
+        const double dip = rel (*s, 260); s->voicing = 1; const double plain = rel (*s, 260);
+        CHECK (dip < -0.3 && plain > -0.3, "Taper's low shelf dips before its lift (%.2f dB), Even's does not (%.2f dB)", dip, plain);
+        s = make(); s->hmfDb = 10; s->hmfHz = 3000; s->hfBell = true; const double x3 = rel (*s, 9000);
+        s = make(); s->lmfDb = 10; s->lmfHz = 600; s->lfBell = true; const double d3 = rel (*s, 200);
+        CHECK (std::abs (x3 - 10) < 0.6 && std::abs (d3 - 10) < 0.3, "x3 moves the upper mid to 9 kHz (%.2f), /3 the lower to 200 Hz (%.2f)", x3, d3);
+
+        // the compressor: RMS and peak read a steady tone alike; a short spike moves only the peak one
+        auto comp = [&] (bool peak, float amp) { auto c = make(); c->dynIn = true; c->compRatio = 4; c->compThreshDb = -20; c->compPeak = peak; const double o = run (*c, 1000, amp); return std::pair<double, double> { o, c->compGrDb.load() }; };
+        const auto a = comp (false, 0.5f), p = comp (true, 0.5f);
+        CHECK (std::abs (a.second - 10.5) < 0.7 && std::abs (p.second - 10.5) < 0.7 && std::abs (a.first - -9.0) < 1.0, "4:1, 14 dB over: %.1f dB (average), %.1f dB (peak), out %.1f", a.second, p.second, a.first);
+        auto spike = [&] (bool peak)
+        {
+            auto c = make(); c->dynIn = true; c->compRatio = 4; c->compThreshDb = -20; c->compPeak = peak; c->compFast = true; c->prepare (SR, 64);
+            std::vector<float> x (64, 0.0f), y (64), z (64); StereoBuf i { x.data(), x.data() }, o { y.data(), z.data() };
+            float most = 0;
+            for (int b = 0; b < 200; ++b) { std::fill (x.begin(), x.end(), 0.0f); if (b % 8 == 0) for (int k = 0; k < 5; ++k) x[(size_t) k] = 0.8f; c->process (&i, &o, 64); most = std::max (most, c->compGrDb.load()); }
+            return (double) most;
+        };
+        const double sa = spike (false), sp = spike (true);
+        CHECK (sp > sa + 1.0, "short spikes over near silence: average %.1f dB, peak %.1f dB", sa, sp);
+
+        // the gate: down by its range, open above, and its hold
+        auto gated = [&] (float amp) { auto c = make(); c->dynIn = true; c->gateThreshDb = -40; c->gateRangeDb = 30; return run (*c, 1000, amp) - 20 * std::log10 (amp); };
+        const double shutAt = gated (0.001f), openAt = gated (0.1f);
+        CHECK (std::abs (shutAt + 30) < 0.5 && std::abs (openAt) < 0.05, "gate: %.1f dB shut, %.2f open", shutAt, openAt);
+        auto after = [&] (float hold)
+        {
+            auto c = make(); c->dynIn = true; c->gateThreshDb = -40; c->gateRangeDb = 30; c->gateHoldS = hold; c->gateReleaseS = 0.05f; c->prepare (SR, 64);
+            std::vector<float> x (64), y (64), z (64); StereoBuf i { x.data(), x.data() }, o { y.data(), z.data() };
+            for (int b = 0; b < 600; ++b) { for (int k = 0; k < 64; ++k) x[(size_t) k] = (b < 300 ? 0.3f : 0.0001f) * (float) std::sin (0.13 * (b * 64 + k)); c->process (&i, &o, 64); }
+            return (double) c->gateGrDb.load();
+        };
+        CHECK (after (0.0f) > 29 && after (1.0f) < 0.1, "hold keeps the gate open (0.4 s later: %.1f dB without, %.1f with)", after (0.0f), after (1.0f));
+
+        // the same whatever the block size, and finite with everything at its ends
+        auto chunks = [&] (int size)
+        {
+            auto c = make(); c->dynIn = true; c->compRatio = 3; c->compThreshDb = -25; c->gateThreshDb = -30; c->prepare (SR, size);
+            std::vector<float> all; std::vector<float> x ((size_t) size), y ((size_t) size), z ((size_t) size); StereoBuf i { x.data(), x.data() }, o { y.data(), z.data() };
+            for (int d = 0; d < 9600; d += size) { for (int k = 0; k < size; ++k) x[(size_t) k] = 0.4f * (float) (std::sin (0.05 * (d + k)) * std::sin (0.0007 * (d + k))); c->process (&i, &o, size); all.insert (all.end(), y.begin(), y.end()); }
+            return all;
+        };
+        const auto ba = chunks (50), bb = chunks (480); float apart = 0;
+        for (size_t k = 0; k < ba.size(); ++k) apart = std::max (apart, std::abs (ba[k] - bb[k]));
+        CHECK (apart < 1e-6f, "blocks of 50 and 480 sound the same (%g)", apart);
+        for (int v : { 0, 1 })
+            for (float db : { -20.0f, 20.0f })
+            {
+                auto c = make(); c->voicing = v; c->hfBell = c->lfBell = true; c->hfDb = c->lfDb = c->hmfDb = c->lmfDb = db; c->hfHz = 22000; c->hmfHz = 7000; c->lfHz = 450; c->lmfHz = 200;
+                c->hpfHz = 500; c->lpfHz = 3000; c->dynIn = true; c->compRatio = 20; c->compThreshDb = -30; c->gateThreshDb = -30;
+                CHECK (run (*c, 200, 1.0f) < 40, "Evenlode at its ends stays finite");
+            }
+        std::printf ("Evenlode 95: 2nd %.1f, 3rd %.1f dB at -6 dBFS (Graphite E's 3rd %.1f); curves within %.2f dB of analog (usual %.2f); Taper dip %.2f dB; spike %.1f average, %.1f peak dB\n",
+                     c2, c3, g3, worst, worstOld, dip, sa, sp);
+    }
+    {   // its bus compressor
+        auto make = [] { auto c = std::make_unique<NineBusComp>(); c->in = true; c->threshDb = -20; return c; };
+        NineBusComp off; auto elsewhere = make(); elsewhere->fitted = false;
+        CHECK (std::abs (run (off, 1000, 0.9f) - 20 * std::log10 (0.9)) < 0.001 && std::abs (run (*elsewhere, 1000, 0.9f) - 20 * std::log10 (0.9)) < 0.001, "out, or on another desk = untouched");
+        double got[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            auto c = make(); c->ratio = k; const double o = run (*c, 1000, 0.316f), want = -20 + 10.0 / NineBusComp::kRatios[k];
+            got[k] = o; CHECK (std::abs (o - want) < 0.8, "%g:1, 10 dB over: %.2f dB (want %.2f)", NineBusComp::kRatios[k], o, want);
+        }
+        auto dry = make(); dry->mix = 0; dry->makeupDb = 10;
+        CHECK (std::abs (run (*dry, 1000, 0.316f) - -10.0) < 0.02, "Mix 0 = dry");
+        auto cut = make(); cut->lowCut = 3; const double lowFree = run (*cut, 50, 0.316f), lowHeld = run (*make(), 50, 0.316f);
+        CHECK (lowFree > lowHeld + 4, "Low cut: the lows no longer set it off (%.1f against %.1f dB)", lowFree, lowHeld);
+        GraphiteBusComp g; g.in = true; g.threshDb = -20; g.release = 0; g.attack = 3; auto n = make(); n->release = 0; n->attack = 3;
+        const double n3 = harmonic (*n, 60, 3, 0.316f) - harmonic (*n, 60, 1, 0.316f), o3 = harmonic (g, 60, 3, 0.316f) - harmonic (g, 60, 1, 0.316f);
+        CHECK (n3 < o3 - 6, "a 60 Hz note stays cleaner than in the Graphite one (3rd %.1f against %.1f dB)", n3, o3);
+        auto held = [] (double loud)      // Auto, half a second after a loud passage of so long
+        {
+            NineBusComp c; c.in = true; c.threshDb = -20; c.prepare (SR, 256);
+            std::vector<float> l (256), ol (256), orr (256); StereoBuf in { l.data(), l.data() }, o { ol.data(), orr.data() };
+            for (int d = 0; d < (int) ((loud + 0.5) * SR); d += 256) { for (int i = 0; i < 256; ++i) l[(size_t) i] = (d + i < loud * SR ? 0.5f : 0.001f) * (float) std::sin (2 * kPi * 440 * (d + i) / SR); c.process (&in, &o, 256); }
+            return (double) c.grDb.load();
+        };
+        const double brief = held (0.05), lasting = held (3.0);
+        CHECK (brief < 1.0 && lasting > 3.0, "Auto lets go quickly after a peak (%.1f dB) and slowly after a long passage (%.1f dB)", brief, lasting);
+        NineBusComp c; c.threshDb = -15; c.prepare (SR, 256);
+        std::vector<float> l (256), ol (256), orr (256); StereoBuf in { l.data(), l.data() }, o { ol.data(), orr.data() };
+        float before = 0, jump = 0;
+        for (int b = 0; b < 600; ++b)
+        {
+            if (b % 40 == 20) c.in = ! c.in.load();
+            if (b % 50 == 0) c.makeupDb = b % 100 == 0 ? 0.0f : 6.0f;
+            for (int i = 0; i < 256; ++i) l[(size_t) i] = 0.3f * (float) std::sin (2 * kPi * 100 * (b * 256 + i) / SR);
+            c.process (&in, &o, 256);
+            for (float v : ol) { jump = std::max (jump, std::abs (v - before)); before = v; }
+        }
+        CHECK (jump < 0.013f, "no click when it goes in and out (largest step %.4f)", jump);
+        std::printf ("Evenlode bus comp: 10 dB over gives %.2f, %.2f, %.2f dB out at 2, 4, 10 to 1; 60 Hz 3rd %.1f dB (Graphite %.1f); Auto %.1f / %.1f dB\n", got[0], got[1], got[2], n3, o3, brief, lasting);
+    }
     {   // Cumberland 57: two shelves of 8 dB at most in 2 dB steps, no filters, second harmonic over third, Push
         auto make = [] { auto s = std::make_unique<GraphiteStrip>(); s->model = GraphiteStrip::cumberland57; return s; };
         auto rel = [&] (GraphiteStrip& s, double hz) { return run (s, hz, 0.05f) - run (*make(), hz, 0.05f); };

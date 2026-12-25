@@ -3,6 +3,7 @@
 // The period bus compressors on screen, and the main output's panel that shows the one the desk in use carries:
 //   Marlow 73, Hartwell 80   the diode-bridge limiter-compressor (DiodeBusComp.h), with its '69 / '78 TYPE key
 //   Albion A                 the FET bus limiter (FetBusComp.h)
+//   Evenlode 95              its wide-band bus compressor (NineBusComp.h)
 //   Ridgeline 16             its US-style bus compressor (RidgeBusComp.h, the same one its own program has)
 //   the other desks          the stereo bus compressor (BusCompView, StripView.h)
 // A session mixed with the stereo bus compressor in keeps showing (and hearing) it on any desk, so old mixes stay
@@ -13,6 +14,7 @@
 #include "Console.h"
 #include "engine/DiodeBusComp.h"
 #include "engine/FetBusComp.h"
+#include "engine/NineBusComp.h"
 
 namespace periodcomp
 {
@@ -296,6 +298,8 @@ namespace periodcomp
     inline Palette diodePalette() { return { juce::Colour (0xff4d5148), juce::Colour (0xff33362f), juce::Colour (0xff1a140c), juce::Colour (0xffece0c0), juce::Colour (0xffb08a48), juce::Colour (0xffe0a84a), knobart::marlow, juce::Colour (0xff8c2a22) }; }
     // the FET limiter's: a deep burgundy-brown enamel with brass
     inline Palette fetPalette() { return { juce::Colour (0xff4a2f2a), juce::Colour (0xff2e1d1a), juce::Colour (0xff1a140c), juce::Colour (0xfff0e2c2), juce::Colour (0xffb8924c), juce::Colour (0xffe8c070), knobart::albion, juce::Colour (0xff2b2b2e) }; }
+    // the wide-band desk's: bottle-green enamel, nickel and ivory
+    inline Palette ninePalette() { return { juce::Colour (0xff2f5a50), juce::Colour (0xff1a3630), juce::Colour (0xff0b1512), juce::Colour (0xfff3ecd6), juce::Colour (0xffb4bcb6), juce::Colour (0xffe6b85a), knobart::evenlode, juce::Colour (0xffb5342a) }; }
 }
 
 class DiodeCompView final : public periodcomp::View
@@ -398,22 +402,72 @@ private:
     }
 };
 
+// the wide-band desk's stereo bus compressor (NineBusComp.h)
+class NineCompView final : public periodcomp::View
+{
+public:
+    using Comp = mdaw::NineBusComp;
+    explicit NineCompView (Comp& c)
+        : View (c.grDb, periodcomp::ninePalette(), "BUS  COMPRESSOR", juce::String (juce::CharPointer_UTF8 ("WIDE BAND  \xc2\xb7  UMBERFIELD"))), comp (c)
+    {
+        using namespace graphite;
+        thresh = std::make_unique<Knob> (c.threshDb, juce::Colour(), -20, 10, 0, "Threshold");
+        thresh->textFn = db;
+        makeup = std::make_unique<Knob> (c.makeupDb, juce::Colour(), -5, 15, 0, "Makeup: the level after the compressor");
+        makeup->textFn = db;
+        mixK = std::make_unique<Knob> (c.mix, juce::Colour(), 0, 1, 1, "Mix: the dry mix blended with the compressed one, for parallel compression (100% = all compressed)");
+        mixK->textFn = [] (double v) { return juce::String (juce::roundToInt (v * 100)) + "%"; };
+        for (auto* k : { thresh.get(), makeup.get(), mixK.get() }) styleKnob (*k);
+        stepped (ratio, c.ratio, 3, [] (int i) { return juce::String (Comp::kRatios[i], 0) + ":1"; }, "Ratio. The knee narrows as it goes up");
+        stepped (attack, c.attack, 6, [] (int i) { return juce::String (Comp::kAttackMs[i], Comp::kAttackMs[i] < 1 ? 1 : 0) + " ms"; }, "Attack");
+        stepped (release, c.release, 5, [] (int i) { return Comp::kReleaseS[i] < 0 ? juce::String ("Auto") : juce::String (Comp::kReleaseS[i], 1) + " s"; },
+                 "Release. Auto lets go quickly after a single peak and slowly after a long loud passage");
+        rows = { { { thresh.get(), "THRESHOLD", { "-20", "-5", "+10" }, false }, { &ratio, "RATIO", { "2", "4", "10" }, true } },
+                 { { &attack, "ATTACK", { ".1", ".3", "1", "3", "10", "30" }, true }, { &release, "RELEASE", { ".1", ".3", ".6", "1.2", "A" }, true } },
+                 { { makeup.get(), "MAKEUP", { "-5", "", "+15" }, false }, { mixK.get(), "MIX", { "DRY", "", "WET" }, false } } };
+        inB.setClickingTogglesState (true);
+        inB.onClick = [this] { comp.in = inB.getToggleState(); };
+        key (inB, "IN", "Bus compressor in");
+        cutB.onClick = [this] { comp.lowCut = (comp.lowCut.load() + 1) % 4; syncControls(); };
+        key (cutB, "LOW CUT", "Low cut on what it listens to (off, 60, 90, 150 Hz), so the kick and bass don't pull the whole mix down. The mix keeps its lows");
+        refresh();
+    }
+
+    void refresh() override { syncControls(); }
+
+private:
+    Comp& comp;
+    std::unique_ptr<graphite::Knob> thresh, makeup, mixK;
+    juce::Slider ratio, attack, release;
+    juce::TextButton inB { "IN" }, cutB { "OFF" };
+
+    void syncControls() override
+    {
+        follow (*thresh, comp.threshDb.load()); follow (*makeup, comp.makeupDb.load()); follow (*mixK, comp.mix.load());
+        follow (ratio, comp.ratio.load()); follow (attack, comp.attack.load()); follow (release, comp.release.load());
+        if (inB.getToggleState() != comp.in.load()) inB.setToggleState (comp.in.load(), juce::dontSendNotification);
+        const int cut = juce::jlimit (0, 3, comp.lowCut.load());
+        cutB.setButtonText (cut == 0 ? juce::String ("OFF") : juce::String (juce::roundToInt (Comp::kLowCutHz[cut])) + " Hz");
+        cutB.setToggleState (cut > 0, juce::dontSendNotification);
+    }
+};
+
 // the main output's bus compressor: the one the desk in use carries (see the top of this file)
 class MasterCompPanel final : public juce::Component, private juce::Timer
 {
 public:
-    explicit MasterCompPanel (Console& c) : console (c), ssl (*c.busComp), diode (*c.diodeComp), fet (*c.fetComp), ridge (*c.ridgeComp)
+    explicit MasterCompPanel (Console& c) : console (c), ssl (*c.busComp), diode (*c.diodeComp), fet (*c.fetComp), nine (*c.nineComp), ridge (*c.ridgeComp)
     {
         for (auto* v : all()) addChildComponent (*v);
-        ssl.onPopOut = diode.onPopOut = fet.onPopOut = ridge.onPopOut = [this] { if (onPopOut) onPopOut(); };
+        ssl.onPopOut = diode.onPopOut = fet.onPopOut = nine.onPopOut = ridge.onPopOut = [this] { if (onPopOut) onPopOut(); };
         choose();
         startTimerHz (5);
     }
 
     std::function<void()> onPopOut;
-    void setPopOutTip (const juce::String& t) { ssl.setPopOutTip (t); diode.setPopOutTip (t); fet.setPopOutTip (t); ridge.setPopOutTip (t); }
-    void setPopOutShown (bool b) { ssl.setPopOutShown (b); diode.setPopOutShown (b); fet.setPopOutShown (b); ridge.setPopOutShown (b); }
-    void refresh() { ssl.refresh(); diode.refresh(); fet.refresh(); ridge.refresh(); choose(); }
+    void setPopOutTip (const juce::String& t) { ssl.setPopOutTip (t); diode.setPopOutTip (t); fet.setPopOutTip (t); nine.setPopOutTip (t); ridge.setPopOutTip (t); }
+    void setPopOutShown (bool b) { ssl.setPopOutShown (b); diode.setPopOutShown (b); fet.setPopOutShown (b); nine.setPopOutShown (b); ridge.setPopOutShown (b); }
+    void refresh() { ssl.refresh(); diode.refresh(); fet.refresh(); nine.refresh(); ridge.refresh(); choose(); }
     // the height the one showing looks best at; onSwap says when another one comes up, so the main output lays out anew
     int idealHeight (int width) const
     {
@@ -431,6 +485,7 @@ public:
         if (console.ridgeComp->in.load() || console.model == mdaw::GraphiteStrip::ridgeline16) return const_cast<RidgeCompView*> (&ridge);
         if (Console::hasDiodeComp (console.model)) return const_cast<DiodeCompView*> (&diode);
         if (Console::hasFetComp (console.model)) return const_cast<FetCompView*> (&fet);
+        if (Console::hasNineComp (console.model)) return const_cast<NineCompView*> (&nine);
         return const_cast<BusCompView*> (&ssl);
     }
 
@@ -439,8 +494,9 @@ private:
     BusCompView ssl;
     DiodeCompView diode;
     FetCompView fet;
+    NineCompView nine;
     RidgeCompView ridge;
-    std::array<juce::Component*, 4> all() { return { &ssl, &diode, &fet, &ridge }; }
+    std::array<juce::Component*, 5> all() { return { &ssl, &diode, &fet, &nine, &ridge }; }
     void choose()
     {
         auto* want = current();

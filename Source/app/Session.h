@@ -234,6 +234,7 @@ namespace session
         c.diodeComp->visit (Writer { *root.createNewChildElement ("DiodeComp") });
         c.fetComp->visit (Writer { *root.createNewChildElement ("FetComp") });
         c.tubeComp->visit (Writer { *root.createNewChildElement ("TubeComp") });
+        c.nineComp->visit (Writer { *root.createNewChildElement ("NineComp") });
         c.click.visit (Writer { *root.createNewChildElement ("Click") });
         {
             auto* mx = root.createNewChildElement ("Master");
@@ -542,6 +543,8 @@ namespace session
         }
         c.tubeComp->setDefaults();   // songs from before the tube desk have none: it stays out
         if (auto* x = root.getChildByName ("TubeComp")) c.tubeComp->visit (Reader { *x });
+        c.nineComp->setDefaults();   // the same for the wide-band desk's
+        if (auto* x = root.getChildByName ("NineComp")) c.nineComp->visit (Reader { *x });
         if (auto* x = root.getChildByName ("Click")) c.click.visit (Reader { *x });
         if (auto* x = root.getChildByName ("Master"))
         {

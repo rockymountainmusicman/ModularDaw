@@ -85,8 +85,8 @@ public:
 
     static const char* modelName (int m)
     {
-        static const char* names[] = { "E-Series", "Albion A", "Northgate 12", "Marlow 73", "Ridgeline 16", "Hartwell 80", "Cumberland 57" };
-        return names[std::clamp (m, 0, 6)];
+        static const char* names[] = { "E-Series", "Albion A", "Northgate 12", "Marlow 73", "Ridgeline 16", "Hartwell 80", "Cumberland 57", "Evenlode 95" };
+        return names[std::clamp (m, 0, 7)];
     }
 
 private:

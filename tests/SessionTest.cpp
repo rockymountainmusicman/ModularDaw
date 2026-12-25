@@ -2471,6 +2471,29 @@ static void periodBusComps (const juce::File& dir)
         CHECK (! c.diodeComp->in && c.diodeComp->type == 0 && c.diodeComp->limitDb == mdaw::DiodeBusComp::kLimitOff && ! c.fetComp->in,
                "an older session has them out, at their defaults");
     }
+    {   // Evenlode 95: its own compressor, its strips' own controls, and an older song without them
+        Console c; juce::StringArray warnings;
+        c.engine.prepare (48000.0, 256); c.addSection ("Drums", 1);
+        CHECK (! c.nineComp->fitted, "the wide-band one is not on the default desk");
+        c.nineComp->in = true; c.nineComp->threshDb = -20;
+        CHECK (run (*c.nineComp, 0.9f, 20).first, "in but not fitted: untouched");
+        c.setModel (mdaw::GraphiteStrip::evenlode95);
+        CHECK (c.nineComp->running() && ! c.tubeComp->fitted && ! run (*c.nineComp, 0.9f, 50).first, "it runs on its own desk");
+        c.nineComp->ratio = 2; c.nineComp->release = 1; c.nineComp->lowCut = 2; c.nineComp->makeupDb = -3.0f; c.nineComp->mix = 0.7f;
+        auto& s = *c.sections[0].channels[0].strip;
+        s.compPeak = true; s.gateHoldS = 1.5f; s.hfHz = 21000; s.lmfDb = 19;
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+        Console d;
+        CHECK (session::load (d, host, f, err, warnings), "load: %s", err.toRawUTF8());
+        auto& n = *d.nineComp;
+        CHECK (d.model == mdaw::GraphiteStrip::evenlode95 && n.running() && n.ratio == 2 && n.release == 1 && n.lowCut == 2 && n.threshDb == -20.0f
+               && n.makeupDb == -3.0f && std::abs (n.mix - 0.7f) < 1e-6f, "the wide-band one comes back as it was");
+        auto& t = *d.sections[0].channels[0].strip;
+        CHECK (t.compPeak && t.gateHoldS == 1.5f && t.hfHz == 21000.0f && t.lmfDb == 19.0f, "and the strip's peak switch, hold and wide ranges");
+        auto xml = juce::parseXML (f);
+        if (auto* x = xml->getChildByName ("NineComp")) xml->removeChildElement (x, true);
+        CHECK (xml->writeTo (f) && session::load (d, host, f, err, warnings) && ! n.in && n.threshDb == 0.0f && n.lowCut == 0, "an older song opens with it out");
+    }
 }
 
 int main()

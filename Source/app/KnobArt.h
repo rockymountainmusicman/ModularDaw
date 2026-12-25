@@ -19,8 +19,8 @@
 namespace knobart
 {
     // the "knob" property of a slider: 0 (modules and racks) and 3 (bus compressor) are drawn in StripView.h, these are the solid ones
-    enum Style { eSeries = 10, albion = 11, northgate = 12, marlow = 13, ridgeline = 14, cumberland = 15 };
-    inline bool isSolid (int style) { return style >= eSeries && style <= cumberland; }
+    enum Style { eSeries = 10, albion = 11, northgate = 12, marlow = 13, ridgeline = 14, cumberland = 15, evenlode = 16 };
+    inline bool isSolid (int style) { return style >= eSeries && style <= evenlode; }
 
     // where the knob meets the panel inside its square: its centre sits a little low, because the top leans up
     constexpr float kBaseY = 0.09f, kBaseR = 0.90f;   // in halves of the square's side
@@ -118,6 +118,17 @@ namespace knobart
                     if (r < 0.44f) h = r > 0.395f ? 0.68f : 0.92f - 0.30f * r * r;
                     return h;
                 }
+                case evenlode:    // streamlined: a polished nickel dish, a slim black waist with broad flutes, a banded edge and a low dome
+                {
+                    float h = 0.07f * wall (r, 0.87f, 0.90f) + 0.15f * inside (r, 0.62f, 0.88f);
+                    if (r < 0.76f)
+                    {
+                        const float f = r > 0.52f ? 0.045f * flutes (x, y, 16.0f) : 0.0f;
+                        h = std::max (h, 0.80f * wall (r, 0.66f - f, 0.74f - f));
+                    }
+                    if (r < 0.58f) h = r > 0.50f ? 0.88f - 0.03f * std::cos ((r - 0.50f) * 157.0f) : 0.98f - 0.42f * r * r;
+                    return h;
+                }
                 case eSeries:     // a flared skirt, a fluted grip and a domed cap in the section's colour
                 default:
                 {
@@ -166,6 +177,15 @@ namespace knobart
                     if (r > 0.395f && r < 0.45f) return { brass, 0.9f, 16.0f, 1.0f };      // a brass ring round the disc
                     if (r < 0.40f) return line (0.055f, 0.06f, 0.36f) ? Material { ink, 0.25f, 20.0f } : Material { cap, 0.7f, 46.0f };
                     return { { 0.026f, 0.018f, 0.014f }, 0.65f, 34.0f };                    // brown-black bakelite
+                }
+                case evenlode:
+                {
+                    const V3 nickel { 0.60f, 0.62f, 0.60f };
+                    if (line (0.055f, 0.70f, 0.90f)) return { ink, 0.2f, 20.0f };
+                    if (r < 0.50f) return line (0.060f, 0.05f, 0.47f) ? Material { light ? ink : white, 0.2f, 20.0f } : Material { cap, 0.8f, 52.0f };
+                    if (r < 0.58f) return { nickel, 1.0f, 22.0f, 1.0f };
+                    if (h > 0.24f) return { { 0.016f, 0.017f, 0.018f }, 0.7f, 36.0f };
+                    return { nickel, 0.9f, 14.0f, 1.0f };
                 }
                 case eSeries:
                 default:

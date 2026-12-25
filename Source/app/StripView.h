@@ -244,7 +244,7 @@ namespace graphite
     };
     inline const Theme& theme (int model)
     {
-        static const std::array<Theme, 7> t { {
+        static const std::array<Theme, 8> t { {
             { "Graphite E", juce::Colour (0xff2e3135), juce::Colour (0xff26292c), juce::Colour (0xff151618), juce::Colour (0xffa9b0b8), juce::Colour (0xff1f2124),
               red, white, grey, green, red, green, blue, brown, yellow, blue, knobart::eSeries, 0.25f },
             { "Albion A", juce::Colour (0xff8a7356), juce::Colour (0xff6e5a42), juce::Colour (0xff3a2d20), juce::Colour (0xfff1e6cf), juce::Colour (0xff4a3a2a),
@@ -268,6 +268,10 @@ namespace graphite
             { "Cumberland 57", juce::Colour (0xff756a5c), juce::Colour (0xff554c41), juce::Colour (0xff1d1813), juce::Colour (0xfff6ebcf), juce::Colour (0xff2b241d),
               juce::Colour (0xffa5281d), juce::Colour (0xff1c1917), grey, green, juce::Colour (0xff2c4f7c), juce::Colour (0xff1c1917), juce::Colour (0xff1c1917),
               juce::Colour (0xff2f6b46), juce::Colour (0xff1c1917), juce::Colour (0xffd9cba4), knobart::cumberland, 0.35f },
+            // Evenlode 95: bottle-green enamel and nickel lines, ivory lettering, a colour for each section
+            { "Evenlode 95", juce::Colour (0xff2f5a50), juce::Colour (0xff1f4039), juce::Colour (0xff0b1512), juce::Colour (0xfff3ecd6), juce::Colour (0xff11261f),
+              juce::Colour (0xffb5342a), juce::Colour (0xffe6dcc0), juce::Colour (0xffd9a441), juce::Colour (0xff5fae7a), juce::Colour (0xffc2503a), juce::Colour (0xff3f86a8),
+              juce::Colour (0xff6d5aa0), juce::Colour (0xff8a5a34), juce::Colour (0xff1e2321), juce::Colour (0xffe6dcc0), knobart::evenlode, 0.15f },
         } };
         return t[(size_t) juce::jlimit (0, (int) t.size() - 1, model)];
     }
@@ -609,6 +613,11 @@ public:
         sendsOnly.onClick = [this] { channel.sendsOnly = sendsOnly.getToggleState(); };
         if (sn != nullptr) addAndMakeVisible (sendsOnly);
 
+        if (model == mdaw::GraphiteStrip::evenlode95)
+        {
+            sw ("PK", s.compPeak, yellow, "The compressor listens to peaks, with a hard knee (off: to the average level, with a soft knee)");
+            knob (s.gateHoldS, th.gateCap, 0, 4, 0.02, "Gate hold: how long it stays open after the sound falls away", [] (double v) { return juce::String (v, 2) + " s"; }, 0.5);
+        }
         knob (ch.pan, th.panCap, -1, 1, 0, "Pan", [] (double v) {
             return std::abs (v) < 0.005 ? juce::String ("C") : (v < 0 ? "L" : "R") + juce::String ((int) std::round (std::abs (v) * 100)); });
         panKnob = knobs.back().get();
@@ -616,6 +625,7 @@ public:
         knobLabels = { "IN", "HPF", "LPF", "RATIO", "THR", "REL", "GATE", "RNG", "REL",
                        "HF", "FREQ", "HMF", "FREQ", "Q", "LMF", "FREQ", "Q", "LF", "FREQ" };
         if (sn != nullptr) knobLabels.addArray (juce::StringArray { "AUX 1", "AUX 2", "AUX 3", "AUX 4" });
+        if (model == mdaw::GraphiteStrip::evenlode95) knobLabels.add ("HOLD");
         knobLabels.add ("PAN");
         jassert (knobLabels.size() == (int) knobs.size());
 
@@ -694,6 +704,7 @@ public:
             bg.reduceClipRegion (b.toNearestInt());
             paintWear (bg, b, th.wear, title.getText().hashCode64() + model * 7919);
             if (model == mdaw::GraphiteStrip::cumberland57) paintBrass (bg, b);
+            if (model == mdaw::GraphiteStrip::evenlode95) paintNickel (bg, b);
             for (const auto& k : dials) knobart::dropShadow (bg, k);
             bg.setColour (th.edge); bg.drawRoundedRectangle (b, 3, 1);
         }
@@ -863,7 +874,8 @@ private:
         knobRow ({ 1, 2 }, mid);                       // filters
 
         if (shownS (1)) header (dynHeader);
-        switchRow ({ 1, 2, 3 });
+        const bool wide = model == mdaw::GraphiteStrip::evenlode95;
+        if (wide) switchRow ({ 1, 2, switches.size() - 1, 3 }); else switchRow ({ 1, 2, 3 });
         if (shownK (5))                                // gain reduction, with the expander key beside it
         {
             auto line = row (13);
@@ -873,7 +885,8 @@ private:
         else put (*switches[4], {});
         if (shownK (6)) knobRow ({ 3, 4, 5 }, mid);    // ratio, threshold, release
         else { knobRow ({ 3, 4 }, mid); knobRow ({ 5 }, mid); }   // Northgate has no gate, so its limiter spreads out
-        knobRow ({ 6, 7, 8 }, mid);                    // gate threshold, range, release
+        if (wide) { knobRow ({ 6, 7 }, mid); knobRow ({ knobs.size() - 2, 8 }, mid); }
+        else knobRow ({ 6, 7, 8 }, mid);                    // gate threshold, range, release
 
         header (eqHeader);
         switchRow ({ 5, 6 });                          // EQ in, voicing
@@ -1044,6 +1057,19 @@ private:
             fader.setColour (juce::Slider::textBoxOutlineColourId, trim);
             fader.setColour (juce::Slider::textBoxTextColourId, th.ink);
         }
+        else if (model == M::evenlode95)
+        {
+            auto range = [this] (int k, double lo, double hi, double mid) { knobs[(size_t) k]->setRange (lo, hi, 0.0); if (mid > 0) knobs[(size_t) k]->setSkewFactorFromMidPoint (mid); };
+            for (int k : { 9, 17 }) range (k, -18, 18, 0);
+            for (int k : { 11, 14 }) range (k, -20, 20, 0);
+            range (10, 1500, 22000, 7000); range (1, 0, 500, 100);
+            knobs[12]->textFn = [this] (double v) { return graphite::hz (strip.voicing.load() == M::soft && strip.hfBell.load() ? v * 3 : v); };
+            knobs[15]->textFn = [this] (double v) { return graphite::hz (strip.voicing.load() == M::soft && strip.lfBell.load() ? v / 3 : v); };
+            switches[2]->setTooltip ("Fast attack: the compressor in 3 ms, the gate in a tenth of one (off: 3 to 30 ms as the music asks, the gate 1.5 ms)");
+            switches[6]->setTooltip ("EQ character. TAPER: the mids narrow as you push them further, and the shelves dip a little before they lift. EVEN: the mids keep their width, and the outer bands can be bells");
+            updateHardLabel (*switches[6]);
+            eqHeader = "EQUALISER";
+        }
         if (model == M::northgate12 || model == M::cumberland57)   // a chunky rotary channel fader
         {
             fader.setSliderStyle (juce::Slider::RotaryVerticalDrag);
@@ -1122,6 +1148,28 @@ private:
         }
     }
 
+    // Evenlode's trim: three nickel speed lines down each edge, and one over and under every section's name
+    void paintNickel (juce::Graphics& g, juce::Rectangle<float> b) const
+    {
+        const juce::Colour nickel (0xffd5dcd6), dark (0xa0000000);
+        for (int k = 0; k < 3; ++k)
+            for (bool right : { false, true })
+            {
+                const float in = 0.8f + (float) k * 1.3f, x = right ? b.getRight() - in - 0.6f : b.getX() + in, cut = 3.0f + (float) k * 5.0f;   // stepped ends
+                g.setColour (nickel.withAlpha (0.75f - 0.2f * (float) k)); g.fillRect (x, b.getY() + cut, 0.6f, b.getHeight() - 2 * cut);
+            }
+        for (const auto& [r, label] : headers)
+        {
+            juce::ignoreUnused (label);
+            const auto f = r.toFloat();
+            for (float y : { f.getY() - 0.9f, f.getBottom() + 0.1f })
+            {
+                g.setColour (dark); g.fillRect (f.getX(), y + 0.6f, f.getWidth(), 0.6f);
+                g.setColour (nickel.withAlpha (0.85f)); g.fillRect (f.getX(), y, f.getWidth(), 0.7f);
+            }
+        }
+    }
+
     // Ridgeline's and Cumberland's meter bridge: a VU per channel (cream face, black needle, red over 0 VU = -18 dBFS)
     void paintVu (juce::Graphics& g) const
     {
@@ -1156,7 +1204,18 @@ private:
         g.drawLine ({ pv, pv + juce::Point<float> (std::sin (a), -std::cos (a)) * (len * 0.97f) }, 1.0f);
     }
 
-    static void updateHardLabel (juce::TextButton& b) { b.setButtonText (b.getToggleState() ? "HARD" : "SOFT"); }
+    void updateHardLabel (juce::TextButton& b)
+    {
+        const bool on = b.getToggleState();
+        if (model != mdaw::GraphiteStrip::evenlode95) { b.setButtonText (on ? "HARD" : "SOFT"); return; }
+        b.setButtonText (on ? "EVEN" : "TAPER");
+        if (switches.size() < 9) return;                // still being made
+        // the outer bands' keys do one thing in each character, as on the desk it follows
+        switches[7]->setButtonText (on ? "BEL" : "x3");
+        switches[7]->setTooltip (on ? "HF bell (off: shelf)" : "HMF range times 3: 1.8 to 21 kHz");
+        switches[8]->setButtonText (on ? "BEL" : juce::String (juce::CharPointer_UTF8 ("\xc3\xb7" "3")));
+        switches[8]->setTooltip (on ? "LF bell (off: shelf)" : "LMF range divided by 3: 67 to 833 Hz");
+    }
 };
 
 // The mix-bus compressor: threshold, stepped ratio / attack / release, makeup, and a gain-reduction needle.
