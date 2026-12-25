@@ -773,15 +773,14 @@ namespace umbrella
                 {
                     paragraph (g, r.withTrimmedBottom (88), "The left and the right are saved. Google's free computers can train both in one go:\n\n"
                                   "1. Open Google Colab, choose Upload, and pick TheUmbrella.ipynb. Everything is in the \"For Colab\" folder, which Show the files opens.\n\n"
-                                  "2. In Colab's Runtime menu, Change runtime type, pick a GPU. Then run its four steps from the top. Step 2 asks for the recordings: pick both, \"" + leftOf().name() + ".wav\" and \"" + rightOf().name() + ".wav\".\n\n"
+                                  "2. Press play there, and give it both recordings: \"" + leftOf().name() + ".wav\" and \"" + rightOf().name() + ".wav\".\n\n"
                                   "3. Load the two .nam files it gives you here, first the left (L), then the right (R).");
                     return;
                 }
                 paragraph (g, r.withTrimmedBottom (88), "Your recording is saved. Google's free computers can train it:\n\n"
                               "1. Open Google Colab, choose Upload, and pick TheUmbrella.ipynb from this capture's folder.\n\n"
-                              "2. In Colab's Runtime menu choose Change runtime type, and pick a GPU.\n\n"
-                              "3. Run its four steps from the top. Step 2 asks for the recording: give it recording.wav from the same folder.\n\n"
-                              "4. Come back here with the .nam it gives you.\n\n"
+                              "2. Press play there, and give it recording.wav from the same folder. The rest happens by itself: keep the page open until the .nam arrives.\n\n"
+                              "3. Load the .nam here.\n\n"
                               "You can close this and come back later: Earlier captures keeps your place.");
                 return;
             }
