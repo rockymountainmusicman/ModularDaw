@@ -6,6 +6,7 @@
 //   Check    twelve seconds of the signal: level, delay, noise, and how far apart the mics are
 //   Capture  the whole 3:10, checked again
 //   X-ray    several mics, or several captures, lined up and laid over each other, and mixed into one recording
+//   Edit     if you want to: EQ, a compressor and a normalizer, into a second capture, from the Train and Listen steps
 //   Train    in Google Colab, with the notebook that is saved beside the recording
 //   Listen   the trained .nam against the original, on playing it never heard
 // A cabinet or a reverb becomes an IR instead: a sweep, no training, and the last two steps are Save and Listen.
@@ -13,7 +14,7 @@
 // One recording by itself goes from Capture straight to Train.
 // The ring takes as many passes as there are mics to go round it: one mic moved through eight spots, or eight at once.
 // It can be saved as a left and a right capture that belong together: two trainings, heard as one stereo pair.
-#include "UmbrellaLook.h"
+#include "UmbrellaEditPanel.h"
 #include "DarkTitle.h"
 
 namespace umbrella
@@ -134,8 +135,14 @@ namespace umbrella
             originalB.setToggleState (true, juce::dontSendNotification);
             originalB.onClick = [this] { io.choose (false); };
             capturedB.onClick = [this] { io.choose (true); };
-            for (auto* b : { &colabB, &filesB, &originalB, &capturedB }) addChildComponent (*b);
-
+            for (auto* b : { &colabB, &filesB, &originalB, &capturedB, &editB }) addChildComponent (*b);
+            editB.setTooltip ("EQ, a compressor and a normalizer, into a new capture. This one stays as it is.");
+            editB.onClick = [this] { openEdit(); };
+            addChildComponent (editPlate); addChildComponent (editControls);
+            editPlate.changed = [this] { setEdit (editPlate.settings()); };
+            editControls.changed = [this] { setEdit (editControls.settings()); };
+            editPlate.original.onClick = editPlate.changedB.onClick = [this] { io.choose (editPlate.hearsEdit()); };
+            editPlate.listen.onClick = [this] { if (io.active()) { io.stop(); refresh(); } else playEdit (0.0); };
 
             addChildComponent (plate);
             plate.before.onClick = plate.after.onClick = [this] { io.choose (plate.lined()); drawPlate(); };
@@ -222,6 +229,15 @@ namespace umbrella
             ringB.setToggleState (on, juce::dontSendNotification); ringC.setSelectedId (count, juce::dontSendNotification);
             hint.clear();
             changed(); resized(); repaint();
+        }
+        const Edited* editedNow() const { return edited.get(); }
+        void setEdit (const EditSettings& s)
+        {
+            if (step != Step::edit || busy != Busy::no) return;
+            edits = s;
+            editPlate.set (s); editControls.set (s);
+            redo = 3;
+            refresh();
         }
         void setDepth (double percent) { depth.setValue (percent, juce::sendNotificationSync); }
 
@@ -424,7 +440,7 @@ namespace umbrella
             const auto b = body();
             for (int x : { left().getRight() + 13, right().getX() - 14 }) g.fillRect (x, b.getY(), 1, b.getHeight());
             paintLeft (g);
-            if (! plate.isVisible())
+            if (! plate.isVisible() && ! editPlate.isVisible())
             {
                 auto m = middle();
                 const auto caption = m.removeFromBottom (24);
@@ -496,6 +512,8 @@ namespace umbrella
             hintArea = l;
 
             plate.setBounds (middle());
+            editPlate.setBounds (middle());
+            editControls.setBounds (right().withTrimmedTop (34));
             auto rr = right(); rr.removeFromTop (32);
             placeGuitar();
             const bool tight = ringOn || kept.size() > 6;
@@ -509,6 +527,8 @@ namespace umbrella
             auto r = right();
             auto buttons = r.removeFromBottom (80);
             colabB.setBounds (buttons.removeFromTop (36)); buttons.removeFromTop (8); filesB.setBounds (buttons.removeFromTop (36));
+            editB.setBounds (filesB.getBounds().removeFromLeft (112));
+            if (! isIr()) filesB.setBounds (filesB.getBounds().withTrimmedLeft (120));
             auto ab = colabB.getBounds();
             originalB.setBounds (ab.removeFromLeft (ab.getWidth() / 2).withTrimmedRight (4)); capturedB.setBounds (ab.withTrimmedLeft (4));
 
@@ -521,7 +541,7 @@ namespace umbrella
         }
 
     private:
-        enum class Step { source, check, capture, xray, train, listen };
+        enum class Step { source, check, capture, xray, edit, train, listen };
         enum class Busy { no, loading, downloading, checking, capturing, analysing, scoring };
 
         InsertHost& host;
@@ -572,7 +592,7 @@ namespace umbrella
         std::array<juce::TextButton, 3> makeB { juce::TextButton ("NAM"), juce::TextButton ("Cabinet IR"), juce::TextButton ("Reverb IR") };
         juce::TextButton templatesB { "Templates..." };
         juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, dawB { "From a DAW" }, signalB { "Save the signal..." }, copyB { "Copy from a track..." }, mainB, otherB,
-                         colabB { "Open Google Colab" }, filesB { "Show the files" }, originalB { "Original" }, capturedB { "Capture" };
+                         colabB { "Open Google Colab" }, filesB { "Show the files" }, editB { "Edit..." }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
         struct Mic { juce::ComboBox name, input; juce::Rectangle<int> disc; };
         static constexpr int kOff = 1000;      // the "Off" item's id
@@ -626,6 +646,14 @@ namespace umbrella
         bool enoughInputs() const { return ! onRing() || inputOf (0) + ringMics <= inputsOn(); }
         look::Plate plate;
         juce::ComboBox guitarC;
+
+        // the Edit step: the capture as it was made (both sides of a pair), the settings, and what comes out of them
+        look::EditPlate editPlate;
+        look::EditControls editControls;
+        EditSettings edits;
+        std::shared_ptr<const std::vector<Mono>> unedited;
+        std::shared_ptr<const Edited> edited;
+        int redo = 0;                          // timer ticks until it is worked out again
         std::array<look::LayerRow, kMaxLayers> rows;
         juce::Slider sendDb { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
         juce::ToggleButton rights { "Its license lets me capture it" };
@@ -648,8 +676,8 @@ namespace umbrella
             r.removeFromBottom (8);
             g.setColour (look::ink); g.setFont (look::title (46.0f));
             g.drawText ("TheUmbrella", r.translated (-2, 2), juce::Justification::centredLeft);
-            const char* names[] { "Source", "Check", "Capture", "X-ray", isIr() ? "Save" : "Train", "Listen" };
-            constexpr int n = 6, w = 112;
+            const char* names[] { "Source", "Check", "Capture", "X-ray", "Edit", isIr() ? "Save" : "Train", "Listen" };
+            constexpr int n = 7, w = 106;
             auto s = r.removeFromRight (n * w).withSizeKeepingCentre (n * w, 34).translated (0, 3);
             for (int i = 0; i < n; ++i)
             {
@@ -729,6 +757,7 @@ namespace umbrella
                 if (ringOn) { g.setColour (look::soft); g.setFont (look::text (13.5f)); g.drawText ("Depth", depth.getBounds().withX (right().getX()).withWidth (46), juce::Justification::centredLeft); }
                 return;
             }
+            if (step == Step::edit) { heading (g, r, "Edit"); return; }
             if (step == Step::train)
             {
                 heading (g, r, "Train it"); r.removeFromTop (34);
@@ -1137,6 +1166,133 @@ namespace umbrella
             });
         }
 
+        // a pair's two recordings side by side under their own names, to be picked together in Colab; the problem, if there is one
+        static juce::String packForColab (const Package& p)
+        {
+            const auto to = p.forColab(), other = p.partner().folder;
+            to.getChildFile ("TheUmbrella.ipynb").deleteFile();
+            if (! to.createDirectory() || ! p.recording().copyFileTo (to.getChildFile (p.name() + ".wav")) || ! p.partner().recording().copyFileTo (to.getChildFile (other.getFileName() + ".wav"))
+                || ! to.getChildFile ("TheUmbrella.ipynb").replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize))
+                return "Couldn't save to " + to.getFullPathName();
+            return {};
+        }
+
+        // ---- the Edit step ----
+        void openEdit()
+        {
+            io.stop();
+            later (Busy::loading, "Opening " + package.name() + " to edit...", [this, l = leftOf(), r = partner.folder == juce::File() ? Package {} : rightOf()]
+            {
+                auto v = std::make_shared<std::vector<Mono>>();
+                bool ok = true;
+                for (auto* p : { &l, &r })
+                {
+                    if (p->folder == juce::File()) continue;
+                    double rate = 0;
+                    v->push_back (readWav (p->original().existsAsFile() ? p->original() : p->recording(), rate));   // always from the capture as it was made
+                    ok = ok && std::abs (rate - kRate) < 0.01 && v->back().size() == (size_t) kSignalLength;
+                }
+                const auto tone = ok ? edit::toneOf (*v) : XRay::Curve {};
+                const auto was = l.edit();
+                return [this, v, ok, tone, was, name = r.folder == juce::File() ? l.name() : l.name().dropLastCharacters (2)]
+                {
+                    if (! ok) { fail ("That capture's recording is damaged."); return; }
+                    busy = Busy::no; step = Step::edit; unedited = v; edited = nullptr;
+                    nameE.setText (was.isObject() ? name : name + " edited", juce::dontSendNotification);
+                    editPlate.show (tone);
+                    setEdit (was.isObject() ? EditSettings::from (was) : EditSettings {});
+                    redo = 1;
+                };
+            });
+        }
+
+        void workOutEdit()
+        {
+            const int turn = ++mixing;
+            worker.addJob ([turn, from = unedited, set = edits, now = &mixing, safe = juce::Component::SafePointer<View> (this)]
+            {
+                if (turn != now->load()) return;
+                auto e = std::make_shared<Edited> (applyEdits (*from, set, [&] { return turn == now->load(); }));
+                if (e->sides.empty()) return;
+                juce::MessageManager::callAsync ([safe, turn, e]
+                {
+                    if (safe == nullptr || turn != safe->mixing.load() || safe->step != Step::edit) return;
+                    safe->edited = e;
+                    safe->editPlate.show (*e);
+                    if (safe->io.active()) safe->playEdit (safe->io.seconds());
+                    safe->refresh();
+                });
+            });
+        }
+
+        // the last passage before and after, equally loud, so it is the tone that is compared
+        void playEdit (double from)
+        {
+            auto* d = devices.getCurrentAudioDevice();
+            if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
+            if (edited == nullptr || unedited == nullptr) return;
+            if (stopTape) stopTape();
+            const auto a = at (Edited::kFrom), b = at (Edited::kTo);
+            auto cut = [&] (const std::vector<Mono>& v)
+            {
+                std::vector<Mono> s; double e = 0; float top = 0;
+                for (auto& one : v) { s.emplace_back (one.begin() + (long) a, one.begin() + (long) b); const double r = rmsOf (s.back()); e += r * r; top = std::max (top, peakOf (s.back())); }
+                return std::tuple { std::move (s), toDb (std::sqrt (e / (double) v.size())), toDb (top) };
+            };
+            auto [was, wasLoud, wasTop] = cut (*unedited); auto [is, isLoud, isTop] = cut (edited->sides);
+            const float loud = std::min ({ -20.0f, -1.0f - wasTop + wasLoud, -1.0f - isTop + isLoud });
+            for (auto& s : was) for (auto& x : s) x *= std::pow (10.0f, (loud - wasLoud) / 20.0f);
+            for (auto& s : is) for (auto& x : s) x *= std::pow (10.0f, (loud - isLoud) / 20.0f);
+            const bool two = was.size() > 1;
+            const DevicePass::Right other { two ? was[1] : Mono(), two ? is[1] : Mono() };
+            io.choose (editPlate.hearsEdit());
+            io.audition (was[0], is[0], d->getCurrentSampleRate(), 0, 1, 0.0f, from, two ? &other : nullptr);
+            refresh();
+        }
+
+        juce::String editWords() const
+        {
+            if (! edits.any()) return "Shape it before you train it. The edit is saved as a new capture, and " + package.name() + " stays as it is.";
+            if (edited == nullptr || redo > 0) return "Working it out...";
+            juce::StringArray v;
+            if (edits.squeeze) v.add ("The compressor takes off up to " + juce::String (edited->most, 1) + " dB.");
+            v.add ("It peaks at " + juce::String (edited->after, 1) + " dB, and was at " + juce::String (edited->before, 1) + " dB.");
+            if (edited->heldBack) v.add ("It was turned down so that it doesn't clip.");
+            if (package.model().existsAsFile()) v.add ("The new capture has to be trained again.");
+            return v.joinIntoString (" ");
+        }
+
+        void saveEdit()
+        {
+            io.stop(); ++mixing; redo = 0;
+            later (Busy::analysing, "Saving the edit...", [this, l = leftOf(), r = partner.folder == juce::File() ? Package {} : rightOf(), from = unedited, set = edits, name = nameE.getText()]
+            {
+                const auto e = applyEdits (*from, set);
+                const bool two = r.folder != juce::File();
+                const auto home = Package::home();
+                juce::String err;
+                const auto base = two ? Package::freePair (home, name) : name;
+                const auto p = l.saveEdited (home, two ? base + " L" : base, (*from)[0], e.sides[0], set.toVar(), err);
+                if (two && err.isEmpty())
+                {
+                    const auto q = r.saveEdited (home, base + " R", (*from)[1], e.sides[1], set.toVar(), err);
+                    if (err.isEmpty() && ! p.pairWith (q)) err = "Couldn't save to " + p.folder.getFullPathName();
+                    if (err.isEmpty()) err = packForColab (p);
+                }
+                auto rec = std::make_shared<const Mono> (e.sides[0]);
+                const auto bands = bandsOf (*rec, at (12), at (50));
+                return [this, p, rec, bands, err]
+                {
+                    if (err.isNotEmpty()) { fail (err); return; }
+                    busy = Busy::no; package = p; partner = p.partner(); recording = rec; result = side = {};
+                    for (auto* q : { &package, &partner }) if (q->folder != juce::File()) q->notebook().replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize);
+                    clearLayers(); report = {}; report.bands = bands;
+                    unedited = nullptr; edited = nullptr; step = Step::train;
+                    refresh();
+                };
+            });
+        }
+
         // the ring as a left and a right capture
         void savePair (const juce::String& what)
         {
@@ -1156,14 +1312,7 @@ namespace umbrella
                     p = Package::savePair (Package::home(), name, *l, *r, f, what, err);
                 }
                 if (err.isEmpty() && ! p.saveMics (*x, set, trim ? x->pileUp (set, true) : XRay::Curve {})) err = "The pair is saved, but its separate mics couldn't be. Is the disk full?";
-                if (err.isEmpty())
-                {
-                    // both side by side under their own names, to be picked together in Colab
-                    const auto to = p.forColab(), other = p.partner().folder;
-                    if (! to.createDirectory() || ! p.recording().copyFileTo (to.getChildFile (p.name() + ".wav")) || ! p.partner().recording().copyFileTo (to.getChildFile (other.getFileName() + ".wav")))
-                        err = "Couldn't save to " + to.getFullPathName();
-                    to.getChildFile ("TheUmbrella.ipynb").replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize);
-                }
+                if (err.isEmpty()) err = packForColab (p);
                 return [this, l, p, err]
                 {
                     if (err.isNotEmpty()) { fail (err); return; }
@@ -1236,7 +1385,7 @@ namespace umbrella
             for (size_t i = 0; i < mics.size(); ++i) { const bool room = kept.size() + i < (size_t) kMaxLayers; mics[i].name.setEnabled (setup && room); mics[i].input.setEnabled (setup && room); }
             if (ringOn) mics[0].input.setEnabled (setup && ringPass() * ringMics < ring::kSpots);
             for (auto* c : std::initializer_list<juce::Component*> { &depth, &pairB, &monoB }) { c->setVisible (ringOn && step == Step::xray); c->setEnabled (free); }
-            nameE.setEnabled (setup || (free && step == Step::xray));
+            nameE.setEnabled (setup || (free && (step == Step::xray || step == Step::edit)));
             const bool seen = ray != nullptr && ray->size() > 0 && ! (onRing() && step != Step::xray) && step <= Step::xray && (ray->size() > 1 || step == Step::xray);
             plate.setVisible (seen);
             plate.listen.setVisible (step == Step::xray); plate.trim.setVisible (step == Step::xray); plate.trim.setEnabled (free); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
@@ -1246,6 +1395,9 @@ namespace umbrella
             for (auto& w : rows) w.setEnabled (free);
             colabB.setVisible (step == Step::train);
             filesB.setVisible (step >= Step::train);
+            editB.setVisible (step >= Step::train && ! isIr()); editB.setEnabled (free);
+            for (auto* c : std::initializer_list<juce::Component*> { &editPlate, &editControls }) { c->setVisible (step == Step::edit); c->setEnabled (free); }
+            editPlate.listen.setButtonText (io.active() && step == Step::edit ? "Stop" : "Listen");
             const bool heard = step == Step::listen && ! result.original.empty();
             originalB.setVisible (heard); capturedB.setVisible (heard);
             const bool plain = isIr() || dry != nullptr;
@@ -1263,6 +1415,7 @@ namespace umbrella
                 mainB.setButtonText (kept.size() > 1 ? (wantsPair() ? "Save the pair" : "Save the mix") : "Save"); mainB.setEnabled (any && kept.size() > 1); otherB.setButtonText (ringOn ? "The ring..." : "Add a layer...");
             }
             else if (step == Step::source && onRing() && ! kept.empty()) { mainB.setButtonText (startWord()); mainB.setEnabled (sourceReady() && kept.size() < (size_t) ring::kSpots); otherB.setButtonText (kept.size() > 1 ? "To the X-ray" : "Start again"); }
+            else if (step == Step::edit) { mainB.setButtonText (package.partner().folder == juce::File() ? "Save the edit" : "Save the pair"); mainB.setEnabled (edits.any() && signal != nullptr); otherB.setButtonText ("Back"); }
             else if (step == Step::train) { mainB.setButtonText ("Load the .nam"); otherB.setButtonText ("New capture"); }
             else if (step == Step::listen) { mainB.setButtonText (io.active() ? "Stop" : "Play"); mainB.setEnabled (heard); otherB.setButtonText ("New capture"); }
             else if (! ready()) { mainB.setButtonText ("Get the signal"); otherB.setButtonText ("Choose the file..."); }
@@ -1272,6 +1425,7 @@ namespace umbrella
             if (free && ! bad)
             {
                 if (step == Step::xray) tellFinding();
+                else if (step == Step::edit) message = editWords();
                 else if (step == Step::train) message = partner.folder == juce::File() ? package.name() + " is captured and saved. Train it, then load the .nam here."
                                                     : package.isRight() ? "The left side is in. Now load " + package.name() + ".nam, the right one." : leftOf().name() + " and " + rightOf().name() + " are saved. Train them, then load " + package.name() + ".nam here.";
                 else if (step == Step::listen && isIr()) message = irFile.getFileName() + " is saved in Documents, " + edition::name() + ", TheUmbrella IRs.";
@@ -1316,6 +1470,7 @@ namespace umbrella
             if (busy != Busy::no) { stopEverything(); return; }
             bad = false;
             if (step == Step::xray) saveMix();
+            else if (step == Step::edit) saveEdit();
             else if (step == Step::train) chooseModel();
             else if (step == Step::listen) togglePlay();
             else if (! ready()) download();
@@ -1326,7 +1481,8 @@ namespace umbrella
         void otherAction()
         {
             bad = false;
-            if (step >= Step::train) { io.stop(); package = partner = {}; recording = nullptr; clearLayers(); result = side = {}; report = {}; step = Step::source; refresh(); }
+            if (step == Step::edit) { io.stop(); ++mixing; redo = 0; unedited = nullptr; edited = nullptr; openPackage (package); }
+            else if (step >= Step::train) { io.stop(); package = partner = {}; recording = nullptr; clearLayers(); result = side = {}; report = {}; step = Step::source; refresh(); }
             else if (! ready()) chooseSignal();
             else if (step == Step::source && onRing() && ! kept.empty()) { if (kept.size() > 1) step = Step::xray; else clearLayers(); refresh(); }
             else if (step == Step::source && isIr()) { ir::home().createDirectory(); ir::home().revealToUser(); }
@@ -1769,6 +1925,7 @@ namespace umbrella
                 lastPosition = io.position();
                 if (stalled > 45) { io.stop(); started = false; step = Step::source; fail ("The interface stopped answering, so the take was thrown away. Check its cable and Audio settings."); return; }
             }
+            if (redo > 0 && --redo == 0 && step == Step::edit) workOutEdit();
             if (remix > 0 && --remix == 0 && io.active() && step == Step::xray) playMix (0.0);
             if (busy != Busy::no) repaint (foot());
         }
