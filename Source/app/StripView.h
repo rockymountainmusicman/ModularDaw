@@ -280,7 +280,7 @@ namespace graphite
             g.drawEllipse (c.x - ro, c.y - ro, ro * 2, ro * 2, 1.0f);
             const int on = current();
             shown = on;
-            const float rt = (ro + rk) * 0.5f + 1.0f;
+            const float rt = (ro + rk) * 0.5f + 2.0f;   // clear of the gain knob's scale
             g.setFont (juce::FontOptions (std::max (8.0f, ro * 0.27f), juce::Font::bold));
             for (int i = 0; i < (int) steps.size(); ++i)
             {
