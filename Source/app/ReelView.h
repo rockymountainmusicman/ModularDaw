@@ -63,7 +63,7 @@ public:
     {
         const double secs = std::max ({ 120.0, (double) deck.lastSample() / sr() + 30.0, deck.seconds() + 30.0, reach });
         const int w = std::max (minW, kNames + (int) (secs * pps));
-        const int h = std::max (minH, kRuler + kLane * lanes() + 8);
+        const int h = std::max (minH, laneY (lanes()) + 8);
         if (w != getWidth() || h != getHeight()) setSize (w, h);
     }
 
@@ -153,7 +153,7 @@ public:
                 const auto lr = laneRect (lane);
                 const float sx0 = xOf (drag.take->end()), sx1 = xOf (p.end);
                 juce::ColourGradient cg (juce::Colour (0x667fd1a8), sx0, 0, juce::Colour (0x007fd1a8), sx1, 0, false);
-                g.setGradientFill (cg); g.fillRect (sx0, (float) lr.getY() + 3, sx1 - sx0, (float) kLane - 8);
+                g.setGradientFill (cg); g.fillRect (sx0, (float) lr.getY() + 3, sx1 - sx0, (float) laneH (lane) - 8);
             }
             if (drag.mode == Zone::trimLeft || drag.mode == Zone::trimRight)
             {
@@ -162,7 +162,7 @@ public:
                 const auto txt = (drag.handle == HandleMode::fade ? "fade " + barsBeats (left ? p.fadeIn : p.fadeOut)
                                   : drag.handle == HandleMode::stretch ? "rings " + barsBeats (p.end - p.start)
                                   : barsBeats (p.end - p.start)) + (drag.free ? "  (free)" : "");
-                const float x = xOf (left ? p.start : p.end), y = (float) (kRuler + lane * kLane + 4);
+                const float x = xOf (left ? p.start : p.end), y = (float) (laneY (lane) + 4);
                 juce::Rectangle<float> box (left ? x + 6 : x - 136, y, 130, 18);
                 g.setColour (juce::Colour (0xe0111214)); g.fillRoundedRectangle (box, 3);
                 g.setColour (juce::Colour (0xffffd36b)); g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
@@ -175,7 +175,7 @@ public:
         {
             const auto vis = visibleArea();
             juce::Rectangle<float> r = dropLane >= 0 ? laneRect (dropLane).toFloat().withLeft ((float) dropX)
-                                                    : juce::Rectangle<float> ((float) dropX, (float) (kRuler + tapeLanes() * kLane), (float) vis.getRight() - (float) dropX, (float) kLane);
+                                                    : juce::Rectangle<float> ((float) dropX, (float) laneY (tapeLanes()), (float) vis.getRight() - (float) dropX, (float) kLane);
             g.setColour (juce::Colour (0x3366b3ff)); g.fillRect (r);
             g.setColour (juce::Colour (0xff66b3ff)); g.drawRect (r, 2.0f);
             g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
@@ -188,8 +188,8 @@ public:
         {
             const auto lr = laneRect (hlLane);
             const float hx0 = xOf (hlA), hx1 = xOf (hlB);
-            g.setColour (juce::Colour (0x55ffd36b)); g.fillRect (hx0, (float) lr.getY() + 3, hx1 - hx0, (float) kLane - 8);
-            g.setColour (juce::Colour (0xffffd36b)); g.drawRect (hx0, (float) lr.getY() + 3, hx1 - hx0, (float) kLane - 8, 1.5f);
+            g.setColour (juce::Colour (0x55ffd36b)); g.fillRect (hx0, (float) lr.getY() + 3, hx1 - hx0, (float) laneH (hlLane) - 8);
+            g.setColour (juce::Colour (0xffffd36b)); g.drawRect (hx0, (float) lr.getY() + 3, hx1 - hx0, (float) laneH (hlLane) - 8, 1.5f);
         }
 
         // the trim handle under the mouse: a [ at a take's start or a ] at its end; drag it to trim (the audio stays
@@ -201,7 +201,7 @@ public:
         {
             const bool left = hoverZone == Zone::trimLeft;
             const float x = xOf (left ? hoverTake->start : hoverTake->end());
-            const float y0 = (float) (kRuler + hoverLane * kLane + 3), y1 = y0 + (float) kLane - 6;
+            const float y0 = (float) (laneY (hoverLane) + 3), y1 = y0 + (float) laneH (hoverLane) - 6;
             juce::Path br;
             const float w = 7.0f, d = left ? w : -w;
             br.startNewSubPath (x + d, y0); br.lineTo (x, y0); br.lineTo (x, y1); br.lineTo (x + d, y1);
@@ -344,13 +344,15 @@ public:
         g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
         for (int i = 0; i < (int) tracks.size(); ++i)
         {
-            auto r = juce::Rectangle<int> (vis.getX() + 6, laneRect (i).getY(), kNames - 10, kLane);
+            auto r = juce::Rectangle<int> (vis.getX() + 6, laneRect (i).getY(), kNames - 10, laneH (i));
+            if (auto c = laneColourOf (i)) { g.setColour (juce::Colour (c)); g.fillRect (vis.getX(), r.getY() + 2, 4, r.getHeight() - 6); }
             g.setColour (tracks[(size_t) i].track->armed.load() ? juce::Colour (0xffff6b5e) : juce::Colour (0xffc9ced4));
             g.drawFittedText (juce::String (tracks[(size_t) i].name), r, juce::Justification::centredLeft, 2);
         }
         for (int i = 0; i < (int) midis.size(); ++i)
         {
-            auto r = juce::Rectangle<int> (vis.getX() + 6, laneRect (tapeLanes() + i).getY(), kNames - 10, kLane);
+            auto r = juce::Rectangle<int> (vis.getX() + 6, laneRect (tapeLanes() + i).getY(), kNames - 10, laneH (tapeLanes() + i));
+            if (auto c = laneColourOf (tapeLanes() + i)) { g.setColour (juce::Colour (c)); g.fillRect (vis.getX(), r.getY() + 2, 4, r.getHeight() - 6); }
             g.setColour (midis[(size_t) i].track->armed.load() ? juce::Colour (0xffff6b5e) : juce::Colour (0xff8fd6a0));
             g.drawFittedText (juce::String (midis[(size_t) i].name) + "\nMIDI", r, juce::Justification::centredLeft, 2);
         }
@@ -372,6 +374,11 @@ public:
         if (e.y < top + kRuler) { scrubbing = true; deck.locate (sampleAt ((float) e.x)); repaint(); return; }
         if (e.x < visibleArea().getX() + kNames)
         {
+            if (const int edge = laneEdgeAt (e.position.y); edge >= 0 && ! e.mods.isPopupMenu())
+            {   // the bottom edge of a lane, in the names: drag it to make the track taller or shorter
+                heightDrag = { edge, e.y, laneH (edge) };
+                return;
+            }
             const int lane = laneAt (e.position.y);
             if (lane >= 0 && lane < lanes() && e.mods.isPopupMenu()) { nameMenu (lane); return; }
         }
@@ -455,6 +462,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (heightDrag.lane >= 0) { setLaneH (heightDrag.lane, heightDrag.startH + (e.y - heightDrag.downY)); return; }
         if (scrubbing) { deck.locate (sampleAt ((float) e.x)); repaint(); return; }
         if (loopDrag.active) { loopMouseDrag (e); return; }
         if (hlDragging && hlTake != nullptr)
@@ -494,12 +502,13 @@ public:
         drag.active = true;
         drag.dx = e.position.x - drag.downX;
         drag.free = e.mods.isAltDown();   // the [ and ] snap to the beat; Alt drags freely
-        drag.dLane = drag.mode == Zone::body ? (int) std::floor ((e.position.y - (float) kRuler) / (float) kLane) - drag.lane : 0;
+        drag.dLane = drag.mode == Zone::body ? laneAt (e.position.y) - drag.lane : 0;
         repaint();
     }
 
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (heightDrag.lane >= 0) { heightDrag = {}; return; }
         scrubbing = false;
         if (hlDragging) { hlDragging = false; if (hlB - hlA < 64) hlTake = nullptr; repaint(); return; }
         if (loopDrag.active) { loopDrag = {}; if (onLoopChanged) onLoopChanged(); repaint(); return; }
@@ -615,6 +624,7 @@ public:
 
     void mouseMove (const juce::MouseEvent& e) override
     {
+        if (e.x < visibleArea().getX() + kNames && laneEdgeAt (e.position.y) >= 0) { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); return; }
         if (const auto ch = findClip (e.position); ch.clip != nullptr)
         {
             setMouseCursor (ch.zone == Zone::body ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::LeftRightResizeCursor);
@@ -1035,7 +1045,7 @@ private:
         b.setText (laneName (lane), false);
         b.selectAll();
         b.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-        b.setBounds (visibleArea().getX() + 3, laneRect (lane).getY() + kLane / 2 - 12, kNames - 6, 22);
+        b.setBounds (visibleArea().getX() + 3, laneRect (lane).getY() + laneH (lane) / 2 - 12, kNames - 6, 22);
         auto finish = [this, lane] (bool keep)
         {
             if (nameBox == nullptr) return;
@@ -1059,13 +1069,100 @@ private:
         repaint();
     }
 
+    // Umberto, December 23: expand or contract each track, and a colour for each (the drums blue, the guitar red)
     void nameMenu (int lane)
     {
-        juce::PopupMenu m;
+        juce::PopupMenu m, height, colour;
         m.addItem ("Rename (double-click the name)", [this, lane] { editName (lane); });
         m.addItem (lane < tapeLanes() ? "Back to its console name" : "Back to its numbered name", [this, lane] { rename (lane, {}); });
+        const int now = laneH (lane);
+        const std::pair<const char*, int> sizes[] = { { "Short", 36 }, { "Normal", kLane }, { "Tall", 96 }, { "Taller", 150 }, { "Tallest", 220 } };
+        for (auto& [name, h] : sizes) height.addItem (name, true, now == h, [this, lane, h = h] { setLaneH (lane, h); });
+        height.addSeparator();
+        for (auto& [name, h] : sizes)
+            height.addItem (juce::String ("Every track: ") + name, [this, h = h] { for (int i = 0; i < lanes(); ++i) setLaneH (i, h); });
+        m.addSeparator();
+        m.addSubMenu ("Height  (or drag the bottom edge of the name)", height);
+        const std::pair<const char*, juce::uint32> swatches[] = { { "Blue", 0xff3d7fd6 }, { "Red", 0xffd64a3d }, { "Orange", 0xffe08a2c }, { "Yellow", 0xffd8c23a },
+                                                                   { "Green", 0xff4caf50 }, { "Teal", 0xff2fa8a0 }, { "Purple", 0xff8e5ad6 }, { "Pink", 0xffd65a9e },
+                                                                   { "Brown", 0xff9a6a3c }, { "Grey", 0xff8a9098 } };
+        const auto mine = laneColourOf (lane);
+        for (auto& [name, c] : swatches)
+        {
+            juce::PopupMenu::Item it (name);
+            it.colour = juce::Colour (c);
+            it.isTicked = mine == c;
+            it.action = [this, lane, c = c] { setLaneColour (lane, c); };
+            colour.addItem (it);
+        }
+        colour.addSeparator();
+        colour.addItem ("Colour wheel or HTML code...", [this, lane] { pickColour (lane); });
+        colour.addItem ("No colour", mine != 0, false, [this, lane] { setLaneColour (lane, 0); });
+        m.addSubMenu ("Colour", colour);
         m.showMenuAsync (juce::PopupMenu::Options());
     }
+
+    // a colour wheel with an HTML code box (#RRGGBB), beside the track's name
+    void pickColour (int lane)
+    {
+        struct Picker final : juce::Component, private juce::ChangeListener
+        {
+            std::function<void (juce::uint32)> onPick;
+            juce::ColourSelector wheel { juce::ColourSelector::showColourspace | juce::ColourSelector::showSliders | juce::ColourSelector::showColourAtTop };
+            juce::TextEditor code;
+            juce::Label codeL;
+            Picker (juce::Colour start)
+            {
+                wheel.setCurrentColour (start, juce::dontSendNotification);
+                wheel.addChangeListener (this);
+                addAndMakeVisible (wheel);
+                codeL.setText ("HTML code", juce::dontSendNotification);
+                addAndMakeVisible (codeL);
+                code.setText ("#" + start.toDisplayString (false), false);
+                code.setInputRestrictions (7, "#0123456789abcdefABCDEF");
+                code.onReturnKey = code.onFocusLost = [this]
+                {
+                    auto t = code.getText().trim().removeCharacters ("#");
+                    if (t.length() == 3) t = juce::String::charToString (t[0]) + t[0] + t[1] + t[1] + t[2] + t[2];
+                    if (t.length() != 6) return;
+                    const auto c = juce::Colour ((juce::uint32) (0xff000000u | (juce::uint32) t.getHexValue32()));
+                    wheel.setCurrentColour (c, juce::dontSendNotification);
+                    if (onPick) onPick (c.getARGB());
+                };
+                addAndMakeVisible (code);
+                setSize (300, 330);
+            }
+            void resized() override
+            {
+                auto r = getLocalBounds().reduced (6);
+                auto row = r.removeFromBottom (26);
+                codeL.setBounds (row.removeFromLeft (80)); code.setBounds (row);
+                r.removeFromBottom (6);
+                wheel.setBounds (r);
+            }
+            void changeListenerCallback (juce::ChangeBroadcaster*) override
+            {
+                const auto c = wheel.getCurrentColour().withAlpha (1.0f);
+                code.setText ("#" + c.toDisplayString (false), false);
+                if (onPick) onPick (c.getARGB());
+            }
+        };
+        const auto now = laneColourOf (lane);
+        auto p = std::make_unique<Picker> (now != 0 ? juce::Colour (now) : juce::Colour (0xff3d7fd6));
+        p->onPick = [safe = juce::Component::SafePointer<ReelContent> (this), lane] (juce::uint32 c) { if (safe != nullptr) safe->setLaneColour (lane, c); };
+        const auto r = laneRect (lane).withX (visibleArea().getX()).withWidth (kNames);
+        juce::CallOutBox::launchAsynchronously (std::move (p), localAreaToGlobal (r), nullptr);
+    }
+
+    // the lane whose bottom edge is within 3 pixels of y, or -1
+    int laneEdgeAt (float y) const
+    {
+        int bottom = kRuler;
+        for (int k = 0; k < lanes(); ++k) { bottom += laneH (k); if (std::abs (y - (float) (bottom - 1)) <= 3.0f) return k; }
+        return -1;
+    }
+    struct HeightDrag { int lane = -1, downY = 0, startH = 0; };
+    HeightDrag heightDrag;
 
     // ---- the loop / render bar ----
     struct LoopDrag { bool active = false, punch = false; enum Mode { create, move, left, right } mode = create; int64_t down = 0, start = 0, end = 0; };
@@ -1247,7 +1344,46 @@ private:
 
     int tapeLanes() const { return (int) deck.trackList().size(); }
     int lanes() const { return tapeLanes() + (int) deck.midiList().size(); }
-    int laneAt (float y) const { return (int) std::floor ((y - (float) kRuler) / (float) kLane); }
+    // lane heights: each track's own (dragged at its bottom edge, or from its name's menu), else the normal one
+    static constexpr int kLaneMin = 34, kLaneMax = 240;
+    int laneH (int i) const
+    {
+        int h = 0;
+        if (i >= 0 && i < tapeLanes()) h = deck.trackList()[(size_t) i].track->laneHeight;
+        else if (i >= tapeLanes() && i < lanes()) h = deck.midiList()[(size_t) (i - tapeLanes())].track->laneHeight;
+        return h > 0 ? std::clamp (h, kLaneMin, kLaneMax) : kLane;
+    }
+    void setLaneH (int i, int h)
+    {
+        h = h == kLane ? 0 : std::clamp (h, kLaneMin, kLaneMax);
+        if (i >= 0 && i < tapeLanes()) deck.trackList()[(size_t) i].track->laneHeight = h;
+        else if (i >= tapeLanes() && i < lanes()) deck.midiList()[(size_t) (i - tapeLanes())].track->laneHeight = h;
+        else return;
+        updateSize (getWidth(), getParentHeight());
+        repaint();
+    }
+    juce::uint32 laneColourOf (int i) const
+    {
+        if (i >= 0 && i < tapeLanes()) return deck.trackList()[(size_t) i].track->laneColour;
+        if (i >= tapeLanes() && i < lanes()) return deck.midiList()[(size_t) (i - tapeLanes())].track->laneColour;
+        return 0;
+    }
+    void setLaneColour (int i, juce::uint32 c)
+    {
+        if (i >= 0 && i < tapeLanes()) deck.trackList()[(size_t) i].track->laneColour = c;
+        else if (i >= tapeLanes() && i < lanes()) deck.midiList()[(size_t) (i - tapeLanes())].track->laneColour = c;
+        repaint();
+    }
+    // the top of lane i (lanes() gives the bottom of the last)
+    int laneY (int i) const { int y = kRuler; for (int k = 0; k < i; ++k) y += laneH (k); return y; }
+    int laneAt (float y) const
+    {
+        if (y < (float) kRuler) return -1;
+        int top = kRuler;
+        const int n = lanes();
+        for (int k = 0; k < n; ++k) { const int h = laneH (k); if (y < (float) (top + h)) return k; top += h; }
+        return n + (int) std::floor ((y - (float) top) / (float) kLane);   // past the last: as if more normal lanes followed
+    }
     double bps() const { return std::clamp (HostPlayHead::get().bpm.load(), 20.0, 400.0) / 60.0 / std::max (1.0, sr()); }
     float xOfBeat (double b) const { return xOf ((int64_t) std::llround (b / bps())); }
     double beatAt (float x) const { return std::max (0.0, (double) (x - (float) kNames) / pps * sr() * bps()); }
@@ -1386,9 +1522,10 @@ private:
     {
         auto lr = laneRect (lane);
         const float x0 = xOfBeat (start), x1 = xOfBeat (end);
-        auto r = juce::Rectangle<float> (x0, (float) lr.getY() + 3, std::max (2.0f, x1 - x0), (float) kLane - 8);
+        auto r = juce::Rectangle<float> (x0, (float) lr.getY() + 3, std::max (2.0f, x1 - x0), (float) laneH (lane) - 8);
         const bool muted = c.muted.load();
-        g.setColour ((muted ? juce::Colour (0xff3a3d42) : juce::Colour (0xff2e6b45)).withAlpha (ghost ? 0.7f : 1.0f));
+        const auto own = laneColourOf (lane);
+        g.setColour ((muted ? juce::Colour (0xff3a3d42) : own != 0 ? juce::Colour (own).withAlpha (1.0f).withMultipliedBrightness (0.75f) : juce::Colour (0xff2e6b45)).withAlpha (ghost ? 0.7f : 1.0f));
         g.fillRoundedRectangle (r, 3);
         // the notes it plays, squeezed into the clip's height
         int lo = 127, hi = 0;
@@ -1425,7 +1562,7 @@ private:
         return getLocalBounds();
     }
 
-    juce::Rectangle<int> laneRect (int i) const { return { 0, kRuler + i * kLane, getWidth(), kLane - 2 }; }
+    juce::Rectangle<int> laneRect (int i) const { return { 0, laneY (i), getWidth(), laneH (i) - 2 }; }
 
     juce::AudioThumbnail& thumbFor (const juce::File& f)
     {
@@ -1452,9 +1589,11 @@ private:
     {
         auto lr = laneRect (lane);
         const float x0 = xOf (start), x1 = xOf (end);
-        auto r = juce::Rectangle<float> (x0, (float) lr.getY() + 3, std::max (2.0f, x1 - x0), (float) kLane - 8);
+        auto r = juce::Rectangle<float> (x0, (float) lr.getY() + 3, std::max (2.0f, x1 - x0), (float) laneH (lane) - 8);
         const bool muted = t.muted.load();
-        const auto body = muted ? juce::Colour (0xff3a3d42) : onTop ? juce::Colour (0xff2f5a8a) : juce::Colour (0xff27415f);
+        const auto own = laneColourOf (lane);
+        const auto mine = juce::Colour (own).withAlpha (1.0f).withMultipliedBrightness (0.75f);
+        const auto body = muted ? juce::Colour (0xff3a3d42) : own != 0 ? (onTop ? mine : mine.darker (0.35f)) : onTop ? juce::Colour (0xff2f5a8a) : juce::Colour (0xff27415f);
         g.setColour (body.withAlpha (ghost ? 0.7f : 1.0f));
         g.fillRoundedRectangle (r, 3);
 
@@ -1486,7 +1625,7 @@ private:
     {
         Hit h;
         if (p.y < (float) (visibleArea().getY() + kRuler) || p.x < (float) (visibleArea().getX() + kNames)) return h;
-        const int lane = (int) ((p.y - (float) kRuler) / (float) kLane);
+        const int lane = laneAt (p.y);
         auto& tracks = deck.trackList();
         if (lane < 0 || lane >= (int) tracks.size()) return h;
         auto& list = tracks[(size_t) lane].track->takes->takes;
@@ -1496,7 +1635,7 @@ private:
             const float x0 = xOf (t.start), x1 = xOf (t.end());
             if (p.x < x0 || p.x > x1) continue;
             h.take = &t; h.track = tracks[(size_t) lane].track; h.lane = lane;
-            const float top = (float) (kRuler + lane * kLane + 3);
+            const float top = (float) (laneY (lane) + 3);
             const float fi = x0 + (float) ((double) t.fadeIn / sr() * pps), fo = x1 - (float) ((double) t.fadeOut / sr() * pps);
             if (p.y < top + (float) kHandle && std::abs (p.x - fi) < (float) kHandle) h.zone = Zone::fadeIn;
             else if (p.y < top + (float) kHandle && std::abs (p.x - fo) < (float) kHandle) h.zone = Zone::fadeOut;
@@ -1618,7 +1757,7 @@ private:
 class ReelZoomBar final : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
-    static constexpr int kHeight = 22, kGrip = 9;
+    static constexpr int kHeight = 25, kGrip = 9;   // a few pixels taller (Umberto, December 23)
 
     ReelZoomBar (ReelContent& c, juce::Viewport& v, TapeDeck& d) : content (c), viewport (v), deck (d) {}
 

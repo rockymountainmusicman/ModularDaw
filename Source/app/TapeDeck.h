@@ -119,6 +119,8 @@ public:
     ~TapeTrack() override { delete pending.exchange (nullptr); delete retired.exchange (nullptr); delete active; }
 
     std::atomic<bool> armed { false };
+    int laneHeight = 0;                      // message thread: its lane's height on the Reel (0 = the normal one)
+    juce::uint32 laneColour = 0;             // and its colour there (0 = none: the usual blue)
     std::atomic<bool> direct { false };      // DIR: the input is heard before the console, not through this track
     std::atomic<bool> liveInput { true };    // the In jack carries a device input (set by the console's patching)
     std::atomic<juce::AudioFormatWriter::ThreadedWriter*> writer { nullptr };   // set while recording

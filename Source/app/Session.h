@@ -168,6 +168,8 @@ namespace session
             {
                 auto* cx = sx->createNewChildElement ("Channel");
                 if (! ch.label.empty()) cx->setAttribute ("name", juce::String (ch.label));
+                if (ch.tape->laneHeight > 0) cx->setAttribute ("laneHeight", ch.tape->laneHeight);
+                if (ch.tape->laneColour != 0) cx->setAttribute ("laneColour", juce::Colour (ch.tape->laneColour).toDisplayString (false));
                 if (ch.inA != -1) cx->setAttribute ("input", ch.inA);
                 if (ch.inB >= 0) cx->setAttribute ("input2", ch.inB);
                 if (ch.freeze->frozen()) cx->setAttribute ("frozen", path (ch.freeze->file));
@@ -204,6 +206,8 @@ namespace session
             auto* ix = root.createNewChildElement ("Instrument");
             ix->setAttribute ("name", juce::String (t.name));
             ix->setAttribute ("listening", t.src->listening.load());
+            if (t.src->midi.laneHeight > 0) ix->setAttribute ("laneHeight", t.src->midi.laneHeight);
+            if (t.src->midi.laneColour != 0) ix->setAttribute ("laneColour", juce::Colour (t.src->midi.laneColour).toDisplayString (false));
             if (t.freeze->frozen()) ix->setAttribute ("frozen", path (t.freeze->file));
             if (live == nullptr) for (auto& clip : t.src->midi.list().clips) midixml::save (*clip, *ix);
             if (auto u = t.src->unit())
@@ -420,6 +424,8 @@ namespace session
                 if (k >= (int) sec.channels.size()) break;
                 auto& ch = sec.channels[(size_t) k++];
                 ch.label = cx->getStringAttribute ("name").toStdString();
+                ch.tape->laneHeight = cx->getIntAttribute ("laneHeight");
+                ch.tape->laneColour = cx->hasAttribute ("laneColour") ? (0xff000000u | (juce::uint32) cx->getStringAttribute ("laneColour").getHexValue32()) : 0u;
                 ch.inA = cx->getIntAttribute ("input", -1);
                 ch.inB = cx->getIntAttribute ("input2", -1);
                 c.wireInput (ch, channelIndex);
@@ -480,6 +486,8 @@ namespace session
             auto& t = c.instruments[(size_t) ti];
             t.name = ix->getStringAttribute ("name").toStdString();
             t.src->listening = ix->getBoolAttribute ("listening", true);
+            t.src->midi.laneHeight = ix->getIntAttribute ("laneHeight");
+            t.src->midi.laneColour = ix->hasAttribute ("laneColour") ? (0xff000000u | (juce::uint32) ix->getStringAttribute ("laneColour").getHexValue32()) : 0u;
             if (build && ix->hasAttribute ("frozen"))
                 frozen.push_back ({ { Console::FreezeRef::instrument, ti }, portable::find (dir, ix->getStringAttribute ("frozen")) });
             if (live == nullptr)

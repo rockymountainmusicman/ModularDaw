@@ -108,6 +108,8 @@ public:
     MidiTrack (Transport& t, const std::atomic<double>& tempo) : transport (t), bpm (tempo) { slot.publish (std::make_shared<ClipList>()); }
 
     std::atomic<bool> armed { false };
+    int laneHeight = 0;               // message thread: its lane's height on the Reel (0 = the normal one)
+    juce::uint32 laneColour = 0;      // and its colour there (0 = none: the usual green)
 
     // ---- message thread ----
     const ClipList& list() const { return *slot.published(); }

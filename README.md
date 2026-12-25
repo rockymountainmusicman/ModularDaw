@@ -152,6 +152,10 @@ with its sources (their own direct sound included). Solos are saved with the ses
 
 ## Reel (timeline)
 
+Right-click a track's name for its **Height** (Short to Tallest, or every track at once; or drag the bottom edge of the
+name) and its **Colour** (ten swatches, or a colour wheel with an HTML code box such as #3D7FD6). The colour shows on
+the track's takes or clips and as a stripe by its name. Both are saved with the session.
+
 **Reel** in the transport row shows every tape track on a timeline, in its tape-machine cabinet under the console (see
 **Studio layout** below; **Detach** puts it in its own window, for a second screen).
 Click or drag the ruler to move the tape. Drag a take to move it, also up or down onto another track; drag its left or
@@ -485,7 +489,8 @@ plus the fader, trim, mute and the same takes; the files are shared, not copied)
 desk has it, pan centred, fader and trim at 0 dB, sends down. Plugins and cords stay, and one Ctrl Z brings it all back.
 
 In an insert's menu, **Open** comes first (Open The Workshop, or the plugin's name). On a bypassed insert it turns it on
-as it opens.
+as it opens. In a new session The Workshop waits in every slot one switched off, so it costs nothing until you open it.
+A plugin that won't load says why if it gave a reason, and what usually causes it.
 
 A take that was trimmed so it starts or ends in the middle of its recording, with no fade there, gets 3 ms of fade at
 that edge, so it doesn't click (in playback and bounces). Pieces of a split that still meet carry straight on.
@@ -788,6 +793,29 @@ interface for that rate, and says so if the interface can't switch.
 **File** (left of Open) has **New project** (offers to save first), **Open**, **Open recent** (the last ten sessions,
 and *Clear the list*), **Save**, **Save as**, **Show the session folder**, **Bounce** and **Exit**. New project keeps
 the console model, the audio settings and the layout, and starts an empty session with a fresh history.
+
+It also has **Bounce stems**: every track that plays (unmuted, with takes) and every instrument track, each soloed and
+bounced on its own through the whole chain in the bounce settings, one file each in a folder you name. The solos are
+as they were afterwards, and a stem that comes out silent is left out. **Bounce stems of the render range** does the
+same over the range. **Export the song's MIDI** writes one .mid file with a track for each instrument track (every clip
+that isn't muted, where it sits on the reel) at the song's tempo and meter.
+
+When the bounce is an MP3, the prompt asks for its **details**: artist, title (the song's name to start with), genre,
+year and style, written as an ID3 tag that music players show (the style as the comment).
+
+## Safety limiter
+
+The very last thing on the main out, after the master fader, in every desk: a brick wall that nothing goes past. It
+looks 64 samples ahead (about 1.3 ms at 48 kHz, counted in the latency so bounces still start on the sample), and below
+its ceiling (-0.3 dBFS; right-click its lamp for -0.1 or -1.0) the mix comes out exactly as it went in. The **SAFETY**
+lamp under the master fader shows how many dB it is taking off; click it to switch it off. When it has been taking off
+more than 3 dB for about a second, the status line says how much to bring the master down and names the loudest track.
+Sessions remember it; older ones open with it on.
+
+## Notes
+
+**Notes** in the top row turns the helpful notes on or off: point at any control and a short note pops up saying what
+it does. They are on until you turn them off, and the app remembers.
 
 ## Backdrop and Show desktop
 

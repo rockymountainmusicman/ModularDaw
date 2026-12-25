@@ -265,6 +265,8 @@ private:
         const float fader = before[(size_t) k].dsp->faderDb.load(), trim = before[(size_t) k].dsp->trimDb.load();
         const bool mute = before[(size_t) k].dsp->mute.load();
         const auto label = before[(size_t) k].label;
+        const int laneHeight = before[(size_t) k].tape->laneHeight;
+        const auto laneColour = before[(size_t) k].tape->laneColour;
         std::vector<TapeDeck::TakePtr> takes;
         if (recordings) for (auto& t : before[(size_t) k].tape->takes->takes) if (auto c = console.deck.copyOf (*t, true); c->reader != nullptr) takes.push_back (c);
         if (! console.addChannels (section, 1)) return;
@@ -272,6 +274,7 @@ private:
         auto& ch = chans.back();
         auto problems = trackcopy::paste (console, ch, host, *settings, trackcopy::all);
         ch.dsp->faderDb = fader; ch.dsp->trimDb = trim; ch.dsp->mute = mute;
+        ch.tape->laneHeight = laneHeight; ch.tape->laneColour = laneColour;
         if (! takes.empty())
         {
             auto list = std::make_shared<TakeList>();
