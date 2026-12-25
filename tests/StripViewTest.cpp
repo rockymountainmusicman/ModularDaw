@@ -59,6 +59,12 @@ static void layout (int model, bool bus, int height)
             CHECK (k->getWidth() >= 17, "%s: knob %s is only %d across", at, k->getTooltip().toRawUTF8(), k->getWidth());
             continue;
         }
+        if (dynamic_cast<graphite::StepRing*> (c) != nullptr)   // a double knob's ring: the gain knob sits in its middle
+        {
+            CHECK (area.contains (c->getBounds()), "%s: a frequency ring leaves the strip", at);
+            things.push_back ({ c->getBounds(), "ring" });
+            continue;
+        }
         if (dynamic_cast<juce::Slider*> (c) != nullptr) { CHECK (c->getHeight() >= StripView::kMinFader, "%s: the fader is only %d tall", at, c->getHeight()); }
         CHECK (! c->getBounds().isEmpty() && area.contains (c->getBounds()), "%s: something leaves the strip", at);
         auto* b = dynamic_cast<juce::Button*> (c);
@@ -74,7 +80,11 @@ static void layout (int model, bool bus, int height)
         for (size_t j = i + 1; j < (size_t) knobs; ++j)
             CHECK (dials[i].getCentre().getDistanceFrom (dials[j].getCentre()) >= (dials[i].getWidth() + dials[j].getWidth()) * 0.5f * knobart::kBaseR - 0.5f,
                    "%s: knobs %d and %d touch", at, (int) i, (int) j);
-        for (auto& t : things) CHECK (! circleHits (dials[i], t.first.toFloat()), "%s: knob %d touches %s", at, (int) i, t.second.toRawUTF8());
+        for (auto& t : things)
+        {
+            if (t.second == "ring" && t.first.toFloat().getCentre().getDistanceFrom (dials[i].getCentre()) < 1.0f) continue;
+            CHECK (! circleHits (dials[i], t.first.toFloat()), "%s: knob %d touches %s", at, (int) i, t.second.toRawUTF8());
+        }
     }
 }
 

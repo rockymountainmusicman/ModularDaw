@@ -270,6 +270,18 @@ int main()
         CHECK (p2 - q2 > 4.5 && p2 - q2 < 7.5 && std::abs (p1 - q1) < 0.5, "Push: more harmonics (+%.1f dB), the same loudness (%.2f dB)", p2 - q2, p1 - q1);
         std::printf ("Cumberland 57: Low %.2f dB at 50 Hz, High %.2f dB at 12 kHz, %.2f at 800 Hz; 2nd %.1f, 3rd %.1f dB; Push +%.1f dB of 2nd\n", lo, hi, midF, h2, h3, p2 - q2);
     }
+    {   // Marlow 73: DRIVE adds colour at the same loudness, LINE skips the mic transformer and is cleaner
+        auto make = [] { auto s = std::make_unique<GraphiteStrip>(); s->model = GraphiteStrip::marlow73; return s; };
+        auto s = make();
+        const double q1 = harmonic (*s, 500, 1, 0.25f), q2 = harmonic (*s, 500, 2, 0.25f) - q1;
+        s = make(); s->weight = true;
+        const double p1 = harmonic (*s, 500, 1, 0.25f), p2 = harmonic (*s, 500, 2, 0.25f) - p1;
+        CHECK (p2 - q2 > 3.0 && std::abs (p1 - q1) < 0.6, "Marlow Drive: more harmonics (+%.1f dB), the same loudness (%.2f dB)", p2 - q2, p1 - q1);
+        s = make(); s->lineIn = true;
+        const double l1 = harmonic (*s, 500, 1, 0.25f), l2 = harmonic (*s, 500, 2, 0.25f) - l1;
+        CHECK (l2 < q2 - 3.0 && std::abs (l1 - q1) < 0.6, "Marlow Line: cleaner than Mic (%.1f vs %.1f dB), the same loudness (%.2f dB)", l2, q2, l1 - q1);
+        std::printf ("Marlow 73: 2nd harmonic Mic %.1f, Drive %.1f, Line %.1f dB\n", q2, p2, l2);
+    }
     {   // the tube limiter: untouched when out, 2 to 1, firm on Limit, Single and Dual recovery, no jump at the switch
         auto make = [] { auto c = std::make_unique<TubeLimiter>(); c->in = true; c->dual = false; return c; };
         TubeLimiter off;

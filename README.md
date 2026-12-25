@@ -729,7 +729,10 @@ manners:
   shelves (±10 dB), a soft-knee compressor with a release that follows the music, no gate, and a slightly darker top.
 - **Marlow 73**: blue-grey with big class-A knobs. Stepped low shelf (35, 60, 110, 220 Hz), stepped mid (360 Hz to
   7.2 kHz) whose width tightens as you push it, fixed 12 kHz high shelf, stepped high-pass (50 to 300 Hz), and the
-  rich drive with weight in the low end. No dynamics section.
+  rich drive with weight in the low end. No dynamics section. The mid and low bands are **double knobs**: the gain
+  knob sits in a ring with the frequencies printed round it. Click a number to jump to it, roll the wheel over the ring
+  for one step, or drag round it. Under the input knob, **LINE** skips the mic transformer (cleaner, lighter) and
+  **DRIVE** sends 6 dB more into the preamp and takes it off after, for more colour at the same loudness.
 - **Ridgeline 16**: slate grey with coloured caps (orange gain, blue HF, grey-green mid, black LF) and a VU meter at
   the top of every channel (0 VU = -18 dBFS, about 300 ms ballistics). A punchy discrete-style preamp with a
   **WEIGHT** switch (the input transformer pushed harder: about +1.5 dB firmer low end and more drive), a stepped

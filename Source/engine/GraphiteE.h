@@ -226,7 +226,8 @@ namespace mdaw
         std::atomic<float> hmfDb { 0 }, hmfHz { 3000 }, hmfQ { 1.0f };   // 600 .. 7k
         std::atomic<float> hfDb { 0 }, hfHz { 10000 };   // 1.5k .. 16k
         std::atomic<bool>  hfBell { false };
-        std::atomic<bool>  weight { false };            // Ridgeline: the input transformer's extra weight and push. Cumberland: its Push key
+        std::atomic<bool>  weight { false };            // Ridgeline: the input transformer's extra weight and push. Cumberland: its Push key. Marlow: DRIVE
+        std::atomic<bool>  lineIn { false };            // Marlow 73: the LINE input (off: MIC, through the mic transformer, as before)
         // Northgate: the lustre box, an outboard presence box patched into the channel (in the manner of the British
         // studio presence boxes of the '60s): a broad lift or cut at one of four points, out by default
         static constexpr std::array<float, 4> kLustreHz { 2700, 3500, 8000, 10000 };
@@ -245,7 +246,7 @@ namespace mdaw
             v ("expander", expander); v ("eq", eqIn); v ("voicing", voicing); v ("dynPreEq", dynPreEq);
             v ("lfDb", lfDb); v ("lfHz", lfHz); v ("lfBell", lfBell); v ("lmfDb", lmfDb); v ("lmfHz", lmfHz); v ("lmfQ", lmfQ);
             v ("hmfDb", hmfDb); v ("hmfHz", hmfHz); v ("hmfQ", hmfQ); v ("hfDb", hfDb); v ("hfHz", hfHz); v ("hfBell", hfBell);
-            v ("weight", weight); v ("compPeak", compPeak); v ("gateHold", gateHoldS); v ("lustre", lustre); v ("lustreDb", lustreDb);
+            v ("weight", weight); v ("lineIn", lineIn); v ("compPeak", compPeak); v ("gateHold", gateHoldS); v ("lustre", lustre); v ("lustreDb", lustreDb);
         }
 
         void prepare (double sampleRate, int) override
@@ -302,14 +303,16 @@ namespace mdaw
 
             // console drive: a gentle curve that only shows near full scale (drive (x, k)), alias-suppressed
             const bool heavy = m == ridgeline16 && weight.load();
-            const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? 0.14f : m == hartwell80 ? 0.13f
+            const bool line = m == marlow73 && lineIn.load();
+            const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? (line ? 0.10f : 0.14f) : m == hartwell80 ? 0.13f
                           : m == ridgeline16 ? (heavy ? 0.2f : 0.13f) : m == cumberland57 ? 0.15f : m == evenlode95 ? 0.01f
                           : voicing.load() == hard ? 0.10f : 0.06f;
             for (auto* d : { &driveL, &driveR })
                 if (d->curve.k != (double) k) { d->curve.k = k; d->curveChanged(); }
             const bool tubes = m == cumberland57;
-            const float push0 = push, push1 = weight.load() ? kPush : 1.0f;
-            if (tubes)                                  // Push: more level into the tubes, taken off again after them
+            const bool marlowDrive = m == marlow73;     // DRIVE: the same, more into the preamp and its transformer, taken off after
+            const float push0 = push, push1 = weight.load() && (tubes || marlowDrive) ? kPush : 1.0f;
+            if (tubes || marlowDrive)                   // Push: more level into the tubes, taken off again after them
             {
                 push = push1;
                 if (push0 != 1.0f || push1 != 1.0f)
@@ -323,7 +326,7 @@ namespace mdaw
             // the transformer models: a little even-harmonic lean (with its DC taken out) and their fixed tone
             if (m != graphiteE && m != evenlode95)      // Evenlode has no transformers: nothing is added, down to DC
             {
-                const float a = m == marlow73 ? 0.07f : m == hartwell80 ? 0.055f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f)
+                const float a = m == marlow73 ? (line ? 0.035f : 0.07f) : m == hartwell80 ? 0.055f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f)
                               : tubes ? 0.085f : 0.015f;
                 for (int i = 0; i < n; ++i)
                 {
@@ -331,6 +334,8 @@ namespace mdaw
                     dcL += (yl - dcL) * dcCoef; dcR += (yr - dcR) * dcCoef;
                     l[i] = yl - dcL; r[i] = yr - dcR;
                 }
+                if (marlowDrive && (push0 != 1.0f || push1 != 1.0f))
+                    for (int i = 0; i < n; ++i) { const float g = 1.0f / ramp (push0, push1, i, n); l[i] *= g; r[i] *= g; }
                 if (tubes)
                 {
                     if (push0 != 1.0f || push1 != 1.0f)
@@ -374,7 +379,7 @@ namespace mdaw
             else tone.setIdentity();
             tubeTop.reset();
             tubeTop.lowPass (sr, std::min (20500.0, sr * 0.45), 0.6);
-            push = weight.load() ? kPush : 1.0f;
+            push = weight.load() && (model.load() == cumberland57 || model.load() == marlow73) ? kPush : 1.0f;
             weightTone.reset();
             weightTone.lowShelf (sr, 60.0, 0.9, 1.6);
         }

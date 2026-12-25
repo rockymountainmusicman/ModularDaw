@@ -218,6 +218,95 @@ namespace graphite
         std::atomic<float>& value;
     };
 
+
+    // the outer ring of a double knob (the Marlow 73's bands): the frequencies printed round it, the one in use lit.
+    // Click a printed frequency to jump to it, roll the wheel for one step, or drag round the ring. It answers only
+    // on the ring, so the gain knob in its middle takes its own clicks.
+    struct StepRing final : juce::Component, public juce::SettableTooltipClient
+    {
+        StepRing (Knob& f, std::vector<float> st, juce::Colour inkColour) : freq (f), steps (std::move (st)), ink (inkColour)
+        {
+            setRepaintsOnMouseActivity (true);
+        }
+        int current() const
+        {
+            int best = 0;
+            for (int i = 1; i < (int) steps.size(); ++i)
+                if (std::abs (std::log (steps[(size_t) i] / (float) freq.getValue())) < std::abs (std::log (steps[(size_t) best] / (float) freq.getValue()))) best = i;
+            return best;
+        }
+        void choose (int i)
+        {
+            i = std::clamp (i, 0, (int) steps.size() - 1);
+            if (i != current()) freq.setValue (steps[(size_t) i], juce::sendNotificationSync);
+            repaint();
+        }
+        float angleOf (int i) const
+        {
+            const int n = (int) steps.size();
+            return juce::MathConstants<float>::pi * (-0.75f + 1.5f * (n > 1 ? (float) i / (float) (n - 1) : 0.5f));
+        }
+        juce::Point<float> centre() const { return getLocalBounds().toFloat().getCentre(); }
+        float outer() const { return (float) std::min (getWidth(), getHeight()) * 0.5f; }
+        bool hitTest (int x, int y) override
+        {
+            const float d = juce::Point<float> ((float) x + 0.5f, (float) y + 0.5f).getDistanceFrom (centre());
+            return d <= outer() && d >= inner;
+        }
+        int nearest (juce::Point<float> p) const
+        {
+            const auto c = centre();
+            const float a = std::atan2 (p.x - c.x, c.y - p.y);   // 0 at the top, clockwise
+            int best = 0;
+            for (int i = 1; i < (int) steps.size(); ++i)
+                if (std::abs (angleOf (i) - a) < std::abs (angleOf (best) - a)) best = i;
+            return best;
+        }
+        void mouseDown (const juce::MouseEvent& e) override { choose (nearest (e.position)); }
+        void mouseDrag (const juce::MouseEvent& e) override { choose (nearest (e.position)); }
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
+        {
+            const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
+            if (d == 0) return;
+            choose (current() + ((d > 0) != w.isReversed ? 1 : -1));
+        }
+        void paint (juce::Graphics& g) override
+        {
+            const auto c = centre();
+            const float ro = outer() - 0.5f, rk = inner - 1.0f;
+            g.setColour (juce::Colours::black.withAlpha (0.28f));
+            g.fillEllipse (c.x - ro, c.y - ro, ro * 2, ro * 2);
+            g.setColour (ink.withAlpha (0.35f));
+            g.drawEllipse (c.x - ro, c.y - ro, ro * 2, ro * 2, 1.0f);
+            const int on = current();
+            const float rt = (ro + rk) * 0.5f + 1.0f;
+            g.setFont (juce::FontOptions (std::max (8.0f, ro * 0.27f), juce::Font::bold));
+            for (int i = 0; i < (int) steps.size(); ++i)
+            {
+                const float a = angleOf (i);
+                const juce::Point<float> p (c.x + rt * std::sin (a), c.y - rt * std::cos (a));
+                const auto box = juce::Rectangle<float> (24.0f, 11.0f).withCentre (p);
+                if (i == on)
+                {
+                    g.setColour (juce::Colour (0xffe9b44c));
+                    g.fillRoundedRectangle (box.reduced (1.0f, 0.0f), 3.0f);
+                    g.setColour (juce::Colours::black);
+                }
+                else g.setColour (ink.withAlpha (isMouseOver() ? 0.95f : 0.75f));
+                g.drawText (label (steps[(size_t) i]), box, juce::Justification::centred, false);
+            }
+        }
+        static juce::String label (float hz)
+        {
+            if (hz < 1000.0f) return juce::String (juce::roundToInt (hz));
+            return juce::String (hz / 1000.0f, hz < 10000.0f && std::fmod (hz, 1000.0f) != 0.0f ? 1 : 0);
+        }
+        Knob& freq;
+        std::vector<float> steps;
+        juce::Colour ink;
+        float inner = 10.0f;   // the gain knob's radius: the ring answers outside it
+    };
+
     // a latching switch bound to an atomic<bool>
     struct Switch final : juce::TextButton
     {
@@ -650,6 +739,15 @@ public:
                                                  "Push: 6 dB more into the tubes and 6 dB less after them, for a thicker sound at the same loudness");
             addAndMakeVisible (*weightSw);
         }
+        if (model == mdaw::GraphiteStrip::marlow73)
+        {
+            lineSw = std::make_unique<Switch> ("LINE", s.lineIn, juce::Colour (0xffd9c79a),
+                                               "Input: MIC (off) goes through the mic transformer and its colour; LINE (on) skips it, cleaner and lighter");
+            addAndMakeVisible (*lineSw);
+            weightSw = std::make_unique<Switch> ("DRIVE", s.weight, juce::Colour (0xffd8752f),
+                                                 "Drive: 6 dB more into the preamp and its transformer and 6 dB less after, more colour at the same loudness");
+            addAndMakeVisible (*weightSw);
+        }
         if (model == mdaw::GraphiteStrip::ridgeline16)
         {
             weightSw = std::make_unique<Switch> ("WEIGHT", s.weight, juce::Colour (0xffd8752f),
@@ -890,7 +988,13 @@ private:
             text (0, { line.getX(), line.getY() + top + d, d + 2, lab });
             put (*switches[0], line.withLeft (line.getX() + d + 4).withSizeKeepingCentre (24, 16));
         }
-        if (weightSw != nullptr) { put (*weightSw, row (16).reduced (8, 0)); row (2); }
+        if (lineSw != nullptr && weightSw != nullptr)
+        {
+            auto r = row (16).reduced (4, 0);
+            put (*lineSw, r.removeFromLeft (r.getWidth() / 2).reduced (2, 0));
+            put (*weightSw, r.reduced (2, 0)); row (2);
+        }
+        else if (weightSw != nullptr) { put (*weightSw, row (16).reduced (8, 0)); row (2); }
         knobRow ({ 1, 2 }, mid);                       // filters
 
         if (shownS (1)) header (dynHeader);
@@ -912,8 +1016,27 @@ private:
         switchRow ({ 5, 6 });                          // EQ in, voicing
         band (9, 10, -1, 7);                           // HF
         band (11, 12, 13, -1);                         // HMF
-        band (14, 15, 16, -1);                         // LMF
-        band (17, 18, -1, 8);                          // LF
+        if (midRing != nullptr)                        // Marlow: double knobs, the frequency ring round the gain knob
+        {
+            for (auto [ring, gain, freq, name] : { std::tuple { midRing.get(), (size_t) 14, (size_t) 15, "MID" },
+                                                   std::tuple { lowRing.get(), (size_t) 17, (size_t) 18, "LOW" } })
+            {
+                put (*knobs[freq], {}); put (*knobs[16], {});
+                const int d = std::min (r.getWidth() - 2, juce::roundToInt ((float) size * 1.9f));
+                const int g = juce::roundToInt ((float) d * 0.5f);
+                auto line = row (top + d + lab);
+                const int cx = line.getCentreX(), cy = line.getY() + top + d / 2;
+                put (*ring, { cx - d / 2, cy - d / 2, d, d });
+                ring->inner = (float) g * 0.5f;
+                dial (gain, g, cx, cy);
+                if (place) knobText.push_back ({ { line.getX(), line.getY() + top + d, line.getWidth(), lab }, juce::String (name) + "  dB / Hz" });
+            }
+        }
+        else
+        {
+            band (14, 15, 16, -1);                     // LMF
+            band (17, 18, -1, 8);                      // LF
+        }
         if (lustreSel != nullptr)                      // Northgate's lustre box, under its tone
         {
             header ("LUSTRE");
@@ -1035,6 +1158,15 @@ private:
             knobs[18]->setDoubleClickReturnValue (true, 110.0);
             knobs[18]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kMarlowLfHz, (float) v)); };
             knobs[1]->textFn = [] (double v) { return v < 16 ? juce::String ("Out") : graphite::hz (M::nearest (M::kMarlowHpfHz, (float) v)); };
+            // each band a double knob: the frequency is the ring round the gain knob, as on the original
+            midRing = std::make_unique<graphite::StepRing> (*knobs[15], std::vector<float> (M::kMarlowMidHz.begin(), M::kMarlowMidHz.end()), th.ink);
+            lowRing = std::make_unique<graphite::StepRing> (*knobs[18], std::vector<float> (M::kMarlowLfHz.begin(), M::kMarlowLfHz.end()), th.ink);
+            midRing->setTooltip ("Mid frequency: click a number, roll the wheel for one step, or drag round the ring. The knob in the middle is boost and cut");
+            lowRing->setTooltip ("Low frequency: click a number, roll the wheel for one step, or drag round the ring. The knob in the middle is boost and cut");
+            for (auto* g : { midRing.get(), lowRing.get() }) addAndMakeVisible (*g);
+            hideK ({ 15, 18 });   // the frequency knobs live on in the rings
+            knobs[14]->setTooltip ("Mid boost and cut (the ring round it picks the frequency)");
+            knobs[17]->setTooltip ("Low boost and cut (the ring round it picks the frequency)");
         }
         else if (model == M::ridgeline16)
         {
@@ -1225,7 +1357,9 @@ private:
     std::vector<juce::Rectangle<float>> dials;   // the squares the knobs are drawn in, for their shadows and scales
     juce::StringArray knobLabels;
     float level = 0, compGr = 0, gateGr = 0, vuDb = -40.0f;
-    std::unique_ptr<graphite::Switch> weightSw;   // Ridgeline's Weight, Cumberland's Push
+    std::unique_ptr<graphite::Switch> weightSw;   // Ridgeline's Weight, Cumberland's Push, Marlow's Drive
+    std::unique_ptr<graphite::Switch> lineSw;     // Marlow's Mic/Line
+    std::unique_ptr<graphite::StepRing> midRing, lowRing;   // Marlow's double knobs: the frequency rings
     std::unique_ptr<graphite::Knob> lustreSel, lustreAmt;   // Northgate only: the lustre box
 
     // Cumberland's trim: a thin brass line down each side of the strip, and one above and below every section's name
