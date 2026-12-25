@@ -30,6 +30,7 @@
 #include "RenderTracksDialog.h"
 #include "LunchboxView.h"
 #include "PerfMonitor.h"
+#include "BounceDialog.h"
 #include "Link.h"
 #include "SongClock.h"
 #include "Welcome.h"
@@ -801,6 +802,7 @@ public:
         if (linkHost == nullptr)   // once in each app: the main desk, or a linked app desk
         {
             perf::monitor().named (0, linkSlot >= 0 ? "linked app desk " + juce::String (linkSlot + 2) : "this app's own desk");
+            perf::monitor().frozenFolder = perfFolder();
             juce::Desktop::getInstance().addGlobalMouseListener (&clickLog);
             juce::Desktop::getInstance().addFocusChangeListener (&focusGuard);
         }
@@ -3154,24 +3156,71 @@ private:
     // the bounce format, remembered between runs
     BounceFormat bounceFormat { loadBounceFormat() };
     static juce::File bounceFormatFile() { return stateFile().getSiblingFile ("bounce-format.txt"); }
-    static BounceFormat loadBounceFormat() { BounceFormat f; f.kind = juce::jlimit (0, (int) BounceFormat::mp3, bounceFormatFile().loadFileAsString().trim().getIntValue()); return f; }
-    void saveBounceFormat() { bounceFormatFile().getParentDirectory().createDirectory(); bounceFormatFile().replaceWithText (juce::String (bounceFormat.kind)); }
+    static BounceFormat loadBounceFormat() { return BounceFormat::fromString (bounceFormatFile().loadFileAsString()); }
+    void saveBounceFormat() { bounceFormatFile().getParentDirectory().createDirectory(); bounceFormatFile().replaceWithText (bounceFormat.toString()); }
 
+    // the bounce prompt (BounceDialog.h): range, file type, bit depth, sample rate, channels, tail, and what would
+    // make it silent
+    std::unique_ptr<juce::DialogWindow> bounceWindow;
+    bool lastBounceArea = false;
     void bounceMenu()
     {
+        if (render != nullptr || bounceChooser != nullptr) return;
+        if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
+        if (bounceWindow != nullptr) { bounceWindow->toFront (true); return; }
+        BounceDialog::Choice c; c.area = lastBounceArea; c.tail = bounceTail; c.format = bounceFormat;
+        auto* d = new BounceDialog (c, console.deck.transport.hasArea(), console.deck.transport.sampleRate.load(), [this] (bool area) { return bounceCheck (area); });
+        d->onBounce = [this] (const BounceDialog::Choice& ch)
+        {
+            bounceFormat = ch.format; bounceTail = ch.tail; lastBounceArea = ch.area;
+            saveBounceFormat();
+            juce::MessageManager::callAsync ([this, area = ch.area] { bounceWindow.reset(); bounce (area); });
+        };
+        d->onCancel = [this] { juce::MessageManager::callAsync ([this] { bounceWindow.reset(); }); };
+        struct Win final : juce::DialogWindow
+        {
+            std::function<void()> closed;
+            Win() : DialogWindow ("Bounce the mix", juce::Colour (0xff24272b), true, true) {}
+            void closeButtonPressed() override { if (closed) closed(); }
+        };
+        auto w = std::make_unique<Win>();
+        w->closed = [this] { juce::MessageManager::callAsync ([this] { bounceWindow.reset(); }); };
+        w->setUsingNativeTitleBar (true);
+        w->setContentOwned (d, true);
+        w->centreAroundComponent (this, d->getWidth(), d->getHeight());
+        w->setVisible (true);
+        bounceWindow = std::move (w);
+    }
+
+    // what would make a bounce silent, or not what plays: one line each
+    juce::StringArray bounceCheck (bool area)
+    {
+        juce::StringArray w, muted;
         auto& t = console.deck.transport;
-        juce::PopupMenu m;
-        m.addSectionHeader (juce::String ("Bounce the mix to ") + BounceFormat::name (bounceFormat.kind));
-        m.addItem ("The loop / render area", t.hasArea(), false, [this] { bounce (true); });
-        m.addItem ("The whole song (from the start to the end of the last take or clip)", console.deck.lastSample() > 0, false, [this] { bounce (false); });
-        m.addSeparator();
-        m.addItem ("Add 3 seconds after the end (reverb and delay tails)", true, bounceTail, [this] { bounceTail = ! bounceTail; });
-        juce::PopupMenu formats;
-        for (int k : { BounceFormat::wav24, BounceFormat::wav16, BounceFormat::aiff24, BounceFormat::flac24, BounceFormat::mp3 })
-            formats.addItem (BounceFormat::name (k), true, bounceFormat.kind == k, [this, k] { bounceFormat.kind = k; saveBounceFormat(); });
-        m.addSubMenu (juce::String ("Format: ") + BounceFormat::name (bounceFormat.kind), formats);
-        m.addItem ("Open the bounces folder", [this] { auto f = bounceFolder(); f.createDirectory(); f.revealToUser(); });
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&bounceB));
+        const int64_t from = area ? t.loopStart.load() : 0, to = area ? t.loopEnd.load() : console.deck.lastSample();
+        int withTakes = 0, heard = 0, inRange = 0;
+        bool anySolo = false;
+        for (auto& sec : console.sections) for (auto& ch : sec.channels) anySolo = anySolo || ch.dsp->solo.load();
+        int n = 0;
+        for (auto& sec : console.sections)
+            for (auto& ch : sec.channels)
+            {
+                ++n;
+                if (ch.tape->takes->takes.empty()) continue;
+                ++withTakes;
+                bool covers = false;
+                for (auto& tk : ch.tape->takes->takes) covers = covers || (tk->start < to && tk->end() > from);
+                if (covers) ++inRange;
+                const juce::String name = ch.label.empty() ? juce::String (sec.name) + " " + juce::String ((int) (&ch - sec.channels.data()) + 1) : juce::String (ch.label);
+                if (ch.dsp->mute.load()) muted.add (name);
+                else if (! anySolo || ch.dsp->solo.load()) ++heard;
+            }
+        if (console.deck.lastSample() == 0) w.add ("Nothing is recorded yet: the bounce would be silent.");
+        else if (inRange == 0 && console.instruments.empty()) w.add ("No take is inside " + juce::String (area ? "the loop / render area" : "the song") + ": the bounce would be silent.");
+        if (muted.size() > 0) w.add ("Muted: " + muted.joinIntoString (", ") + (heard == 0 && console.instruments.empty() ? ". Every track with takes is muted, so the bounce would be silent." : "."));
+        else if (withTakes > 0 && heard == 0 && anySolo) w.add ("A solo is on, on a track with nothing recorded: the tracks with takes are silenced.");
+        if (console.master->faderDb.load() <= -89.0f) w.add ("The master fader is all the way down.");
+        return w;
     }
 
     // ---- latency correction (Latency.h) ----
@@ -3511,11 +3560,11 @@ private:
         folder.createDirectory();
         const juce::File remembered (lastBounceDirFile().loadFileAsString().trim());
         const auto dir = remembered.isDirectory() ? remembered : folder;
-        const auto ext = juce::String (BounceFormat::extension (bounceFormat.kind));
+        const auto ext = juce::String (BounceFormat::extension (bounceFormat.kind));   // for left and right files: "name L", "name R"
         const auto base = juce::File::createLegalFileName (folder.getParentDirectory().getFileName()) + (area ? " area " : " mix ");
         juce::String suggested;
         for (int k = 1;; ++k) { suggested = base + juce::String (k); if (! dir.getChildFile (suggested + ext).exists()) break; }
-        bounceChooser = std::make_unique<juce::FileChooser> ("Bounce: name it and choose where it goes (" + juce::String (BounceFormat::name (bounceFormat.kind)) + ")",
+        bounceChooser = std::make_unique<juce::FileChooser> ("Bounce: name it and choose where it goes (" + bounceFormat.describe (console.deck.transport.sampleRate.load()) + ")",
                                                              dir.getChildFile (suggested + ext), "*" + ext);
         bounceChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
             [this, area, ext] (const juce::FileChooser& fc)
@@ -3554,12 +3603,25 @@ private:
             const bool ok = mb->finish (e);
             deviceManager.addAudioCallback (this);
             const auto file = mb->output();
+            const auto files = mb->outputs();
             const float peak = mb->peakLevel();
-            juce::MessageManager::callAsync ([this, ok, e, file, peak, from]
+            juce::MessageManager::callAsync ([this, ok, e, file, files, peak, from]
             {
                 renderWindow.reset(); render.reset();
                 if (! ok) { if (e.isNotEmpty()) juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Bounce", e); return; }
-                flash ("Bounced to " + file.getFileName() + (peak > 1.0f ? "  (it clipped: peak " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dB)" : ""));
+                if (peak <= 0.0f)
+                {   // never a silent file without saying so
+                    auto why = bounceCheck (lastBounceArea);
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "The bounce is silent",
+                        file.getFileName() + " was written, but it is completely silent.\n\n"
+                        + (why.isEmpty() ? juce::String ("Check that the tracks are not muted, that the master fader is up, and that the area covers the takes.")
+                                         : why.joinIntoString ("\n")));
+                    file.revealToUser();
+                    return;
+                }
+                flash ("Bounced to " + file.getFileName() + (files.size() > 1 ? " and " + files.back().getFileName() : juce::String())
+                       + (peak > 1.0f ? "  (it clipped: peak " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dB)" : ""));
+                if (files.size() > 1) { file.revealToUser(); return; }
                 offerImport (file, from);
             });
         });
@@ -3783,6 +3845,13 @@ private:
         for (auto& d : deskList)
             if (d != nullptr && d->main != nullptr) { d->main->hostState = Transport::stopped; d->main->hostCounting = false; }
         updateTransport();
+        // the session is saved straight away, so the take is safe whatever the driver does next
+        bool saved = false;
+        if (wasRecording || sessionFile != juce::File() || console.deck.lastSample() > 0)
+        {
+            saveQuietly();
+            saved = sessionFile.existsAsFile();
+        }
         perf::monitor().event (0, "INTERFACE LOST: " + goodName + (why.isNotEmpty() ? " (" + why + ")" : juce::String()) + (wasRecording ? ", while recording" : ""));
         statusNote = "Interface lost: " + goodName + ". Reconnect it: it comes back by itself, or use Settings.";
         noteUntil = juce::Time::getMillisecondCounter() + 3600000u;
@@ -3791,12 +3860,16 @@ private:
             << (why.isNotEmpty() ? " (the driver said: " + why + ")" : juce::String()) << ".\n\n";
         if (wasRecording)
             msg << "Recording stopped there. The take up to that moment is kept on the reel" << (armed > 0 ? " (" + juce::String (armed) + (armed == 1 ? " track)" : " tracks)") : juce::String())
-                << ". Save the session before trying again.\n\n";
+                << ".\n\n";
+        if (saved) msg << "The session was saved: " << sessionFile.getFullPathName() << "\n\n";
         msg << "Plug it back in (a StudioLive may need to be switched off and on). It reconnects by itself as soon as the driver sees it again, or press Reconnect.";
-        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Interface lost: " + goodName, msg, "Reconnect", "Later", nullptr,
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::WarningIcon, "Audio interface disconnected: " + goodName, msg,
+            "Save session", "Reconnect", "Later", nullptr,
             juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this)] (int r)
             {
-                if (safe != nullptr && r == 1) safe->reconnectDevice (true);
+                if (safe == nullptr) return;
+                if (r == 1) safe->saveSession();
+                else if (r == 2) safe->reconnectDevice (true);
             }));
     }
 

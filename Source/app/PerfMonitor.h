@@ -57,6 +57,9 @@ namespace perf
         std::atomic<uint64_t> lag50 { 0 }, freeze200 { 0 }, freeze1000 { 0 };
         std::atomic<double> worstStall { 0 };
         juce::Time since = juce::Time::getCurrentTime();
+        // set once by the app: where this thread writes a report by itself while the screen is frozen for 3 s or more,
+        // since a frozen app can't write one (an audio driver that hangs when its interface is unplugged, say)
+        juce::File frozenFolder;
 
         Desk& desk (int slot) { return desks[(size_t) juce::jlimit (0, kSlots - 1, slot)]; }
 
@@ -124,6 +127,7 @@ namespace perf
         std::deque<Event> events;
         std::atomic<bool> waiting { false };
         std::atomic<double> sentAt { 0 };
+        std::atomic<bool> wroteFrozen { false };
 
         Monitor() : juce::Thread ("Performance watch") { startThread (juce::Thread::Priority::low); }
         ~Monitor() override { stopThread (500); }
@@ -138,6 +142,14 @@ namespace perf
                 {   // still not answered: note how long it has been stuck so far (shows a freeze even if it never ends)
                     const double stuck = now - sentAt.load();
                     for (double m = worstStall.load(); stuck > m && ! worstStall.compare_exchange_weak (m, stuck);) {}
+                    if (stuck > 3000.0 && ! wroteFrozen && frozenFolder != juce::File())
+                    {
+                        wroteFrozen = true;
+                        const auto f = frozenFolder.getChildFile ("Frozen " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".txt");
+                        f.getParentDirectory().createDirectory();
+                        f.replaceWithText (report ("The screen had been frozen for " + juce::String (stuck / 1000.0, 1)
+                                                   + " s when this was written. The last events below show what came just before.\n"));
+                    }
                     continue;
                 }
                 if (juce::MessageManager::getInstanceWithoutCreating() == nullptr) continue;
@@ -152,6 +164,7 @@ namespace perf
                     if (ms > 1000) freeze1000.fetch_add (1);
                     for (double m = worstStall.load(); ms > m && ! worstStall.compare_exchange_weak (m, ms);) {}
                     waiting = false;
+                    wroteFrozen = false;
                 });
             }
         }

@@ -35,6 +35,10 @@ struct Transport
     // nothing is heard twice; armed tracks still record (HW Mon key on the transport)
     std::atomic<bool> interfaceMonitor { false };
 
+    // a bounce, freeze or render pass is running: armed tracks play their takes (there is no input to hear, and a track
+    // left armed after a take would otherwise bounce as silence)
+    std::atomic<bool> offline { false };
+
     // audio thread: how much of a block of n can run before the loop end (n if the block does not cross it)
     int untilLoopEnd (int n) const
     {

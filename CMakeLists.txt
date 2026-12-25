@@ -69,12 +69,12 @@ else()
     target_compile_options(nam_core PRIVATE -O2 -w)
 endif()
 
-# The Workshop (uFx's effect rack), built in: the chain and every effect in it, from its own repository (pinned).
+# The Workshop (Umberfield's effect rack), built in: the chain and every effect in it, from its own repository (pinned).
 # New effects in The Workshop come along at the next pin. Its dynamo, raq and ultimatefx are also the DAW's own
 # Dynamo, RaQ and UltimateFX inserts (Source/app/*Unit.h include them from its effects folder).
 FetchContent_Declare(TheWorkshop
     GIT_REPOSITORY https://github.com/rockymountainmusicman/theworkshop.git
-    GIT_TAG b2f5112d0848b03ac9fb74375e3a50a655d6d6ee)
+    GIT_TAG b7bf2731c3098786be4354194b06acacbd3fe957)
 FetchContent_GetProperties(TheWorkshop)
 if(NOT theworkshop_POPULATED)
     FetchContent_Populate(TheWorkshop)

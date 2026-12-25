@@ -180,7 +180,8 @@ public:
             return;
         }
 
-        if (st == Transport::stopped || arm || active == nullptr || active->list->takes.empty())
+        const bool monitorArmed = arm && ! transport.offline.load();
+        if (st == Transport::stopped || monitorArmed || active == nullptr || active->list->takes.empty())
         {
             passIf (hearsInput (arm), in, out, n);
             return;

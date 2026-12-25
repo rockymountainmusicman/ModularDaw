@@ -36,8 +36,10 @@ WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyExe}
 UninstallDisplayName={#MyApp}
 MinVersion=10.0
-SetupIconFile=umberfield.ico
-WizardSmallImageFile=umberfield-wizard.bmp,umberfield-wizard-2x.bmp
+SetupIconFile=Umberfield.ico
+WizardSmallImageFile=Umberfield-wizard.bmp,Umberfield-wizard-2x.bmp
+; a copy from the uFx Audio days moves to the Umberfield Audio folder (see [InstallDelete])
+UsePreviousAppDir=no
 
 [Tasks]
 Name: "desktopicon"; Description: "Put a Modular DAW shortcut on the desktop"; GroupDescription: "Shortcuts:"
@@ -46,14 +48,21 @@ Name: "assoc"; Description: "Open .mdaw session files with Modular DAW"; GroupDe
 [Files]
 Source: "{#Dist}\{#MyExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Dist}\{#CheckExe}"; DestDir: "{app}"; Flags: ignoreversion
-; one uninstaller for all uFx Audio products: the newest version stays, and it goes with the last product
-Source: "uninstaller\windows\Output\uFx Uninstaller.exe"; DestDir: "{commonpf64}\uFx Audio"; Flags: sharedfile uninsnosharedfileprompt
+; one uninstaller for all Umberfield Audio products: the newest version stays, and it goes with the last product
+Source: "uninstaller\windows\Output\Umberfield Uninstaller.exe"; DestDir: "{commonpf64}\Umberfield Audio"; Flags: sharedfile uninsnosharedfileprompt
+
+[InstallDelete]
+; the copy from when the maker was called uFx Audio (the shared uFx Uninstaller there stays for the products still using it)
+Type: filesandordirs; Name: "{commonpf64}\uFx Audio\{#MyApp}"
+Type: dirifempty; Name: "{commonpf64}\uFx Audio"
+Type: files; Name: "{commonprograms}\uFx Audio\{#MyApp}.lnk"
+Type: dirifempty; Name: "{commonprograms}\uFx Audio"
 
 [Dirs]
 Name: "{userdocs}\Modular DAW\Sessions"
 
 [Icons]
-Name: "{commonprograms}\uFx Audio\uFx Uninstaller"; Filename: "{commonpf64}\uFx Audio\uFx Uninstaller.exe"; Comment: "Remove uFx Audio products"; Flags: uninsneveruninstall
+Name: "{commonprograms}\Umberfield Audio\Umberfield Uninstaller"; Filename: "{commonpf64}\Umberfield Audio\Umberfield Uninstaller.exe"; Comment: "Remove Umberfield Audio products"; Flags: uninsneveruninstall
 Name: "{group}\{#MyApp}"; Filename: "{app}\{#MyExe}"
 Name: "{group}\{#MyApp} System Check"; Filename: "{app}\{#CheckExe}"; Comment: "Test this computer and tune Windows for audio"
 Name: "{group}\Uninstall {#MyApp}"; Filename: "{uninstallexe}"
@@ -126,14 +135,14 @@ begin
     RunCheck();
 end;
 
-// uFx Uninstaller is shared by all uFx Audio products. Windows counts them, and takes the program away with the last one; its Start
+// Umberfield Uninstaller is shared by all Umberfield Audio products. Windows counts them, and takes the program away with the last one; its Start
 // menu entry goes here.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if (CurUninstallStep = usPostUninstall) and not FileExists(ExpandConstant('{commonpf64}\uFx Audio\uFx Uninstaller.exe')) then
+  if (CurUninstallStep = usPostUninstall) and not FileExists(ExpandConstant('{commonpf64}\Umberfield Audio\Umberfield Uninstaller.exe')) then
   begin
-    DeleteFile(ExpandConstant('{commonprograms}\uFx Audio\uFx Uninstaller.lnk'));
-    RemoveDir(ExpandConstant('{commonprograms}\uFx Audio'));
-    RemoveDir(ExpandConstant('{commonpf64}\uFx Audio'));
+    DeleteFile(ExpandConstant('{commonprograms}\Umberfield Audio\Umberfield Uninstaller.lnk'));
+    RemoveDir(ExpandConstant('{commonprograms}\Umberfield Audio'));
+    RemoveDir(ExpandConstant('{commonpf64}\Umberfield Audio'));
   end;
 end;

@@ -907,6 +907,16 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
                    "bounce is the area, stereo 24-bit (%lld samples, peak %g)", rd != nullptr ? (long long) rd->lengthInSamples : -1LL, mb.peakLevel());
         }
         CHECK (t.loopOn.load() && t.state.load() == Transport::stopped, "the bounce leaves the loop and transport as they were");
+        // a track left armed after its take still bounces its take (it used to pass its input, silence offline)
+        {
+            for (auto& sec : c.sections) for (auto& ch : sec.channels) ch.tape->armed = true;
+            MixBounce armedMb (c, 24000, 36000, 0.0, dir.getChildFile ("Bounces/armed.wav"));
+            juce::String e2;
+            CHECK (armedMb.start (e2) && armedMb.run() && armedMb.finish (e2), "armed bounce: %s", e2.toRawUTF8());
+            CHECK (armedMb.peakLevel() > 0.05f, "armed tracks play their takes in a bounce (peak %g)", armedMb.peakLevel());
+            CHECK (! t.offline.load(), "the bounce leaves offline off");
+            for (auto& sec : c.sections) for (auto& ch : sec.channels) ch.tape->armed = false;
+        }
         // no pop at the top: the area, which starts in the middle of the wave, starts exactly as the same place in a
         // bounce of the whole start (the pre-roll has settled every filter, smoothed gain and plugin)
         {
@@ -1012,6 +1022,45 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
                     CHECK (bytes > 30000 && bytes < 90000 && ! fb.output().getSiblingFile ("area (for mp3).wav").exists(), "MP3 at about 320 kbps (%lld bytes), the WAV it came from cleared away", (long long) bytes);
                 }
             }
+        }
+
+        // the bounce prompt's choices: 16 bit, 32-bit float, another sample rate, mono, left and right files
+        {
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            const double sr = c.deck.transport.sampleRate.load();
+            struct Case { int bits; double rate; int channels; const char* name; };
+            for (auto cs : { Case { 16, 0, BounceFormat::stereo, "16-bit" }, Case { 32, 0, BounceFormat::stereo, "32-bit float" },
+                             Case { 24, 96000, BounceFormat::stereo, "96 kHz" }, Case { 24, 44100, BounceFormat::mono, "mono 44.1" },
+                             Case { 24, 0, BounceFormat::split, "left and right" } })
+            {
+                BounceFormat bf; bf.kind = BounceFormat::wav24; bf.bits = cs.bits; bf.rate = cs.rate; bf.channels = cs.channels;
+                MixBounce fb (c, 24000, 72000, 0.0, dir.getChildFile (juce::String ("Bounces/choice ") + cs.name + ".wav"), bf);
+                juce::String e;
+                CHECK (fb.start (e) && fb.run() && fb.finish (e), "%s bounce: %s", cs.name, e.toRawUTF8());
+                const auto outs = fb.outputs();
+                CHECK (outs.size() == (cs.channels == BounceFormat::split ? 2u : 1u), "%s: %d files", cs.name, (int) outs.size());
+                const double want = cs.rate > 0 ? cs.rate : sr;
+                for (auto& f : outs)
+                {
+                    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+                    CHECK (rd != nullptr, "%s: %s reads back", cs.name, f.getFileName().toRawUTF8());
+                    if (rd == nullptr) continue;
+                    const auto wantLen = (juce::int64) std::llround (48000.0 * want / sr);
+                    juce::AudioBuffer<float> buf ((int) rd->numChannels, 4800);
+                    rd->read (&buf, 0, 4800, wantLen / 2, true, true);
+                    const float level = buf.getRMSLevel (0, 0, 4800);
+                    CHECK (std::abs (rd->sampleRate - want) < 1 && std::abs (rd->lengthInSamples - wantLen) <= 2
+                           && (int) rd->bitsPerSample == cs.bits && (int) rd->numChannels == (cs.channels == BounceFormat::stereo ? 2 : 1)
+                           && (cs.bits != 32 || rd->usesFloatingPointData) && level > 0.02f,
+                           "%s: %s is %g Hz, %lld samples, %d bit, %d channels, level %g", cs.name, f.getFileName().toRawUTF8(),
+                           rd->sampleRate, (long long) rd->lengthInSamples, (int) rd->bitsPerSample, (int) rd->numChannels, level);
+                }
+                CHECK (! dir.getChildFile (juce::String ("Bounces/choice ") + cs.name + " (bouncing).wav").exists(), "%s: the working file is cleared away", cs.name);
+            }
+            BounceFormat bf; bf.kind = BounceFormat::flac24; bf.bits = 16; bf.rate = 88200; bf.channels = BounceFormat::split;
+            const auto back = BounceFormat::fromString (bf.toString());
+            CHECK (back.kind == bf.kind && back.bitsFor() == 16 && back.rate == 88200 && back.channels == BounceFormat::split, "the bounce choices are remembered");
+            CHECK (BounceFormat::fromString ("1").bitsFor() == 16 && BounceFormat::fromString ("1").isWav(), "an old saved choice (16-bit WAV) still reads");
         }
 
         // Ctrl D: a copy right after the take, then taken away again
