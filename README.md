@@ -154,7 +154,7 @@ with its sources (their own direct sound included). Solos are saved with the ses
 
 Right-click a track's name for its **Height** (Short to Tallest, or every track at once; or drag the bottom edge of the
 name) and its **Colour** (ten swatches, or a colour wheel with an HTML code box such as #3D7FD6). The colour shows on
-the track's takes or clips and as a stripe by its name. Both are saved with the session.
+the track's takes or clips, as a stripe by its name, and as a band across the top of its strip on the console. Both are saved with the session.
 
 **Reel** in the transport row shows every tape track on a timeline, in its tape-machine cabinet under the console (see
 **Studio layout** below; **Detach** puts it in its own window, for a second screen).

@@ -554,6 +554,8 @@ public:
 
     void setTitleTooltip (const juce::String& t) { title.setTooltip (t); }
     void setTitleColour (juce::Colour c) { title.setColour (juce::Label::textColourId, c); }
+    // the track's colour from the Reel (0 = none): a band across the top of the strip, behind its number
+    std::function<juce::uint32()> trackColour;
 
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -814,6 +816,7 @@ public:
                 k->setValue (k->value.load(), juce::dontSendNotification);
     }
     int syncCount = 0;
+    juce::uint32 shownColour = 0;
 
     void tick()
     {
@@ -823,6 +826,8 @@ public:
         if (mute.getToggleState() != channel.mute.load()) mute.setToggleState (channel.mute.load(), juce::dontSendNotification);
         if (sendsOnly.getToggleState() != channel.sendsOnly.load()) sendsOnly.setToggleState (channel.sendsOnly.load(), juce::dontSendNotification);
         if (++syncCount % 3 == 0) syncControls();
+        if (trackColour)
+            if (const auto c = trackColour(); c != shownColour) { shownColour = c; repaint(); }
         if (getRoute)   // the 1-8 key lights while the track is assigned to a group
         {
             const auto r = getRoute();
@@ -866,6 +871,13 @@ public:
             bg.setColour (th.edge); bg.drawRoundedRectangle (b, 3, 1);
         }
         g.drawImageAt (backdrop, 0, 0);
+        if (shownColour != 0)
+        {
+            const auto c = juce::Colour (shownColour);
+            const auto band = title.getBounds().toFloat().withX (2.0f).withWidth ((float) getWidth() - 4.0f).reduced (0.0f, 1.0f);
+            g.setColour (c.withAlpha (0.55f)); g.fillRoundedRectangle (band, 2.0f);
+            g.setColour (c); g.fillRect (band.withHeight (3.0f).withY (band.getY() - 1.0f));
+        }
 
         g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
         for (auto& [r, label] : headers)

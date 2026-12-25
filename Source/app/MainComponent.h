@@ -149,6 +149,11 @@ public:
                 if ((size_t) section >= console.sections.size() || k >= console.sections[(size_t) section].channels.size()) return nullptr;
                 return &console.sections[(size_t) section].channels[k].route;
             });
+            strips.back()->trackColour = [this, k]() -> juce::uint32
+            {
+                if ((size_t) section >= console.sections.size() || k >= console.sections[(size_t) section].channels.size()) return 0;
+                return console.sections[(size_t) section].channels[k].tape->laneColour;
+            };
             strips.back()->setTitleTooltip ("Click to copy this track's settings, paste them here, or freeze the track");
             strips.back()->setInput ([this, k] { return deviceinputs::shortText (console.inputsOf (firstChannel() + (int) k)); },
                                      [this, k] (juce::Component& anchor) { inputMenu ((int) k, anchor); });
@@ -394,6 +399,10 @@ public:
             {
                 return k < console.instruments.size() ? &console.instruments[k].route : nullptr;
             });
+            strips.back()->trackColour = [this, k]() -> juce::uint32
+            {
+                return k < console.instruments.size() ? console.instruments[k].src->midi.laneColour : 0;
+            };
             strips.back()->onTrackMenu = [this, k] (juce::Component& anchor)
             {
                 host.showInstrumentMenu (*console.instruments[k].src, anchor, [this, k] (juce::PopupMenu& m)
