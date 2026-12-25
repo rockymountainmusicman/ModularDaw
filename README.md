@@ -945,3 +945,15 @@ Plugins that moved (an installer put them in a uFx Audio folder, say) are found 
 
 ### Mono check
 MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit yellow while on. The bar beside it shows how alike the two sides are: +1 the same, 0 unrelated, below 0 parts that cancel in mono. It is for listening only: bounces stay stereo.
+
+## December 25 (later)
+
+- **Convert session** (File menu): a copy of the whole project at 44.1, 48, 88.2 or 96 kHz, in a new folder you choose. Every recording is resampled, every take, trim, fade, loop and punch point moves with it, and the copy opens. The original stays as it was. Frozen tracks play live in the copy (freeze them again there).
+- **The logo first**: the splash shows before anything else, and the console waits behind it until the splash goes, so there is no black screen while it opens. The same in every desk.
+- **Move a strip**: drag a channel's number plate to put the strip anywhere along its section. A click on the number still opens the track menu. The order is saved with the session; the channel numbers, the Reel and the patchbay stay as they are.
+- **Plugin menu**: no big heading over "Open ..."; that line is a little larger instead.
+- **MIDI from a plugin**: a .mid dragged from a keyboard plugin (or the desktop) onto the Reel away from an instrument lane goes onto the first instrument track at that beat, or onto a new instrument track if there is none.
+- **Quicker with two desks**: the undo list reads the whole state less often when that read is heavy, so buttons like CUT answer at once.
+- **One home folder**: each desk keeps its sessions, reports and bounces in Documents\Modular DAW\<desk>. Sessions saved before stay where they are and open as ever.
+- **Desktop shortcut**: every installer ticks "Put a shortcut on the desktop" afresh.
+- The Workshop pinned at 0e6e288 (SpaceWheel 0.2.0, Impy's input knob).

@@ -45,9 +45,22 @@ namespace edition
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("uFx Audio").getChildFile (name());
     }
     // where sessions go by default. Both apps open each other's sessions.
+    // Every DAW lives in Documents\Modular DAW (Umberto, December 25): Modular DAW's own sessions, reports and bounces
+    // there, and each desk's in its own folder inside it (Documents\Modular DAW\Marlow 73\Sessions and so on).
+    // TheUmbrella, not a DAW, keeps its own folder. Sessions saved before stay where they are and open as ever.
     inline juce::File documents()
     {
-        return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (name());
+        const auto docs = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+        if (MDAW_EDITION <= 1 || MDAW_EDITION == 7) return docs.getChildFile (name());
+        return docs.getChildFile ("Modular DAW").getChildFile (name());
+    }
+    // where a desk kept its things before (Documents\<desk>): its TheUmbrella captures, IRs and templates are still
+    // found there until the new folder has its own
+    inline juce::File documentsFor (const juce::String& sub)
+    {
+        const auto now = documents().getChildFile (sub);
+        const auto before = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (name()).getChildFile (sub);
+        return ! now.isDirectory() && before.isDirectory() ? before : now;
     }
 }
 

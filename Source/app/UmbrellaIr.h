@@ -172,7 +172,7 @@ namespace umbrella::ir
         return { std::move (l.sound), std::move (r.sound) };
     }
 
-    inline juce::File home() { return edition::documents().getChildFile ("TheUmbrella IRs"); }
+    inline juce::File home() { return edition::documentsFor ("TheUmbrella IRs"); }
 
     // "Name.wav", and "Name - SM57.wav" for each mic when there are several. Never over an earlier one.
     // With `sides` (a ring): "Name stereo.wav" for what loads stereo, and "Name L.wav" and "Name R.wav" for what doesn't.

@@ -2529,6 +2529,7 @@ private:
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         reelView->reel().onBounceArea = [this] { bounce (true); };
         reelView->reel().onImportAudio = [this] (const juce::StringArray& f, int lane, int64_t at) { importAudio (f, lane, at); };
+        reelView->reel().onImportMidi = [this] (const juce::StringArray& f, double beat) { importMidi (f, beat); };
         reelView->reel().onImportAudioAt = [this] (int lane, int64_t at) { chooseAudioToImport (lane, at); };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
         reelView->reel().onPunchMenu = [this] { punchMenu(); };
@@ -3557,6 +3558,28 @@ private:
     // converts every file to the session's sample rate and recording format (in the background, with progress and
     // Cancel), then puts them on lane and the tracks below it, or on a new section of tracks when lane is -1 or the
     // files run past the last track. Files that can't be used are listed afterwards.
+    // .mid files dropped on the Reel away from an instrument lane: the first instrument track takes them (one after
+    // another, from the drop's beat), or a new one is made for them
+    void importMidi (const juce::StringArray& paths, double beat)
+    {
+        if (console.deck.isRecording()) return;
+        bool made = false;
+        if (console.deck.midiList().empty()) { if (! console.addInstrument()) return; made = true; }
+        if (console.deck.midiList().empty()) return;
+        auto& track = *console.deck.midiList().front().track;
+        double at = beat; int n = 0;
+        for (auto& p : paths)
+            if (auto c = midifile::read (juce::File (p)))
+            {
+                c->start = at;
+                at += std::max (1.0, c->length);
+                track.add (c); ++n;
+            }
+        if (made) structureChanged();
+        if (reelView != nullptr) reelView->reel().repaint();
+        if (n > 0) flash ("MIDI onto " + juce::String (console.deck.midiList().front().name) + (made ? " (a new instrument track: load an instrument on it)" : juce::String()));
+    }
+
     void importAudio (const juce::StringArray& paths, int lane, int64_t at)
     {
         if (console.deck.isRecording()) return;

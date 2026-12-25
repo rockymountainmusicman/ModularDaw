@@ -258,7 +258,7 @@ namespace umbrella
         }
 
         // ---- templates ----
-        static juce::File templatesFolder() { return edition::documents().getChildFile ("TheUmbrella templates"); }
+        static juce::File templatesFolder() { return edition::documentsFor ("TheUmbrella templates"); }
 
         // the ones that come with it
         static std::vector<std::unique_ptr<juce::XmlElement>> templates()
