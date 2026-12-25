@@ -22,11 +22,11 @@ The80s|The80s|The80s|{D4B7206E-91C3-4F8A-B65D-3A0E8C17F924}||a:The80s/memories.x
 TheBulbs|TheBulbs|TheBulbs|{A91D47E2-6C35-4B80-9F1A-2E7D0B58C316}|||
 TheCapture|TheCapture|TheCapture|{5C2E8B17-3F94-4D61-A0B8-7E19C46D2F53}|a:TheCapture/TheCapture-log.txt|d:TheCapture|
 TheCommander|TheCommander|TheCommander|{A71D3B58-2E64-4C9F-B0D7-83F5E12A6C49}|||
-TheDarkOne|The Dual|TheDarkOne|{6F2C9A41-B7D3-48E5-A01F-C93E5D2B7A68}|||
+TheDarkOne|The Dual|TheDarkOne|{6F2C9A41-B7D3-48E5-A01F-C93E5D2B7A68}|a:The Dual;a:The Dual.settings;a:Application Support/The Dual||
 TheDynamo|TheDynamo|TheDynamo|{6C2B7E41-9D3A-4F58-B1E7-2A0D5C8F9E13}|||
 TheG7|TheG7|TheG7|{8E4F1A93-27C6-4B5D-9A0E-D36B71F2C845}|||
-TheHorseman|The Horseman|The Horseman|{1BA98777-AEB0-49C0-B8AE-CD1319EA8178}|||
-TheKing|The King|The King|{DF7404B5-3B4F-48EE-9C6F-DA6448B3FCBD}|||
+TheHorseman|The Unicorn|The Horseman|{1BA98777-AEB0-49C0-B8AE-CD1319EA8178}|a:The Unicorn.settings||
+TheKing|The Unicycle|The King|{DF7404B5-3B4F-48EE-9C6F-DA6448B3FCBD}|a:The Unicycle.settings||
 TheMitch|TheMitch|TheMitch|{3E72B9D1-48AC-4F05-B6E3-71C9A0D4F852}|||
 ThePacer|ThePacer|ThePacer|{3B8E5D17-C2A4-4F96-9E0B-71D4A6C3E852}|||
 ThePoolDeck|The Pool Deck EQ|The Pool Deck EQ|{5C0E8B14-92A3-4F6D-8E71-B3D4A6F20C58}|||
@@ -47,3 +47,6 @@ AlbionA|Albion A|Albion A|{9F5B5F1D-6083-47C2-A9EB-74A689369DE8}|a:uFx Audio/Alb
 Northgate12|Northgate 12|Northgate 12|{97D636B0-B178-47FF-AD25-083577B775F3}|a:uFx Audio/Northgate 12||d:Northgate 12
 Marlow73|Marlow 73|Marlow 73|{106A2E3C-799E-4F50-A088-74E570849F80}|a:uFx Audio/Marlow 73||d:Marlow 73
 TheBricklayer|The Bricklayer|The Bricklayer|{6E010A51-6F60-4E0B-B356-4B0A07576C33}|||
+TheDirectLine|The Direct Line|The Direct Line|{3F433CF3-D76C-4D4E-BFA4-FEDD08592F92}|||
+TheContraption|The Contraption|The Contraption|{55662621-CFB6-4059-A4C8-3F8B11C21FDE}||d:Umberfield Audio/The Contraption|
+TheUmbrella|TheUmbrella|TheUmbrella|{5F640FAD-BB80-4E70-95F3-0AB63CB58CCE}|a:uFx Audio/TheUmbrella|d:TheUmbrella|
