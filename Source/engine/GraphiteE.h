@@ -149,8 +149,12 @@ namespace mdaw
         //   Ridgeline 16 a US discrete-op-amp desk style: a punchy preamp with a transformer Weight switch, a stepped
         //                3-band EQ whose Q tightens as you boost or cut (peak or shelf on the outer bands), a
         //                stepped 12 dB/oct high-pass, no channel dynamics (that is what its 500 slots are for)
-        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3, ridgeline16 = 4 };
-        static constexpr int kModels = 5;
+        //   Hartwell 80  a late-70s British large-format desk in the style of its four-band class-A modules: stepped
+        //                frequencies on every band, a high and a low Q on both mids, shelves that can switch to a peak,
+        //                a stepped 18 dB/oct high-pass, transformer weight a touch lighter than the Marlow's, no dynamics
+        //                (a working name; Umberto picks the real one)
+        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3, ridgeline16 = 4, hartwell80 = 5 };
+        static constexpr int kModels = 6;
         std::atomic<int> model { graphiteE };
 
         // the stepped switch positions of the models that have them
@@ -163,6 +167,12 @@ namespace mdaw
         static constexpr std::array<float, 7> kRidgeHfHz { 2500, 5000, 7500, 10000, 12500, 15000, 20000 };
         static constexpr std::array<float, 4> kRidgeHpfHz { 50, 80, 120, 200 };
         static constexpr std::array<float, 13> kRidgeGainDb { -12, -9, -6, -4, -3, -2, 0, 2, 3, 4, 6, 9, 12 };
+        static constexpr std::array<float, 5> kHartLfHz { 35, 60, 100, 180, 330 };
+        static constexpr std::array<float, 6> kHartLmfHz { 220, 360, 700, 1600, 3200, 4800 };
+        static constexpr std::array<float, 6> kHartHmfHz { 1500, 2200, 3300, 4700, 6800, 10000 };
+        static constexpr std::array<float, 3> kHartHfHz { 10000, 12000, 16000 };
+        static constexpr std::array<float, 4> kHartHpfHz { 45, 70, 160, 360 };
+        static float hartStep (float db) { return std::clamp (2.0f * std::round (db / 2.0f), -16.0f, 16.0f); }   // 2 dB detents
         template <size_t N> static float nearest (const std::array<float, N>& a, float v)
         {
             float best = a[0];
@@ -254,7 +264,8 @@ namespace mdaw
 
             // console drive: a gentle curve that only shows near full scale (drive (x, k)), alias-suppressed
             const bool heavy = m == ridgeline16 && weight.load();
-            const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? 0.14f : m == ridgeline16 ? (heavy ? 0.2f : 0.13f)
+            const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? 0.14f : m == hartwell80 ? 0.13f
+                          : m == ridgeline16 ? (heavy ? 0.2f : 0.13f)
                           : voicing.load() == hard ? 0.10f : 0.06f;
             for (auto* d : { &driveL, &driveR })
                 if (d->curve.k != (double) k) { d->curve.k = k; d->curveChanged(); }
@@ -266,7 +277,7 @@ namespace mdaw
             // the transformer models: a little even-harmonic lean (with its DC taken out) and their fixed tone
             if (m != graphiteE)
             {
-                const float a = m == marlow73 ? 0.07f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f) : 0.015f;
+                const float a = m == marlow73 ? 0.07f : m == hartwell80 ? 0.055f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f) : 0.015f;
                 for (int i = 0; i < n; ++i)
                 {
                     const float yl = l[i] + a * l[i] * l[i], yr = r[i] + a * r[i] * r[i];
@@ -298,6 +309,7 @@ namespace mdaw
             else if (m == albionA) tone.highShelf (sr, 12000.0, 0.7, 0.6);
             else if (m == northgate12) tone.lowPass (sr, std::min (19000.0, sr * 0.45), 0.6);
             else if (m == ridgeline16) tone.lowShelf (sr, 90.0, 0.8, 0.4);   // a touch of punch low down
+            else if (m == hartwell80) tone.lowShelf (sr, 55.0, 0.8, 0.5);    // weight from its transformers, lighter than the Marlow's
             else tone.setIdentity();
             weightTone.reset();
             weightTone.lowShelf (sr, 60.0, 0.9, 1.6);
@@ -331,6 +343,7 @@ namespace mdaw
             const float lpf = lpfHz.load();
             if (m == marlow73 && hpf > 0) hpf = nearest (kMarlowHpfHz, hpf);
             if (m == ridgeline16 && hpf > 0) hpf = nearest (kRidgeHpfHz, hpf);
+            if (m == hartwell80 && hpf > 0) hpf = nearest (kHartHpfHz, hpf);
             if (sHpf.step (hpf > 0 ? hpf : 16.0f) | sLpf.step (lpf > 0 ? lpf : 22000.0f) || (hpf > 0) != hpfOn || (lpf > 0) != lpfOn)
             {
                 hpfOn = hpf > 0; lpfOn = lpf > 0;
@@ -356,6 +369,11 @@ namespace mdaw
                 lfF = nearest (kRidgeLfHz, lfF); lmfF = nearest (kRidgeMidHz, lmfF); hfF = nearest (kRidgeHfHz, hfF); hmfG = 0;
                 auto step = [] (float g) { float best = 0; for (auto x : kRidgeGainDb) if (std::abs (x - g) < std::abs (best - g)) best = x; return best; };
                 lfG = step (lfG); lmfG = step (lmfG); hfG = step (hfG);
+            }
+            else if (m == hartwell80)   // every frequency stepped, the gains in 2 dB detents
+            {
+                lfF = nearest (kHartLfHz, lfF); lmfF = nearest (kHartLmfHz, lmfF); hmfF = nearest (kHartHmfHz, hmfF); hfF = nearest (kHartHfHz, hfF);
+                lfG = hartStep (lfG); lmfG = hartStep (lmfG); hmfG = hartStep (hmfG); hfG = hartStep (hfG);
             }
             else if (m == albionA)
             {
@@ -394,6 +412,17 @@ namespace mdaw
                 hmf.setIdentity();
                 if (hfBell.load()) hf.bell (sr, clampF (sHfHz.value), pq (sHfDb.value), sHfDb.value);
                 else               hf.highShelf (sr, clampF (sHfHz.value), 0.9, sHfDb.value);
+                return;
+            }
+            if (m == hartwell80)   // the mids' Q switch: the Q knob past its middle is the high Q; shelves or peaks
+            {
+                const bool lmHi = sLmfQ.value >= 1.2f, hmHi = sHmfQ.value >= 1.2f;   // the default Q (1) is the low one
+                if (lfBell.load()) lf.bell (sr, clampF (sLfHz.value), 0.8, sLfDb.value);
+                else               lf.lowShelf (sr, clampF (sLfHz.value), 1.3, sLfDb.value);   // a small dip before the lift
+                lmf.bell (sr, clampF (sLmfHz.value), lmHi ? 1.8 : 0.7, sLmfDb.value);
+                hmf.bell (sr, clampF (sHmfHz.value), hmHi ? 1.8 : 0.7, sHmfDb.value);
+                if (hfBell.load()) hf.bell (sr, clampF (sHfHz.value), 0.8, sHfDb.value);
+                else               hf.highShelf (sr, clampF (sHfHz.value), 1.0, sHfDb.value);
                 return;
             }
             if (m == marlow73)   // inductor-style: the shelf dips just before it lifts, the mid widens as it boosts

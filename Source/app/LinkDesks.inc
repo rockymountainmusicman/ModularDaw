@@ -85,8 +85,8 @@ public:
 
     static const char* modelName (int m)
     {
-        static const char* names[] = { "E-Series", "Albion A", "Northgate 12", "Marlow 73", "Ridgeline 16" };
-        return names[std::clamp (m, 0, 4)];
+        static const char* names[] = { "E-Series", "Albion A", "Northgate 12", "Marlow 73", "Ridgeline 16", "Hartwell 80" };
+        return names[std::clamp (m, 0, 5)];
     }
 
 private:
@@ -621,7 +621,7 @@ private:
     void desksMenu()
     {
         juce::PopupMenu inApp, apps;
-        for (int m = 0; m < 5; ++m)
+        for (int m = 0; m < mdaw::GraphiteStrip::kModels; ++m)
         {
             if (edition::singleDesk && m != edition::deskModel) continue;   // a desk's own program links more of itself
             inApp.addItem (modelName (m), [this, m] { openDeskWindow (m); });

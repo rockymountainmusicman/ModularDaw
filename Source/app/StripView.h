@@ -244,7 +244,7 @@ namespace graphite
     };
     inline const Theme& theme (int model)
     {
-        static const std::array<Theme, 5> t { {
+        static const std::array<Theme, 6> t { {
             { "Graphite E", juce::Colour (0xff2e3135), juce::Colour (0xff26292c), juce::Colour (0xff151618), juce::Colour (0xffa9b0b8), juce::Colour (0xff1f2124),
               red, white, grey, green, red, green, blue, brown, yellow, blue, knobart::eSeries, 0.25f },
             { "Albion A", juce::Colour (0xff8a7356), juce::Colour (0xff6e5a42), juce::Colour (0xff3a2d20), juce::Colour (0xfff1e6cf), juce::Colour (0xff4a3a2a),
@@ -260,6 +260,10 @@ namespace graphite
             { "Ridgeline 16", juce::Colour (0xff5b6168), juce::Colour (0xff474c52), juce::Colour (0xff22262a), juce::Colour (0xfff4f4ef), juce::Colour (0xff2e3236),
               juce::Colour (0xffd8752f), juce::Colour (0xffc9ccd0), grey, green, juce::Colour (0xff3d78c2), juce::Colour (0xff6f8a6a), juce::Colour (0xff6f8a6a),
               juce::Colour (0xff1e1f21), juce::Colour (0xffe6c14a), juce::Colour (0xffc9ccd0), knobart::ridgeline, 0.35f },
+            // Hartwell 80: a darker blue-grey panel than the Marlow's, red HF, blue mids, grey LF, as on big 70s British desks
+            { "Hartwell 80", juce::Colour (0xff3f4d5c), juce::Colour (0xff334050), juce::Colour (0xff161c22), juce::Colour (0xffe6eaee), juce::Colour (0xff25303b),
+              juce::Colour (0xffb02a2a), juce::Colour (0xff7a7f86), grey, green, juce::Colour (0xffb02a2a), juce::Colour (0xff3a63a8), juce::Colour (0xff3a63a8),
+              juce::Colour (0xff55595f), juce::Colour (0xff3a3d42), juce::Colour (0xff7a7f86), knobart::marlow, 0.55f },
         } };
         return t[(size_t) juce::jlimit (0, (int) t.size() - 1, model)];
     }
@@ -985,6 +989,30 @@ private:
             knobs[1]->setTooltip ("High-pass filter, 12 dB/oct, stepped 50, 80, 120, 200 Hz (fully left = out)");
             eqHeader = "3-BAND EQ";
             insertsHeader = edition::ridgeline ? "500 SLOTS" : "INSERTS";
+        }
+        else if (model == M::hartwell80)
+        {
+            hideK ({ 2, 3, 4, 5, 6, 7, 8 }); hideS ({ 1, 2, 3, 4, 6 });
+            label (9, "HF"); label (10, "kHz"); label (11, "HI MID"); label (12, "kHz"); label (13, "HI Q");
+            label (14, "LO MID"); label (15, "kHz"); label (16, "HI Q"); label (17, "LF"); label (18, "Hz");
+            switches[7]->setButtonText ("PK"); switches[7]->setTooltip ("HF band: peak (on) or shelf");
+            switches[8]->setButtonText ("PK"); switches[8]->setTooltip ("LF band: peak (on) or shelf");
+            auto stepDb = [] (double v) { return graphite::db (M::hartStep ((float) v)); };
+            for (int k : { 9, 11, 14, 17 }) knobs[(size_t) k]->textFn = stepDb;
+            knobs[10]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kHartHfHz, (float) v)); };
+            knobs[12]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kHartHmfHz, (float) v)); };
+            knobs[15]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kHartLmfHz, (float) v)); };
+            knobs[18]->textFn = [] (double v) { return graphite::hz (M::nearest (M::kHartLfHz, (float) v)); };
+            auto q = [] (double v) { return juce::String (v >= 1.2 ? "High" : "Low"); };
+            knobs[13]->textFn = q; knobs[16]->textFn = q;
+            // every step in reach
+            knobs[10]->setRange (8000.0, 18000.0, 0.0); knobs[10]->setSkewFactorFromMidPoint (12000.0); knobs[10]->setDoubleClickReturnValue (true, 12000.0);
+            knobs[12]->setRange (1200.0, 12000.0, 0.0); knobs[12]->setSkewFactorFromMidPoint (3300.0); knobs[12]->setDoubleClickReturnValue (true, 3300.0);
+            knobs[15]->setRange (180.0, 6000.0, 0.0); knobs[15]->setSkewFactorFromMidPoint (700.0); knobs[15]->setDoubleClickReturnValue (true, 700.0);
+            knobs[18]->setRange (30.0, 400.0, 0.0); knobs[18]->setSkewFactorFromMidPoint (100.0); knobs[18]->setDoubleClickReturnValue (true, 100.0);
+            knobs[1]->textFn = [] (double v) { return v < 16 ? juce::String ("Out") : graphite::hz (M::nearest (M::kHartHpfHz, (float) v)); };
+            knobs[1]->setTooltip ("High-pass filter, 18 dB/oct, stepped 45, 70, 160, 360 Hz (fully left = out)");
+            eqHeader = "4-BAND EQ";
         }
         if (model == M::northgate12)   // its chunky rotary channel fader
         {
