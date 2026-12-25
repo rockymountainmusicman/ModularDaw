@@ -233,6 +233,7 @@ namespace session
         c.ridgeComp->visit (Writer { *root.createNewChildElement ("RidgeComp") });
         c.diodeComp->visit (Writer { *root.createNewChildElement ("DiodeComp") });
         c.fetComp->visit (Writer { *root.createNewChildElement ("FetComp") });
+        c.zenerComp->visit (Writer { *root.createNewChildElement ("ZenerComp") });
         c.click.visit (Writer { *root.createNewChildElement ("Click") });
         {
             auto* mx = root.createNewChildElement ("Master");
@@ -538,6 +539,10 @@ namespace session
             e.in = false; e.threshDb = f.threshDb.load(); e.ratio = f.ratio.load(); e.attack = f.attack.load();
             e.release = f.release.load(); e.makeupDb = f.makeupDb.load(); e.couple = f.couple.load(); e.mix = f.mix.load();
             if (auto* x = root.getChildByName ("FetComp")) c.fetComp->visit (Reader { *x });
+            mdaw::ZenerBusComp z;
+            auto& zc = *c.zenerComp;
+            zc.in = false; zc.limit = z.limit.load(); zc.driveDb = z.driveDb.load(); zc.recovery = z.recovery.load(); zc.outputDb = z.outputDb.load();
+            if (auto* x = root.getChildByName ("ZenerComp")) c.zenerComp->visit (Reader { *x });
         }
         if (auto* x = root.getChildByName ("Click")) c.click.visit (Reader { *x });
         if (auto* x = root.getChildByName ("Master"))

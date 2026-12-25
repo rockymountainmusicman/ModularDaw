@@ -17,6 +17,7 @@
 #include "engine/RidgeBusComp.h"
 #include "engine/DiodeBusComp.h"
 #include "engine/FetBusComp.h"
+#include "engine/ZenerBusComp.h"
 #include "engine/Metronome.h"
 #include "TapeDeck.h"
 #include "Freeze.h"
@@ -104,7 +105,9 @@ struct Console
         for (auto& t : instruments) t.strip->model = model;
         diodeComp->fitted = hasDiodeComp (model);
         fetComp->fitted = hasFetComp (model);
+        zenerComp->fitted = hasZenerComp (model);
     }
+    static bool hasZenerComp (int m) { return m == mdaw::GraphiteStrip::northgate12; }   // Northgate 12's Zener limiter
     static bool hasFetComp (int m) { return m == mdaw::GraphiteStrip::albionA; }   // Albion A's FET bus limiter
     // the British desks with the diode-bridge bus compressor across their mix bus (DiodeBusComp.h)
     static bool hasDiodeComp (int m) { return m == mdaw::GraphiteStrip::marlow73 || m == mdaw::GraphiteStrip::hartwell80; }
@@ -144,6 +147,9 @@ struct Console
     // Albion A's FET bus limiter, after the diode one (it runs only on that desk)
     std::shared_ptr<mdaw::FetBusComp> fetComp = std::make_shared<mdaw::FetBusComp>();
     int fetCompNode = -1;
+    // Northgate 12's Zener bus limiter, after the FET one (it runs only on that desk)
+    std::shared_ptr<mdaw::ZenerBusComp> zenerComp = std::make_shared<mdaw::ZenerBusComp>();
+    int zenerCompNode = -1;
     mdaw::Metronome click;   // the click track: monitors only, never in a bounce (Metronome.h)
     int ridgeCompNode = -1;
     std::shared_ptr<InsertRack> masterRack = std::make_shared<InsertRack>();   // the master's plugin (slot 0), after the bus comp
@@ -175,7 +181,9 @@ struct Console
         g.connect ({ { busCompNode, 0 }, { diodeCompNode, 0 } });
         fetCompNode = engine.add (fetComp, "FET bus comp");
         g.connect ({ { diodeCompNode, 0 }, { fetCompNode, 0 } });
-        g.connect ({ { fetCompNode, 0 }, { ridgeCompNode, 0 } });
+        zenerCompNode = engine.add (zenerComp, "Zener bus comp");
+        g.connect ({ { fetCompNode, 0 }, { zenerCompNode, 0 } });
+        g.connect ({ { zenerCompNode, 0 }, { ridgeCompNode, 0 } });
         g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
         g.connect ({ { masterNode, 0 }, { engine.outputNode(), 0 } });
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
@@ -190,6 +198,7 @@ struct Console
         renumber();
         diodeComp->fitted = hasDiodeComp (model);
         fetComp->fitted = hasFetComp (model);
+        zenerComp->fitted = hasZenerComp (model);
         deck.onRename = [this] (bool midi, int index, const std::string& name) { renameTrack (midi, index, name); };
     }
 

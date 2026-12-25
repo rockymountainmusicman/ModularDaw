@@ -2443,6 +2443,16 @@ static void periodBusComps (const juce::File& dir)
         CHECK (std::isfinite (run (*c.fetComp, 0.9f, 50).second), "uncoupled works");
         c.setModel (mdaw::GraphiteStrip::hartwell80);
         CHECK (c.diodeComp->fitted, "Hartwell 80 carries the diode one");
+        c.setModel (mdaw::GraphiteStrip::northgate12);
+        CHECK (c.zenerComp->fitted && ! c.diodeComp->fitted && ! c.fetComp->fitted, "Northgate 12 carries the Zener one");
+        c.zenerComp->in = true;
+        CHECK (run (*c.zenerComp, 0.05f, 50).first, "the Zener one at no drive leaves a quiet mix untouched");
+        c.zenerComp->driveDb = 16; c.zenerComp->outputDb = -12; c.zenerComp->limit = true;
+        {
+            const auto [same, peak] = run (*c.zenerComp, 0.5f, 200);
+            CHECK (! same && peak < 0.25f && c.zenerComp->grDb.load() > 6.0f, "driven, it limits (peak %.3f, %.1f dB)", peak, c.zenerComp->grDb.load());
+        }
+
     }
     InsertHost host;
     juce::String err;
