@@ -186,6 +186,7 @@ begin
     AddShortcut(L, ExpandConstant('{commonprograms}\uFx Audio\') + P.Title + ' Manual.lnk');
     AddShortcut(L, ExpandConstant('{commondesktop}\') + P.Title + '.lnk');
     AddShortcut(L, ExpandConstant('{commondesktop}\') + P.Title + ' Manual.lnk');
+    AddShortcut(L, ExpandConstant('{commondesktop}\Umberfield Audio\') + P.Title + '.lnk');
   end;
   if Kind = 'settings' then begin
     AddIf(L, ExpandConstant('{userappdata}\') + F + '\' + F + '.settings');
@@ -649,12 +650,39 @@ begin
   WizardForm.FinishedLabel.Caption := S;
 end;
 
+{ The Smart Installer's folder on the Desktop goes when its last shortcut is gone, unless something else was put in it. }
+procedure RemoveDesktopFolder();
+var
+  Dir: String;
+  Find: TFindRec;
+  Others: Boolean;
+  Code: Integer;
+begin
+  Dir := ExpandConstant('{commondesktop}\Umberfield Audio');
+  if not DirExists(Dir) then Exit;
+  Others := False;
+  if FindFirst(Dir + '\*', Find) then
+    try
+      repeat
+        if (Find.Name <> '.') and (Find.Name <> '..') and (CompareText(Find.Name, 'desktop.ini') <> 0) then Others := True;
+      until not FindNext(Find);
+    finally
+      FindClose(Find);
+    end;
+  if Others then Exit;
+  Exec(ExpandConstant('{sys}\attrib.exe'), '-s -h "' + Dir + '\desktop.ini"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\attrib.exe'), '-r "' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  DeleteFile(Dir + '\desktop.ini');
+  RemoveDir(Dir);
+end;
+
 { When no product is left, this program goes too. It is still running, so a small command deletes it a moment later. }
 procedure DeinitializeSetup();
 var
   Dir, Exe, Menu: String;
   Code: Integer;
 begin
+  if Done then RemoveDesktopFolder();
   if not Done or AnyInstalled() then Exit;
   DeleteFile(ExpandConstant('{commonprograms}\uFx Audio\uFx Uninstaller.lnk'));
   RemoveDir(ExpandConstant('{commonprograms}\uFx Audio'));
@@ -663,6 +691,7 @@ begin
   DeleteFile(Exe);
   RemoveDir(ExpandConstant('{commonpf64}\uFx Audio'));
   Dir := ExpandConstant('{commonpf64}\Umberfield Audio');
+  DeleteFile(Dir + '\Umberfield.ico');
   Exe := Dir + '\Umberfield Uninstaller.exe';
   Menu := ExpandConstant('{commonprograms}\Umberfield Audio');
   DeleteFile(Menu + '\Umberfield Uninstaller.lnk');

@@ -36,9 +36,9 @@ TheWorkshop|The Workshop|The Workshop|{3B9F2C61-84D7-4E0A-B1C5-6A27D0E8F4B9}|a:T
 TheWyde|TheWyde|TheWyde|{7B15E6A3-D2F8-4C91-A0B4-5E83F1C97D26}|||
 TremGem|Trem~Gem|TremGem|Trem~Gem|||
 UltimateFX|UltimateFX|UltimateFX|{4463B672-04F3-46C7-8114-AA5DA0CD7D45}|||
-uF76|uF76|uF76|{63D058A0-40C2-4DDE-A325-A1237142C3E1}|||
-uFEQ|uFEQ|uFEQ|{3F9C51A7-D86E-4B20-A5C3-7E14F0B28D6E}|||
-uFxTuner|uFx Tuner|uFx Tuner|{5C2A7E14-9B3D-4F61-A8E2-1D07C4B95F3A}||d:Umberfield Presets/uFxTuner;d:uFx Presets/uFxTuner|
+uF76|The Black and Blue|uF76|{63D058A0-40C2-4DDE-A325-A1237142C3E1}|a:The Black and Blue;a:The Black and Blue.settings;a:Application Support/The Black and Blue||
+uFEQ|The Scalpel|uFEQ|{3F9C51A7-D86E-4B20-A5C3-7E14F0B28D6E}|a:The Scalpel;a:The Scalpel.settings;a:Application Support/The Scalpel||
+uFxTuner|The U-Tuner|uFx Tuner|{5C2A7E14-9B3D-4F61-A8E2-1D07C4B95F3A}|a:The U-Tuner;a:The U-Tuner.settings;a:Application Support/The U-Tuner|d:Umberfield Presets/uFxTuner;d:uFx Presets/uFxTuner|
 PreAmble|PreAmble|PreAmble|{35C89789-AD7B-4703-AF79-A8CD5A496DA7}|||
 SandPlate|Sand Plate|Sand Plate|{5CC57D4C-C9B4-4E11-BCFD-4172D609258B}|||
 TheCuttingRoom|The Cutting Room|The Cutting Room|{EFEB4D33-20AF-42FE-A6CE-81C885466BBF}|||
