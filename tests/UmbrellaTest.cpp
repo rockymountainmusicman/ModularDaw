@@ -268,6 +268,20 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         picture (v, "4 train");
         const auto all = Package::all();
         check (all.size() == 1 && all[0].notebook().loadFileAsString().contains ("capture_name = \\\"" + all[0].name() + "\\\"") && ! juce::JSON::parse (all[0].notebook()).isVoid() && all[0].notes().loadFileAsString().contains ("\"delayRemoved\": 60"), "with its notebook, its notes and the delay taken out");
+        // the real trainer takes minutes, so only where one is given; two rounds of it
+        if (Trainer::installed())
+        {
+            press (v, "Train on this computer..."); runFor (300);
+            press (v, "Stop");
+            check (waitFor (v, "Load the .nam", 20) && ! all[0].model().existsAsFile(), "training on this computer can be stopped");
+            press (v, "Train on this computer...");
+            check (waitFor (v, "Load the .nam", 200), "it times itself");
+            picture (v, "4b how long");
+            v.trainFor (2);
+            runFor (3000); picture (v, "4c training");
+            check (waitFor (v, "Play", 400) && all[0].model().existsAsFile(), "and trains the capture, which then plays");
+            picture (v, "4d trained here");
+        }
         press (v, "New capture");
         check (waitFor (v, "Check", 5), "and it is ready for another");
         if (auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice())) d->gain = 0.0f;

@@ -136,7 +136,9 @@ namespace umbrella
             originalB.setToggleState (true, juce::dontSendNotification);
             originalB.onClick = [this] { io.choose (false); };
             capturedB.onClick = [this] { io.choose (true); };
-            for (auto* b : { &colabB, &filesB, &originalB, &capturedB, &editB }) addChildComponent (*b);
+            trainB.onClick = [this] { trainHere(); };
+            trainB.setTooltip ("No internet and no Google account. It tells you first how long it will take.");
+            for (auto* b : { &trainB, &colabB, &filesB, &originalB, &capturedB, &editB }) addChildComponent (*b);
             editB.setTooltip ("EQ, a compressor and a normalizer, into a new capture. This one stays as it is.");
             editB.onClick = [this] { openEdit(); };
             addChildComponent (editPlate); addChildComponent (editControls);
@@ -191,6 +193,7 @@ namespace umbrella
             stopTimer();
             devices.removeChangeListener (this);
             cancel = true; ++mixing;
+            if (trainer != nullptr) trainer->stop();
             io.stop();
             worker.removeAllJobs (true, 60000);
             for (int s = 0; s < Chain::kSlots; s += InsertRack::kSlots) host.forget (chain.rackOf (s));   // their windows go before the plugins do
@@ -198,7 +201,7 @@ namespace umbrella
         }
 
         // the window was closed: nothing may go on sounding
-        void leave() { ++mixing; if (busy != Busy::no) stopEverything(); io.stop(); refresh(); }
+        void leave() { ++mixing; if (busy != Busy::no && busy != Busy::training) stopEverything(); io.stop(); refresh(); }
 
         // ---- for the app's own checks (and a session of the panel without a mouse) ----
         Chain& pluginChain() { return chain; }
@@ -533,6 +536,7 @@ namespace umbrella
 
             auto r = right();
             auto buttons = r.removeFromBottom (80);
+            trainB.setBounds (buttons.withY (buttons.getY() - 44).withHeight (36));
             colabB.setBounds (buttons.removeFromTop (36)); buttons.removeFromTop (8); filesB.setBounds (buttons.removeFromTop (36));
             editB.setBounds (filesB.getBounds().removeFromLeft (112));
             if (! isIr()) filesB.setBounds (filesB.getBounds().withTrimmedLeft (120));
@@ -549,7 +553,7 @@ namespace umbrella
 
     private:
         enum class Step { source, check, capture, xray, edit, train, listen };
-        enum class Busy { no, loading, downloading, checking, capturing, analysing, scoring };
+        enum class Busy { no, loading, downloading, checking, capturing, analysing, scoring, training };
 
         InsertHost& host;
         juce::AudioDeviceManager& devices;
@@ -599,7 +603,7 @@ namespace umbrella
         std::array<juce::TextButton, 3> makeB { juce::TextButton ("NAM"), juce::TextButton ("Cabinet IR"), juce::TextButton ("Reverb IR") };
         juce::TextButton templatesB { "Templates..." };
         juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, dawB { "From a DAW" }, signalB { "Save the signal..." }, copyB { "Copy from a track..." }, mainB, otherB,
-                         colabB { "Open Google Colab" }, filesB { "Show the files" }, editB { "Edit..." }, originalB { "Original" }, capturedB { "Capture" };
+                         trainB { "Train on this computer..." }, colabB { "Open Google Colab" }, filesB { "Show the files" }, editB { "Edit..." }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
         struct Mic { juce::ComboBox name, input; juce::Rectangle<int> disc; };
         static constexpr int kOff = 1000;      // the "Off" item's id
@@ -771,13 +775,13 @@ namespace umbrella
                 heading (g, r, "Train it"); r.removeFromTop (34);
                 if (partner.folder != juce::File())
                 {
-                    paragraph (g, r.withTrimmedBottom (88), "The left and the right are saved. Google's free computers can train both in one go:\n\n"
+                    paragraph (g, r.withTrimmedBottom (132), "The left and the right are saved. This computer can train them, or Google's free ones, both in one go:\n\n"
                                   "1. Open Google Colab, choose Upload, and pick TheUmbrella.ipynb. Everything is in the \"For Colab\" folder, which Show the files opens.\n\n"
                                   "2. Press play there, and give it both recordings: \"" + leftOf().name() + ".wav\" and \"" + rightOf().name() + ".wav\".\n\n"
                                   "3. Load the two .nam files it gives you here, first the left (L), then the right (R).");
                     return;
                 }
-                paragraph (g, r.withTrimmedBottom (88), "Your recording is saved. Google's free computers can train it:\n\n"
+                paragraph (g, r.withTrimmedBottom (132), "Your recording is saved. This computer can train it, or Google's free ones can:\n\n"
                               "1. Open Google Colab, choose Upload, and pick TheUmbrella.ipynb from this capture's folder.\n\n"
                               "2. Press play there, and give it recording.wav from the same folder. The rest happens by itself: keep the page open until the .nam arrives.\n\n"
                               "3. Load the .nam here.\n\n"
@@ -1409,7 +1413,8 @@ namespace umbrella
             for (auto& w : rows) w.setEnabled (true);
             fillRows();
             for (auto& w : rows) w.setEnabled (free);
-            colabB.setVisible (step == Step::train);
+            trainB.setVisible (step == Step::train); trainB.setEnabled (free && signal != nullptr);
+            colabB.setVisible (step == Step::train); colabB.setEnabled (free);
             filesB.setVisible (step >= Step::train);
             editB.setVisible (step >= Step::train && ! isIr()); editB.setEnabled (free);
             for (auto* c : std::initializer_list<juce::Component*> { &editPlate, &editControls }) { c->setVisible (step == Step::edit); c->setEnabled (free); }
@@ -1555,6 +1560,7 @@ namespace umbrella
         void stopEverything()
         {
             cancel = true;
+            if (trainer != nullptr) trainer->stop();
             const bool wasDevice = io.isRecording();
             io.stop();
             if (wasDevice) { busy = Busy::no; message = "Stopped. Nothing was saved."; bad = true; }
@@ -1868,9 +1874,87 @@ namespace umbrella
             m.addSubMenu ("Lay on the X-ray", x, ! all.empty() && ! ringOn);
             m.addItem ("X-ray a .nam file...", ! ringOn, false, [this] { chooseNam(); });
             m.addSeparator();
+            m.addItem ("Open a capture from another folder...", [this] { chooseCapture(); });   // brought here to be trained, on a USB stick say
             m.addItem ("Open the captures folder", [] { Package::home().createDirectory(); Package::home().revealToUser(); });
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (otherB));
         }
+
+        void chooseCapture()
+        {
+            chooser = std::make_unique<juce::FileChooser> ("The capture's folder", juce::File::getSpecialLocation (juce::File::userDesktopDirectory));
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this] (const juce::FileChooser& fc)
+            {
+                const Package p { fc.getResult() };
+                if (p.folder == juce::File()) return;
+                if (p.recording().existsAsFile()) openPackage (p); else fail ("That folder isn't a capture: there is no recording.wav in it.");
+            });
+        }
+
+        // ---- training on this computer ----
+        void trainHere()
+        {
+            if (! Trainer::installed()) { fail ("The trainer isn't installed on this computer yet. Install TheUmbrella Trainer, or use Google Colab."); return; }
+            trainer = std::make_shared<Trainer>();
+            later (Busy::training, "Timing the real training on this computer, about a minute...", [this, t = trainer]
+            {
+                double round = 0;
+                const auto problem = t->run ({ "speed", TestSignal::file().getFullPathName() }, [&round] (const juce::var& v) { if (v["at"] == "speed") round = v["round"]; });
+                return [this, round, problem]
+                {
+                    trainer = nullptr;
+                    if (problem.isNotEmpty()) { fail (problem); return; }
+                    busy = Busy::no; roundSeconds = round * (partner.folder == juce::File() ? 1 : 2);
+                    refresh();
+                    message = "On this computer, Standard takes " + Trainer::words (roundSeconds * 100) + ". Choose how long to train."; repaint (foot());
+                    askRounds();
+                };
+            });
+        }
+        void askRounds()
+        {
+            if (! isShowing()) return;
+            juce::PopupMenu m; m.setLookAndFeel (&style);
+            m.addSectionHeader ("On this computer");
+            for (auto& [name, rounds] : { std::pair { "Quick test", 10 }, { "Standard", 100 }, { "Extra", 300 } })
+                m.addItem (juce::String (name) + ", " + juce::String (rounds) + " rounds: " + Trainer::words (roundSeconds * rounds), [this, n = rounds] { trainFor (n); });
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (trainB));
+        }
+    public:
+        void trainFor (int rounds)
+        {
+            const bool two = partner.folder != juce::File();
+            const Package a = two ? leftOf() : package, b = two ? rightOf() : Package {};
+            juce::StringArray what { "train", TestSignal::file().getFullPathName(), a.recording().getFullPathName(), a.model().getFullPathName() };
+            if (two) what.addArray ({ b.recording().getFullPathName(), b.model().getFullPathName() });
+            what.addArray ({ "--rounds", juce::String (rounds), "--name", a.name() });
+            trainer = std::make_shared<Trainer>();
+            later (Busy::training, "Training. It takes " + (roundSeconds > 0 ? Trainer::words (roundSeconds * rounds) : juce::String ("a while")) + ". Leave TheUmbrella open.",
+                   [this, what, t = trainer, safe = juce::Component::SafePointer<View> (this)]
+            {
+                const auto problem = t->run (what, [this, safe] (const juce::var& v)
+                {
+                    if (v["at"] != "round") return;
+                    const int done = v["done"], of = v["of"];
+                    progress = (double) done / juce::jmax (1, of);
+                    juce::MessageManager::callAsync ([safe, done, of, left = (double) v["left"]]
+                    {
+                        if (safe == nullptr || safe->busy != Busy::training) return;
+                        safe->message = "Training: round " + juce::String (done) + " of " + juce::String (of) + (done < of ? ", " + Trainer::words (left) + " to go. Leave TheUmbrella open." : juce::String (". Nearly there."));
+                        safe->repaint (safe->foot());
+                    });
+                });
+                return [this, problem]
+                {
+                    trainer = nullptr;
+                    if (problem == "Stopped.") { fail ("Training stopped. The recording is still here, so you can start it again."); return; }
+                    if (problem.isNotEmpty()) { fail ("The training didn't work: " + problem); return; }
+                    loadModel (package.model());
+                };
+            });
+        }
+    private:
+        std::shared_ptr<Trainer> trainer;
+        double roundSeconds = 0;   // how long one round takes here, both sides of a pair together
 
         void chooseModel()
         {

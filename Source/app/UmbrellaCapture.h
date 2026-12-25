@@ -9,6 +9,7 @@
 //   score        how close a trained .nam is to the recording
 #include "UmbrellaIr.h"
 #include "UmbrellaGuitar.h"
+#include "UmbrellaTrainer.h"
 
 namespace umbrella
 {
