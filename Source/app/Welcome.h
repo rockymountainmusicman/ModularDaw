@@ -1,9 +1,9 @@
 #pragma once
 
-// The welcome card the app opens with: start a new project, open one (the recent ones are listed with when they were
-// last saved), the session and audio settings. In the paper-and-ink look of the uFx effect panels (Sand Plate,
-// PreAmble): a light card, a serif title, quiet buttons. It sits over the dimmed console; Esc, Close or a click
-// outside the card puts it away, and "Show at startup" can turn it off (welcome.txt in the app's data folder).
+// The opening prompt the app starts with: start a new project or open one (the recent ones are listed with when they
+// were last saved), nothing else (Umberto, December 24: only open a project or start a new one). The settings are in
+// the File menu. In the paper-and-ink look of the Umberfield effect panels: a light card, a serif title, quiet buttons.
+// It sits over the dimmed console; Esc or a click outside the card puts it away.
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "Edition.h"
@@ -15,12 +15,12 @@ public:
     std::function<void (const juce::File&)> onOpenRecent;
 
     static juce::File settingFile() { return edition::dataFolder().getChildFile ("welcome.txt"); }
-    static bool showAtStartup() { return settingFile().loadFileAsString().trim() != "off"; }
+    static bool showAtStartup() { return true; }   // it is how a session starts: always shown
 
     explicit Welcome (const juce::StringArray& recentPaths)
     {
         setWantsKeyboardFocus (true);
-        for (auto* b : { &newB, &openB, &sessionB, &audioB })
+        for (auto* b : { &newB, &openB })
         {
             b->setColour (juce::TextButton::buttonColourId, juce::Colour (0xfff7f5f1));
             b->setColour (juce::TextButton::textColourOffId, ink);
@@ -28,22 +28,6 @@ public:
         }
         newB.onClick = [this] { run (onNew); };
         openB.onClick = [this] { run (onOpen); };
-        sessionB.onClick = [this] { run (onSessionSettings); };
-        audioB.onClick = [this] { run (onAudioSettings); };
-        closeB.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2f6fd0));
-        closeB.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
-        closeB.onClick = [this] { run (onClose); };
-        addAndMakeVisible (closeB);
-        startupT.setToggleState (showAtStartup(), juce::dontSendNotification);
-        startupT.setColour (juce::ToggleButton::textColourId, ink);
-        startupT.setColour (juce::ToggleButton::tickColourId, ink);
-        startupT.setColour (juce::ToggleButton::tickDisabledColourId, ink.withAlpha (0.5f));
-        startupT.onClick = [this]
-        {
-            settingFile().getParentDirectory().createDirectory();
-            settingFile().replaceWithText (startupT.getToggleState() ? "on" : "off");
-        };
-        addAndMakeVisible (startupT);
 
         for (auto& p : recentPaths)
         {
@@ -96,12 +80,9 @@ public:
     {
         auto r = card().reduced (34, 26);
         r.removeFromTop (64 + 10 + 1 + 18 + 26 + 8);
-        auto foot = r.removeFromBottom (34);
-        closeB.setBounds (foot.removeFromRight (110));
-        startupT.setBounds (foot.removeFromLeft (220));
         r.removeFromBottom (14);
         auto left = r.removeFromLeft (leftWidth);
-        for (auto* b : { &newB, &openB, &sessionB, &audioB }) { b->setBounds (left.removeFromTop (40)); left.removeFromTop (10); }
+        for (auto* b : { &newB, &openB }) { b->setBounds (left.removeFromTop (48)); left.removeFromTop (12); }
         r.removeFromLeft (30);
         for (auto* b : recent) { b->setBounds (r.removeFromTop (44)); r.removeFromTop (4); }
     }
@@ -145,9 +126,7 @@ private:
         juce::File file;
     };
 
-    juce::TextButton newB { "New project" }, openB { "Open a project..." }, sessionB { "Session settings..." },
-                     audioB { "Audio interface settings..." }, closeB { "Close" };
-    juce::ToggleButton startupT { "Show this at startup" };
+    juce::TextButton newB { "Start a new project" }, openB { "Open a project..." };
     juce::OwnedArray<Recent> recent;
 
     juce::Rectangle<int> card() const

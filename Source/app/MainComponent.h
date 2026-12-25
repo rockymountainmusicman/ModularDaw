@@ -927,7 +927,7 @@ public:
 
     void resized() override
     {
-        if (welcome != nullptr) welcome->setBounds (getLocalBounds());
+        if (welcome != nullptr) { welcome->setBounds (getLocalBounds()); welcome->toFront (false); }   // over every grip tab
         auto r = getLocalBounds();
         auto head = r.removeFromTop (40).reduced (8, 6);
         brand.setBounds (head.removeFromLeft (230));
@@ -1088,7 +1088,7 @@ private:
                             [this, f] { if (! console.deck.isRecording()) openSessionFile (f); });
         }
         if (recent.getNumItems() > 0) { recent.addSeparator(); recent.addItem ("Clear the list", [] { recentFile().deleteFile(); }); }
-        m.addItem ("Welcome screen (new, open, recent, settings)", [this] { showWelcome(); });
+        m.addItem ("Opening screen (new or open a project)", [this] { showWelcome(); });
         m.addItem ("Save performance report (for lag or freezing)...", [this] { savePerfReport(); });
         m.addItem ("Start the performance figures over", [this] { perf::monitor().reset(); flash ("Performance figures start over from now"); });
         m.addItem ("New project", [this] { askNewProject(); });
@@ -1310,12 +1310,51 @@ private:
 
 public:
     // opens a session file: from Open, or a .mdaw file double-clicked in Explorer (the installer links them to the app)
+    // Any project opens on any desk: one mixed on another desk asks whether to open it on this one (the strips read
+    // their settings this desk's way, and the project keeps the desk it is saved with) or on the desk it was mixed on.
     void openSessionFile (const juce::File& f)
     {
         if (! f.existsAsFile()) return;
         if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
+        int mixedOn = -1;
+        {
+            juce::XmlDocument doc (f);
+            if (auto top = doc.getDocumentElement (true); top != nullptr && top->hasTagName ("ModularDawSession"))
+                mixedOn = juce::jlimit (0, mdaw::GraphiteStrip::kModels - 1, top->getIntAttribute ("console", Console::kDefaultModel));
+        }
+        const int here = console.model;
+        if (mixedOn < 0 || mixedOn == here) { openSessionOn (f, -1); return; }
+        const auto hereName = graphite::theme (here).name, thereName = graphite::theme (mixedOn).name;
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Open " + f.getFileNameWithoutExtension(),
+            f.getFileNameWithoutExtension() + " was mixed on the " + thereName + ".\n\n"
+            "Open it on this desk, the " + hereName + "? Every strip keeps its settings and reads them the " + hereName
+            + "'s way, and the fader levels, sends, plugins and takes stay as they are. It is saved on the " + hereName + " from then on.\n\n"
+            "Or open it on the " + thereName + ", the way it was mixed.",
+            "Open on the " + hereName, "Open on the " + thereName, "Cancel", this,
+            juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), f, here] (int r)
+            {
+                if (safe == nullptr || r == 0) return;
+                safe->openSessionOn (f, r == 1 ? here : -1);
+            }));
+    }
+private:
+    void openSessionOn (const juce::File& f, int onModel)
+    {
+        if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
         juce::String err; juce::StringArray warnings;
         if (! session::load (console, inserts, f, err, warnings)) { info ("Open", err); return; }
+        if (onModel >= 0 && onModel != console.model)
+        {
+            const auto was = graphite::theme (console.model).name;
+            console.setModel (onModel);
+            flash ("Opened on the " + graphite::theme (onModel).name + " (it was mixed on the " + was + ")");
+        }
+        if (! kWith500)
+        {
+            bool used = false;
+            for (auto& u : console.lunchbox) used = used || (u.rack != nullptr && ! u.rack->empty());
+            if (used) warnings.add ("It has modules in the 500 lunchbox from Ridgeline 16. They are kept and still play where they are patched, but you can only change them in Ridgeline 16.");
+        }
         matchSessionRate();
         history.reset();
         sessionFile = f;
@@ -1792,6 +1831,7 @@ private:
             }
         }
         dropMark.toFront (false);
+        if (welcome != nullptr) welcome->toFront (false);   // the opening prompt stays over the grip tabs
         repaint();
     }
 

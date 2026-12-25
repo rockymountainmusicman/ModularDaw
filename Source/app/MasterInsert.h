@@ -186,8 +186,9 @@ private:
         if (u.get() == seen) return;
         seen = u.get();
         dropEditor (shown != nullptr && shown != u.get() ? true : false);
-        // the empty Workshop every session starts with waits in the slot, folded: it opens when it's clicked
-        const auto* w = dynamic_cast<const WorkshopUnit*> (u.get());
-        setExpanded (u != nullptr && (w == nullptr || w->used()));
+        // The Workshop waits in the slot minimised, even one a session brings back with settings: it opens when its
+        // Expand is clicked (Umberto, December 24). Another plugin loaded into the slot opens expanded.
+        const bool workshop = dynamic_cast<const WorkshopUnit*> (u.get()) != nullptr;
+        setExpanded (u != nullptr && ! workshop);
     }
 };
