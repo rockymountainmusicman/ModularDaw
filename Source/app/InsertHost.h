@@ -441,6 +441,8 @@ public:
             crashlog::step (v->name() + ": opening its window");
             juce::AudioProcessorEditor* ed = v->plugin->hasEditor() ? v->plugin->createEditorIfNeeded() : nullptr;
             if (ed == nullptr) ed = new juce::GenericAudioProcessorEditor (*v->plugin);
+            // an editor that comes up with no size would open as a window too small to see: it looked as if nothing loaded
+            if (ed->getWidth() < 60 || ed->getHeight() < 40) ed->setSize (std::max (ed->getWidth(), 480), std::max (ed->getHeight(), 320));
             return std::unique_ptr<juce::Component> (ed);
         }
         if (unit.hasOwnEditor()) if (auto e = unit.createEditor()) return e;
@@ -852,6 +854,7 @@ public:
         w->centreWithSize (w->getWidth(), w->getHeight());
         w->setAlwaysOnTop (floatOnTop);
         w->setVisible (true);
+        w->toFront (true);   // never behind the console, where it looks as if nothing happened
         windows[key] = std::move (w);
         if (dynamic_cast<Vst3Unit*> (key) != nullptr) crashlog::step (unit->name() + ": window open");
     }
