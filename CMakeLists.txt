@@ -109,7 +109,8 @@ juce_add_binary_data(MdawAssets
     NAMESPACE MdawAssets
     SOURCES Resources/splash-mdaw.jpg Resources/splash-ridgeline.jpg
         Resources/splash-graphite.jpg Resources/splash-albion.jpg Resources/splash-northgate.jpg Resources/splash-marlow.jpg
-        Resources/umbrella/umberfield.png Resources/umbrella/TheUmbrella.ipynb)
+        Resources/umbrella/umberfield.png Resources/umbrella/TheUmbrella.ipynb
+        Resources/umbrella/Limelight.ttf Resources/umbrella/ZillaSlab-Medium.ttf Resources/umbrella/ZillaSlab-Bold.ttf)
 
 set(MDAW_APP_SOURCES
     Source/app/Main.cpp
@@ -141,6 +142,7 @@ set(MDAW_APP_SOURCES
     Source/app/History.h
     Source/app/Latency.h
     Source/app/UmbrellaSignal.h
+    Source/app/UmbrellaXray.h
     Source/app/UmbrellaCapture.h
     Source/app/UmbrellaView.h
     Source/app/Loupe.h

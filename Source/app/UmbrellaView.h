@@ -600,7 +600,7 @@ namespace umbrella
             started = false;
             later (what, whole ? "Capturing. Please don't touch the gear." : "Checking. You should hear it in your gear.", [this, play, rate, out, in, db]
             {
-                io.record (*play, rate, out, in, db);
+                io.record (*play, rate, out, { in }, db);
                 return [this] { started = true; if (cancel.load()) stopEverything(); };
             });
             playing = play; playingStart = start; playingWhole = whole;
@@ -616,7 +616,7 @@ namespace umbrella
             const int lost = d != nullptr ? std::max (0, d->getXRunCount()) - dropouts : 0;
             later (Busy::analysing, "Looking at what came back...", [this, play = playing, start = playingStart, whole = playingWhole, lost]
             {
-                auto r = std::make_shared<Report> (analyse (*play, io.result(), From::outboard, start));
+                auto r = std::make_shared<Report> (analyse (*play, io.results()[0], From::outboard, start));
                 if (lost > 0)
                 {
                     r->add (Check::problem, "Dropouts", juce::String (lost), "The computer couldn't keep up. Choose a bigger buffer in Audio settings.");
