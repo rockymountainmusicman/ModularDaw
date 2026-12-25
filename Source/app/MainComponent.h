@@ -22,6 +22,7 @@
 #include "MasterInsert.h"
 #include "History.h"
 #include "Latency.h"
+#include "UmbrellaView.h"
 #include "Groove.h"
 #include "Loupe.h"
 #include "DarkTitle.h"
@@ -872,6 +873,7 @@ public:
         loupe.setPower (0);
         masterInsert.reset();   // its editor goes before the plugins do
         editors.clear();
+        umbrellaWindow.reset();   // its chain and their windows too
         inserts.closeAll();   // plugin windows close before their plugins
         keyState.removeListener (this);
         deviceManager.removeMidiInputDeviceCallback ({}, this);
@@ -1101,6 +1103,7 @@ private:
         m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });
         m.addSeparator();
         m.addItem ("Bounce...", [this] { bounceMenu(); });
+        m.addItem ("TheUmbrella (capture gear or plugins as a NAM)...", [this] { showUmbrella(); });
         m.addSeparator();
         m.addItem ("Exit", [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileB));
@@ -1372,6 +1375,33 @@ private:
         }
         bigClock->setVisible (true);
         bigClock->toFront (true);
+    }
+
+    // ---- TheUmbrella, the NAM capture tool (UmbrellaView.h) ----
+    umbrella::DevicePass umbrellaIo;   // the audio callback hands it every block while it is working
+    std::unique_ptr<umbrella::Window> umbrellaWindow;
+    void showUmbrella()
+    {
+        if (umbrellaWindow == nullptr)
+        {
+            umbrellaWindow = std::make_unique<umbrella::Window> (inserts, deviceManager, umbrellaIo);
+            umbrellaWindow->view.stopTape = [this] { console.deck.stop(); };
+            umbrellaWindow->view.tracks = [this]
+            {
+                std::vector<umbrella::View::Track> v;
+                for (auto& sec : console.sections)
+                    for (size_t k = 0; k < sec.channels.size(); ++k)
+                        if (auto& ch = sec.channels[k]; ! ch.rack->empty())
+                            v.push_back ({ juce::String (sec.name) + " " + juce::String ((int) k + 1) + (ch.label.empty() ? "" : "   " + juce::String (ch.label)), ch.rack.get() });
+                for (auto& t : console.instruments) if (! t.rack->empty()) v.push_back ({ juce::String (t.name), t.rack.get() });
+                for (auto& b : console.buses) if (! b.rack->empty()) v.push_back ({ juce::String (b.name), b.rack.get() });
+                if (! console.masterRack->empty()) v.push_back ({ "Master", console.masterRack.get() });
+                return v;
+            };
+        }
+        umbrellaWindow->setVisible (true);
+        darkTitleBar (*umbrellaWindow);
+        umbrellaWindow->toFront (true);
     }
 
     void pushClockMarks()
@@ -3593,6 +3623,12 @@ private:
     {
         // a block that crosses the loop end runs in two parts, so the jump back is on the exact sample
         if (probe.active()) { probe.process (in, numIn, out, numOut, n); return; }   // loopback calibration has the interface
+        if (umbrellaIo.process (in, numIn, out, numOut, n))   // TheUmbrella is capturing or playing
+        {
+            callbacks.fetch_add (1);   // the interface is alive, whatever the console is doing (deviceWatch, linked desks)
+            if (auto* sh = linkShared.load()) sh->hostBeat.fetch_add (1);
+            return;
+        }
         // the performance report: the whole block, and this desk's own share after the other desks rendered
         struct BlockTimed
         {
