@@ -14,6 +14,7 @@
 #include "app/Groove.h"
 #include "app/WaveEditor.h"
 #include "app/WorkshopUnit.h"
+#include "app/ReelView.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -2284,6 +2285,58 @@ static void fiveHundredAndTape (const juce::File& dir)
         CHECK (std::isfinite (peak) && peak < 2.0f, "%s: driven hard, the peaks are rounded (%g)", tape::models()[(size_t) m].name, peak);
     }
     CHECK (tape::Colour::latency (48000.0) == 24, "tape delay is 0.5 ms");
+    // the later machines: a head bump with the lows falling away under it, level mids, and highs that reach the tape's limit
+    // before the mids do. Levels are read as RMS, so the tape's wow does not smear them.
+    for (int m = 0; m < (int) tape::models().size(); ++m)
+    {
+        const auto& t = tape::models()[(size_t) m];
+        CHECK (TapeFace::has (m) == t.fine, "%s: the later machines have a face, the first ones keep the plain bar", t.name);
+        if (! t.fine) continue;
+        const auto level = [&] (float hz, float amp, float drive)
+        {
+            std::vector<float> x ((size_t) n); for (int i = 0; i < n; ++i) x[(size_t) i] = amp * (float) std::sin (2.0 * tape::kPi * hz * i / 48000.0);
+            const float in = rms (x.data() + n / 2, n / 2);
+            tape::Colour c; c.process (x.data(), nullptr, n, m, drive, 48000.0);
+            return juce::Decibels::gainToDecibels (rms (x.data() + n / 2, n / 2) / in);
+        };
+        const float bump = level (t.bumpHz, 0.01f, 0.0f), under = level (t.lowHz * 0.7f, 0.01f, 0.0f), mid = level (1000.0f, 0.01f, 0.0f);
+        CHECK (bump > 0.8f && bump < 2.6f && under < -3.0f && std::abs (mid) < 0.2f, "%s: bump %.1f dB, below it %.1f dB, 1 kHz %.1f dB", t.name, bump, under, mid);
+        const float midLoss = level (1000.0f, 0.5f, 6.0f) - mid, highLoss = level (8000.0f, 0.5f, 6.0f) - level (8000.0f, 0.01f, 6.0f);
+        CHECK (highLoss < midLoss - 0.2f, "%s: loud highs give way first (8 kHz %.1f dB, 1 kHz %.1f dB)", t.name, highLoss, midLoss);
+    }
+    // the bar above the Reel: plain for the first machines, taller with the machine's face for the later ones
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, 256);
+        const bool look = juce::SystemStats::getEnvironmentVariable ("MDAW_TAPE_PNG", {}).isNotEmpty();
+        for (int m : { 1, 5, 6, 7, 1 })
+        {
+            c.deck.transport.machine = m;
+            ReelView v (c.deck);
+            v.setSize (1200, 300);
+            TapeFace* face = nullptr;
+            for (auto* k : v.getChildren()) if (auto* f = dynamic_cast<TapeFace*> (k)) face = f;
+            CHECK (face != nullptr && face->isVisible() == TapeFace::has (m), "%s: face shown only on the later machines", tape::models()[(size_t) m].name);
+            for (auto* k : v.getChildren())
+                if (dynamic_cast<juce::ComboBox*> (k) != nullptr || dynamic_cast<juce::Slider*> (k) != nullptr)
+                    CHECK (k->getHeight() >= 20 && (! TapeFace::has (m) || (face->getBounds().contains (k->getBounds()) && k->getX() >= TapeFace::kPlate)),
+                           "%s: its controls sit on the bar, clear of the nameplate", tape::models()[(size_t) m].name);
+            if (look)
+            {
+                const juce::File f ("/tmp/tape-" + juce::String (m) + ".png");
+                f.deleteFile();
+                juce::FileOutputStream os (f);
+                juce::PNGImageFormat().writeImageToStream (v.createComponentSnapshot (v.getLocalBounds(), true, 1.5f), os);
+            }
+        }
+        // picking another machine while the Reel is open swaps the bar
+        c.deck.transport.machine = 1;
+        ReelView v (c.deck);
+        v.setSize (1200, 300);
+        c.deck.transport.machine = 6;
+        v.refreshMachine();
+        for (auto* k : v.getChildren()) if (auto* f = dynamic_cast<TapeFace*> (k)) CHECK (f->isVisible() && f->getHeight() == TapeFace::kHeight, "the face comes up when its machine is picked");
+    }
 
     // every console model passes a tone at about unity with its EQ flat, and stays finite with everything turned up
     for (int m = 0; m < mdaw::GraphiteStrip::kModels; ++m)

@@ -500,6 +500,11 @@ The MACHINE bar at the top of the Reel picks the tape the takes play back throug
 - **Meridian Half**: 1/2-inch mastering at 30 ips, clear and tight.
 - **Coastline Quarter**: 1/4-inch at 7.5 ips, softer highs and more wow.
 - **Pocket Four**: a cassette four-track, dark and wobbly.
+- **Airwave Two**: a radio station's 1/4-inch two-track at 15 ips, open and lively with a gentle lift down low.
+- **Glacier 24**: 2-inch, 24 tracks at 15 ips, with deep, solid lows and smooth, rounded highs.
+- **Observatory 24**: 2-inch, 24 tracks at 30 ips, clean and wide open with tight lows.
+
+On the last three the highs reach the tape's limit before the lows do, as on real tape, and their saturation is kept free of aliasing.
 
 Each machine adds saturation, its own low-end bump and top roll-off, wow and flutter, and hiss under the takes only. The 0.5 ms the machine adds is compensated, so tracks stay in time. The machine is saved with the session, and Ctrl+Z undoes a change.
 
