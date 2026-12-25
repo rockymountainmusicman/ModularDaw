@@ -18,6 +18,7 @@
 // empty spot for a new clip or to import a MIDI file; drop .mid files onto a lane.
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "TapeDeck.h"
+#include "TapeFace.h"
 #include "InsertRack.h"   // HostPlayHead: the tempo and time signature
 #include "RingOut.h"
 #include "AudioImport.h"     // Time stretch: a guitar rings on past its end
@@ -1795,6 +1796,7 @@ public:
         addAndMakeVisible (hint);
 
         // the tape machine the reel plays through
+        addChildComponent (face);
         machineLabel.setText ("MACHINE", juce::dontSendNotification);
         driveLabel.setText ("DRIVE", juce::dontSendNotification);
         for (auto* l : { &machineLabel, &driveLabel })
@@ -1845,14 +1847,23 @@ public:
     void resized() override
     {
         auto r = getLocalBounds();
-        auto bar = r.removeFromTop (28).reduced (6, 3);
+        const bool deco = face.isVisible();
+        auto bar = r.removeFromTop (deco ? TapeFace::kHeight : 28);
+        face.setBounds (bar);
+        if (deco)
+        {
+            bar.removeFromLeft (TapeFace::kPlate);
+            about.setBounds (bar.removeFromBottom (28).reduced (6, 3));
+            bar = bar.withTrimmedTop (8).reduced (6, 2);
+        }
+        else bar = bar.reduced (6, 3);
         machineLabel.setBounds (bar.removeFromLeft (58));
         machine.setBounds (bar.removeFromLeft (170));
         bar.removeFromLeft (12);
         driveLabel.setBounds (bar.removeFromLeft (44));
         drive.setBounds (bar.removeFromLeft (190));
         bar.removeFromLeft (12);
-        about.setBounds (bar);
+        if (! deco) about.setBounds (bar);
         hint.setBounds (r.removeFromBottom (22).reduced (8, 0));
         zoomBar.setBounds (r.removeFromBottom (ReelZoomBar::kHeight).withTrimmedLeft (ReelContent::kNames).withTrimmedRight (viewport.getScrollBarThickness()));
         viewport.setBounds (r);
@@ -1869,10 +1880,34 @@ private:
     juce::Label hint, machineLabel, driveLabel, about;
     juce::ComboBox machine;
     juce::Slider drive;
+    TapeFace face;
 
     void showAbout()
     {
         const int m = deck.transport.machine.load();
+        const bool was = face.isVisible();
+        face.show (m);
+        const bool deco = face.isVisible();
+        for (auto* l : { &machineLabel, &driveLabel }) l->setColour (juce::Label::textColourId, juce::Colour (deco ? TapeFace::kCream : 0xffc9a27a));
+        about.setColour (juce::Label::textColourId, juce::Colour (deco ? TapeFace::kCream : 0xff8e959d));
+        if (deco != was)
+        {
+            // cream, brass and ink on the enamel; the usual colours on the plain bar
+            const std::initializer_list<std::pair<int, juce::uint32>> box { { juce::ComboBox::backgroundColourId, TapeFace::kCream }, { juce::ComboBox::textColourId, TapeFace::kInk },
+                { juce::ComboBox::outlineColourId, TapeFace::kBrass }, { juce::ComboBox::arrowColourId, TapeFace::kInk } };
+            const std::initializer_list<std::pair<int, juce::uint32>> fader { { juce::Slider::thumbColourId, TapeFace::kBrass }, { juce::Slider::trackColourId, TapeFace::kCream },
+                { juce::Slider::backgroundColourId, TapeFace::kInk }, { juce::Slider::textBoxTextColourId, TapeFace::kInk },
+                { juce::Slider::textBoxBackgroundColourId, TapeFace::kCream }, { juce::Slider::textBoxOutlineColourId, TapeFace::kBrass } };
+            const auto dress = [deco] (juce::Component& c, const std::initializer_list<std::pair<int, juce::uint32>>& colours)
+            {
+                for (const auto& [id, colour] : colours)
+                    if (deco) c.setColour (id, juce::Colour (colour)); else c.removeColour (id);
+            };
+            dress (machine, box);
+            dress (drive, fader);
+            drive.lookAndFeelChanged();      // the slider's number box takes its colours here
+            resized();
+        }
         about.setText (tape::models()[(size_t) std::clamp (m, 0, (int) tape::models().size() - 1)].about, juce::dontSendNotification);
         drive.setEnabled (m > 0);
     }

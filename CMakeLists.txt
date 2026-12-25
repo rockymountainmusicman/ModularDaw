@@ -293,7 +293,7 @@ target_include_directories(SessionTest PRIVATE Source "${MDAW_WORKSHOP_EFFECTS}"
 workshop_add_chain(SessionTest)   # bounces through a loaded Workshop
 target_compile_definitions(SessionTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_USE_MP3AUDIOFORMAT=1)   # to read MP3 bounces back
 juce_generate_juce_header(SessionTest)
-target_link_libraries(SessionTest PRIVATE nam_core shine_mp3 juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
+target_link_libraries(SessionTest PRIVATE MdawAssets nam_core shine_mp3 juce::juce_audio_processors juce::juce_dsp juce::juce_audio_formats juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_utils
     PUBLIC juce::juce_recommended_config_flags)
 add_test(NAME SessionTest COMMAND SessionTest)
 
