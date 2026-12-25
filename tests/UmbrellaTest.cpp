@@ -170,6 +170,42 @@ static void picture (juce::Component& v, const juce::String& name)
     juce::FileOutputStream o (f); juce::PNGImageFormat().writeImageToStream (v.createComponentSnapshot (v.getLocalBounds(), true, 1.5f), o);
 }
 
+// a miked amp that drives hard, through a cabinet that booms at 92 Hz, in a room; its delay never moves
+static Mono boomyAmp (const Mono& x, float drive)
+{
+    const double w = juce::MathConstants<double>::twoPi * 92.0 / kRate, r = 0.9988;
+    Mono dry (x.size() + at (1.5), 0.0f);
+    double y1 = 0, y2 = 0, low = 0, high = 0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        high += 0.02 * (x[i] - high);
+        const double v = std::tanh (drive * (x[i] - high) + 0.2) - std::tanh (0.2);
+        const double boom = 0.0009 * v + 2 * r * std::cos (w) * y1 - r * r * y2; y2 = y1; y1 = boom;
+        low += 0.45 * (v + boom - low);
+        dry[i + 1400] = (float) low;
+    }
+    Mono y = dry; juce::Random rng (3);
+    for (int k = 0; k < 14; ++k) { const auto d = (size_t) (60 + rng.nextInt (1100)); const float g = 0.35f * (rng.nextFloat() * 2 - 1); for (size_t i = d; i < y.size(); ++i) y[i] += g * dry[i - d]; }
+    const float top = peakOf (y);
+    for (auto& v : y) v = 0.5f * v / top + 2e-4f * (rng.nextFloat() - 0.5f);
+    return y;
+}
+static void boomyAmps (const Mono& x, const juce::String& what)
+{
+    for (float drive : { 0.5f, 60.0f, 600.0f })
+    {
+        const auto y = boomyAmp (x, drive);
+        const auto r = analyse (x, y, From::outboard), daw = analyse (x, y, From::daw);
+        check (! problem (r, "Delay") && ! problem (daw, "Delay") && r.repeat < 0.01 && std::abs (r.delay - 1400) < 100, what + ": a boomy amp in a room, driven " + juce::String (drive, 1) + ", is steady: " + say (r));
+        if (drive != 60.0f) continue;
+        auto d = y; d.erase (d.begin() + (long) at (100), d.begin() + (long) at (100) + 512);
+        const auto lost = analyse (x, d, From::outboard);
+        check (problem (lost, "Delay") && lost.find ("Delay")->text.contains ("512 samples"), "and a buffer lost from it is caught, to the sample");
+        const auto drift = analyse (x, resample (y, 1.0e6, 1.0e6 + 20.0), From::outboard);
+        check (problem (drift, "Delay"), "and so are two devices whose clocks differ");
+    }
+}
+
 // needs NAM's own signal, so only with MDAW_TEST_SIGNAL; run it with HOME somewhere temporary
 static void panel (const juce::File& signal, const juce::File& namFile)
 {
@@ -816,18 +852,172 @@ static void guitars (const juce::File& namFile)
            "the bridge is brighter than the neck, and a single coil than a humbucker: " + said);
 }
 
+// ---- the Edit step ----
+static double sineThrough (const EditSettings& s, double hz, float level)   // dB gain of a steady sine
+{
+    Mono v (at (2.0));
+    for (size_t i = 0; i < v.size(); ++i) v[i] = level * (float) std::sin (juce::MathConstants<double>::twoPi * hz * (double) i / kRate);
+    const auto e = applyEdits ({ v }, s);
+    return toDb (rmsOf (e.sides[0], at (1.0)) / rmsOf (v, at (1.0)));
+}
+static void edits()
+{
+    EditSettings s;
+    s.bands[0] = { 150, 6, 0.7 }; s.bands[1] = { 500, -5, 1.4 }; s.bands[2] = { 2500, 4, 0.8 }; s.bands[3] = { 6000, -8, 0.7 }; s.lowCut = 70; s.highCut = 9000;
+    const auto eq = edit::response (s);
+    double off = 0;
+    for (int p = 4; p < XRay::kPoints; p += 16) off = std::max (off, std::abs (sineThrough (s, XRay::hz (p), 0.1f) - eq[(size_t) p]));
+    check (off < 0.05, "the EQ does what its curve shows, within " + juce::String (off, 3) + " dB");
+
+    const auto back = EditSettings::from (juce::JSON::parse (juce::JSON::toString (s.toVar())));
+    check (back.bands[2].hz == 2500 && back.bands[3].dB == -8 && back.lowCut == 70 && back.highCut == 9000 && ! back.squeeze && ! back.normalize && ! EditSettings::from ({}).any(), "the settings come back from a capture's notes");
+
+    // a loud stretch between two quiet ones; the click at the start is louder and isn't what the compressor goes by
+    Mono v (at (30.0));
+    for (size_t i = 0; i < v.size(); ++i) { const double t = (double) i / kRate; v[i] = (float) ((t > 20 && t < 24 ? 0.5 : 0.05) * std::sin (juce::MathConstants<double>::twoPi * 1000 * t)); }
+    v[at (1)] = 0.9f;
+    const std::vector<Mono> pair { v, [&] { Mono w = v; for (auto& x : w) x *= 0.5f; return w; }() };
+    const auto same = applyEdits (pair, {});
+    check (same.sides == pair && same.after == same.before, "with nothing set, nothing changes");
+    EditSettings c; c.squeeze = true; c.depth = 12; c.ratio = 4; c.attack = 5; c.release = 50;
+    const auto e = applyEdits (pair, c);
+    auto took = [&] (double a, double b) { return toDb (rmsOf (v, at (a), at (b)) / rmsOf (e.sides[0], at (a), at (b))); };
+    check (took (15, 19) < 0.01 && took (22, 23.9) > 6 && took (22, 23.9) < 9.1 && e.most > 7 && e.most <= 9.01f, "the compressor holds the loud part (" + juce::String (took (22, 23.9), 1) + " dB, at most " + juce::String (e.most, 1) + ") and leaves the quiet");
+    check (took (24.0, 24.03) > 2 && took (24.0 + 0.13, 24.3) < 0.7, "and has let go before a NAM forgets why: " + juce::String (took (24.13, 24.3), 2) + " dB left");
+    double apart = 0; for (size_t i = 0; i < v.size(); i += 7) apart = std::max (apart, (double) std::abs (e.sides[0][i] * 0.5f - e.sides[1][i]));
+    check (apart < 1e-5, "a pair keeps its balance through it");
+    c.normalize = true; c.peak = -1;
+    const auto n = applyEdits (pair, c);
+    check (std::abs (toDb (std::max (peakOf (n.sides[0]), peakOf (n.sides[1]))) + 1.0f) < 0.01f && std::abs (n.after + 1.0f) < 0.01f, "normalized, its loudest moment is where it was asked for");
+    EditSettings loud; loud.bands[2] = { 1000, 12, 0.8 };
+    const auto h = applyEdits (pair, loud);
+    check (h.heldBack && peakOf (h.sides[0]) < 0.99f, "a boost that would clip is turned down, and says so");
+    check (applyEdits (pair, c, [] { return false; }).sides.empty(), "it can be called off");
+}
+
+// needs NAM's own signal, as panel() does
+static void editPanel (const juce::File& signal, const juce::File& namFile)
+{
+    InsertHost host;
+    juce::AudioDeviceManager devices;
+    devices.addAudioDeviceType (std::make_unique<PretendType>());
+    devices.setCurrentAudioDeviceType ("Pretend", true);
+    devices.initialise (4, 4, nullptr, true, "Pretend interface");
+    Router router;
+    devices.addAudioCallback (&router);
+    check (TestSignal::adopt (signal), "the signal is in place");
+    const auto x = TestSignal::load (TestSignal::file());
+    const auto y = boomyAmp (x, 6.0f);
+    const auto r = analyse (x, y, From::outboard);
+    auto right = r; for (auto& v : right.aligned) v *= 0.7f;
+    juce::String err;
+    const auto one = Package::save (Package::home(), "Mustang", r, From::outboard, "a test", err);
+    const auto left = Package::savePair (Package::home(), "Ring", r, right, From::outboard, "a test", err);
+    check (r.usable && err.isEmpty(), "a capture and a pair are there: " + err);
+    const auto untouched = one.recording().loadFileAsString().hashCode64();
+    auto editor = [] (View& v) { for (auto* c : v.getChildren()) if (auto* p = dynamic_cast<look::EditPlate*> (c)) return p; return (look::EditPlate*) nullptr; };
+    auto worked = [] (View& v) { for (int i = 0; i < 400 && v.editedNow() == nullptr; ++i) runFor (50); runFor (700); return v.editedNow() != nullptr; };
+    {
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        v.openPackage (one);
+        check (waitFor (v, "Edit...", 30), "a saved capture can be edited");
+        picture (v, "50 train with edit");
+        press (v, "Edit...");
+        check (waitFor (v, "Back", 30) && button (v, "Save the edit") == nullptr && worked (v), "it opens, with nothing to save yet");
+        picture (v, "51 edit");
+        EditSettings s; s.bands[0] = { 110, -4.5, 0.7 }; s.bands[1] = { 420, -3, 1.0 }; s.bands[2] = { 2600, 5, 0.9 }; s.bands[3] = { 7000, 3, 0.7 };
+        s.lowCut = 70; s.squeeze = true; s.depth = 20; s.ratio = 4; s.attack = 5; s.release = 40; s.normalize = true;
+        v.setEdit (s);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int i = 0; i < 400 && (v.editedNow()->most == 0.0f); ++i) runFor (20);
+        std::printf ("      worked out in %.2f s\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000);
+        check (std::abs (v.editedNow()->after + 1.0f) < 0.01f && v.editedNow()->most > 3, "EQ, compressor and normalizer are worked out: " + juce::String (v.editedNow()->most, 1) + " dB taken off");
+        picture (v, "52 edited");
+        auto* p = editor (v);
+        p->listen.onClick(); runFor (300);
+        check (router.io.active() && router.io.choseCaptured(), "the edit plays");
+        p->original.setToggleState (true, juce::sendNotificationSync); p->original.onClick(); runFor (100);
+        check (router.io.active() && ! router.io.choseCaptured(), "and the original, while it plays");
+        // the third handle, dragged with the mouse
+        auto mouse = [p] (juce::Point<float> at, juce::Point<float> from) { return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, p, p, juce::Time::getCurrentTime(), from, juce::Time::getCurrentTime(), 1, true); };
+        juce::Point<float> grab;
+        for (float px = 20; px < 480 && grab.isOrigin(); px += 3) for (float py = 60; py < 340; py += 3) { p->mouseMove (mouse ({ px, py }, { px, py })); if (p->getMouseCursor() == juce::MouseCursor::DraggingHandCursor && px > 260) { grab = { px + 9, py + 3 }; break; } }
+        p->mouseDown (mouse (grab, grab)); p->mouseDrag (mouse (grab.translated (20, 40), grab)); 
+        picture (v, "53 dragging");
+        p->mouseUp (mouse (grab.translated (20, 40), grab));
+        check (p->settings().bands[2].dB < 3 && p->settings().bands[2].hz > 2600, "a handle follows the mouse: " + juce::String (p->settings().bands[2].hz, 0) + " Hz, " + juce::String (p->settings().bands[2].dB, 1) + " dB");
+        runFor (1500);
+        check (router.io.active(), "and it goes on playing");
+        const auto before = Package::all().size();
+        press (v, "Save the edit");
+        check (waitFor (v, "Load the .nam", 60) && ! router.io.active() && Package::all().size() == before + 1, "the edit is saved as a capture of its own");
+        picture (v, "54 edit saved");
+        const Package e { Package::home().getChildFile ("Mustang edited") };
+        double rate = 0;
+        const auto kept = readWav (e.original(), rate), out = readWav (e.recording(), rate), was = readWav (one.recording(), rate);
+        const auto info = juce::JSON::parse (e.notes());
+        check (kept == was && out.size() == was.size() && std::abs (toDb (peakOf (out)) + 1.0f) < 0.01f && e.notebook().existsAsFile() && info["editedFrom"].toString() == "Mustang" && EditSettings::from (e.edit()).bands[2].dB == p->settings().bands[2].dB,
+               "with what it was made from, its settings and the notebook");
+        check (one.recording().loadFileAsString().hashCode64() == untouched && ! one.original().exists(), "and the capture itself isn't touched");
+        const auto again = analyse (x, [&] { Mono m = out; m.resize (m.size() + at (1.5), 0.0f); return m; }(), From::plugins);
+        check (! problem (again, "Delay") && again.repeat < 0.01 && std::abs (again.delay) < 60, "NAM's trainer will find it steady: " + say (again));
+        // edited again, it starts from the capture and not from the edit
+        press (v, "Edit...");
+        check (waitFor (v, "Save the edit", 30) && worked (v) && std::abs (v.editedNow()->before - toDb (peakOf (was))) < 0.01f, "opened again, its settings are back and it starts from the capture as it was made");
+        press (v, "Back");
+        check (waitFor (v, "Load the .nam", 30), "and Back leaves it as it is");
+        // a pair, one side of it trained already
+        namFile.copyFileTo (left.model());
+        v.openPackage (left); waitFor (v, "Edit...", 60); runFor (2000); waitFor (v, "Edit...", 60);
+        press (v, "Edit..."); waitFor (v, "Back", 30);
+        s.normalize = true; v.setEdit (s); worked (v);
+        check (v.editedNow()->sides.size() == 2, "a pair is edited together");
+        picture (v, "55 pair");
+        press (v, "Save the pair");
+        const Package l { Package::home().getChildFile ("Ring edited L") };
+        check (waitFor (v, "Load the .nam", 60) && l.partner().name() == "Ring edited R" && l.partner().partner().folder == l.folder && l.forColab().getNumberOfChildFiles (juce::File::findFiles) == 3, "and saved as a pair, ready for Colab");
+        const auto a = readWav (l.recording(), rate), b = readWav (l.partner().recording(), rate);
+        check (std::abs (rmsOf (b) / rmsOf (a) - 0.7) < 0.002, "with its balance kept");
+        press (v, "New capture");
+        check (waitFor (v, "Check", 5), "then it is ready for another");
+    }
+    // with the .nam there: from Listen as well
+    namFile.copyFileTo (one.model());
+    {
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        v.openPackage (one);
+        check (waitFor (v, "Play", 60) && button (v, "Edit...") != nullptr, "a trained capture can be edited too");
+        picture (v, "56 listen with edit");
+        press (v, "Edit..."); waitFor (v, "Back", 30);
+        EditSettings s; s.normalize = true; v.setEdit (s); worked (v);
+        picture (v, "57 trained");
+        press (v, "Back");
+        check (waitFor (v, "Play", 60), "and Back goes to Listen");
+        for (auto& t : { View::Make::cabinet }) { press (v, "New capture"); v.setMake (t); }
+        check (button (v, "Edit...") == nullptr, "an IR has no Edit step");
+    }
+    devices.removeAudioCallback (&router);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     if (const auto real = juce::SystemStats::getEnvironmentVariable ("MDAW_PANEL_TEST", {}); real.isNotEmpty())
     {
-        panel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
+        const auto part = juce::SystemStats::getEnvironmentVariable ("MDAW_PANEL_PART", {});   // "edit" or "rest": the two can run side by side, each with its own HOME
+        if (part != "rest") editPanel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
+        if (part.isEmpty()) for (auto& p : Package::all()) p.folder.deleteRecursively();   // its own, made just now
+        if (part != "edit") panel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
         std::printf (failures == 0 ? "\nAll passed\n" : "\n%d failed\n", failures);
         return failures == 0 ? 0 : 1;
     }
     const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("umbrella-test", "");
     temp.createDirectory();
     const auto x = standIn();
+
+    edits();
 
     // ---- the checks ----
     {
@@ -851,6 +1041,7 @@ int main()
         auto d = amp (x, 412);
         d.erase (d.begin() + (long) at (90), d.begin() + (long) at (90) + 256);   // the interface dropped a buffer
         check (problem (analyse (x, d, From::outboard), "Delay"), "a dropout in the middle is caught");
+        boomyAmps (x, "the stand-in");
 
         auto k = amp (x, 412), k2 = amp (x, 412, 3.0f);
         std::copy (k2.begin() + (long) at (100), k2.end(), k.begin() + (long) at (100));   // a knob moved
@@ -1045,6 +1236,7 @@ int main()
         const auto v = readWav (juce::File (real), rate);
         std::printf ("fingerprint 0x%s\n", juce::String::toHexString ((juce::int64) TestSignal::fingerprint (v)).toRawUTF8());
         check (! TestSignal::load (juce::File (real)).empty(), "NAM's own test signal is recognised");
+        boomyAmps (v, "NAM's own signal");
         if (const auto cap = juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", {}); cap.isNotEmpty())
         {
             Chain chain; juce::XmlElement n ("Insert"); n.setAttribute ("kind", "NAM"); n.setAttribute ("file", cap);

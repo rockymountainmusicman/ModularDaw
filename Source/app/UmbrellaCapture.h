@@ -249,6 +249,8 @@ namespace umbrella
             return n.isNotEmpty() && p.recording().existsAsFile() ? p : Package {};
         }
         juce::File forColab() const { return folder.getChildFile ("For Colab"); }   // a pair's, on the left side: both recordings and the notebook
+        juce::File original() const { return folder.getChildFile ("before the edit").getChildFile ("recording.wav"); }   // an edited capture's
+        juce::var edit() const { return original().existsAsFile() ? juce::JSON::parse (notes())["edit"] : juce::var(); }
         juce::File micsFolder() const { return folder.getChildFile ("mics"); }
         juce::Array<juce::File> mics() const
         {
@@ -324,26 +326,62 @@ namespace umbrella
             return p;
         }
 
-        // "Name L" and "Name R", neither over an earlier one. `l` and `r`: each side's own report, with its recording in it.
-        static Package savePair (const juce::File& parent, const juce::String& wanted, const Report& l, const Report& r, From from, const juce::String& source, juce::String& err)
+        // the name of a pair that isn't there yet, without its L and R
+        static juce::String freePair (const juce::File& parent, const juce::String& wanted)
         {
             auto name = juce::File::createLegalFileName (wanted).trim();
             if (name.isEmpty()) name = "Capture";
             auto taken = [&] (const juce::String& n) { return parent.getChildFile (n + " L").exists() || parent.getChildFile (n + " R").exists(); };
             auto free = name;
             for (int i = 2; taken (free); ++i) free = name + " " + juce::String (i);
+            return free;
+        }
+
+        // "Name L" and "Name R", neither over an earlier one. `l` and `r`: each side's own report, with its recording in it.
+        static Package savePair (const juce::File& parent, const juce::String& wanted, const Report& l, const Report& r, From from, const juce::String& source, juce::String& err)
+        {
+            const auto free = freePair (parent, wanted);
             const auto left = save (parent, free + " L", l, from, source, err);
             if (err.isNotEmpty()) return {};
             const auto right = save (parent, free + " R", r, from, source, err);
             if (err.isNotEmpty()) return {};
-            auto tell = [&err] (const Package& p, const char* side, const Package& other)
+            if (! left.pairWith (right)) err = "Couldn't save to " + left.folder.getFullPathName();
+            return left;
+        }
+
+        // this is the left side
+        bool pairWith (const Package& right) const
+        {
+            auto tell = [] (const Package& p, const char* side, const Package& other)
             {
                 auto info = juce::JSON::parse (p.notes());
                 if (auto* o = info.getDynamicObject()) { o->setProperty ("side", side); o->setProperty ("pairedWith", other.name()); }
-                if (! p.notes().replaceWithText (juce::JSON::toString (info))) err = "Couldn't save to " + p.folder.getFullPathName();
+                return p.notes().replaceWithText (juce::JSON::toString (info));
             };
-            tell (left, "left", right); tell (right, "right", left);
-            return left;
+            return tell (*this, "left", right) && tell (right, "right", *this);
+        }
+
+        // an edited copy of this capture in a new folder, with the recording it was made from beside it. This one isn't touched.
+        Package saveEdited (const juce::File& parent, const juce::String& wanted, const Mono& before, const Mono& after, const juce::var& settings, juce::String& err) const
+        {
+            auto name = juce::File::createLegalFileName (wanted).trim();
+            if (name.isEmpty()) name = "Capture edited";
+            Package p { parent.getNonexistentChildFile (name, "", true) };
+            auto info = juce::JSON::parse (notes());
+            if (info.getDynamicObject() == nullptr) info = juce::var (new juce::DynamicObject());
+            auto* o = info.getDynamicObject();
+            o->setProperty ("name", wanted);
+            o->setProperty ("made", juce::Time::getCurrentTime().toISO8601 (true));
+            o->setProperty ("peakDb", toDb (peakOf (after)));
+            if (! o->hasProperty ("editedFrom")) o->setProperty ("editedFrom", this->name());
+            o->setProperty ("edit", settings);
+            for (auto* gone : { "side", "pairedWith" }) o->removeProperty (gone);
+            if (! p.original().getParentDirectory().createDirectory() || ! writeWav (p.original(), before) || ! writeWav (p.recording(), after) || ! p.notes().replaceWithText (juce::JSON::toString (info)))
+            {
+                err = "Couldn't save to " + p.folder.getFullPathName();
+                return {};
+            }
+            return p;
         }
 
         static std::vector<Package> all()   // newest first
