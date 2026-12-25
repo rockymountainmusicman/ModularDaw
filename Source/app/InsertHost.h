@@ -408,6 +408,12 @@ public:
             if (u.file() != copy && ! copy.existsAsFile()) u.file().copyFileTo (copy);
             x->setAttribute ("file", portable::stored (copy.existsAsFile() ? copy : u.file(), sessionDir));
         }
+        if (auto* nam = dynamic_cast<const NamUnit*> (&u))
+        {
+            for (auto& p : const_cast<NamUnit*> (nam)->params()) x->setAttribute ("p_" + p.key, p.value->load());
+            x->setAttribute ("levelsFolded", nam->levelsFolded.load());
+            x->setAttribute ("eqFolded", nam->eqFolded.load());
+        }
         return x;
     }
 
@@ -452,18 +458,15 @@ public:
             if (kind == "IR") unit = std::make_shared<IrUnit> (f);
             else
             {
-                std::unique_ptr<nam::DSP> m;
-                try
-                {
-                   #if JUCE_WINDOWS
-                    m = nam::get_dsp (std::filesystem::path (f.getFullPathName().toWideCharPointer()));
-                   #else
-                    m = nam::get_dsp (std::filesystem::path (f.getFullPathName().toStdString()));
-                   #endif
-                }
-                catch (const std::exception& e) { return f.getFileName() + " (NAM): " + e.what(); }
-                if (m == nullptr) return f.getFileName() + " (NAM): could not load";
-                unit = std::make_shared<NamUnit> (std::move (m), f);
+                juce::String err;
+                auto m = NamUnit::open (f, err);
+                if (m == nullptr) return f.getFileName() + " (NAM): " + err;
+                auto nam = std::make_shared<NamUnit> (std::move (m), f);
+                for (auto& p : nam->params())
+                    if (x.hasAttribute ("p_" + p.key)) *p.value = (float) x.getDoubleAttribute ("p_" + p.key);
+                nam->levelsFolded = x.getBoolAttribute ("levelsFolded");
+                nam->eqFolded = x.getBoolAttribute ("eqFolded");
+                unit = nam;
             }
         }
         unit->bypassed = x.getBoolAttribute ("bypassed");
@@ -495,6 +498,12 @@ public:
             if (ed->getWidth() < 60 || ed->getHeight() < 40) ed->setSize (std::max (ed->getWidth(), 480), std::max (ed->getHeight(), 320));
             return std::unique_ptr<juce::Component> (ed);
         }
+        if (auto* nam = dynamic_cast<NamUnit*> (&unit))
+            nam->onLoaded = [this, nam]   // another capture from its panel: the strips and the window show its name
+            {
+                if (auto it = windows.find (nam); it != windows.end()) it->second->setName (nam->kind() + ": " + nam->name());
+                changed();
+            };
         if (unit.hasOwnEditor()) if (auto e = unit.createEditor()) return e;
         return std::make_unique<Settings> (unit);
     }
@@ -645,19 +654,12 @@ private:
             lastFolder[kind] = f.getParentDirectory();
             if (! nam) { replace (rack, slot, std::make_shared<IrUnit> (f)); return; }
 
-            std::unique_ptr<nam::DSP> model;
-            try
-            {
-               #if JUCE_WINDOWS
-                model = nam::get_dsp (std::filesystem::path (f.getFullPathName().toWideCharPointer()));
-               #else
-                model = nam::get_dsp (std::filesystem::path (f.getFullPathName().toStdString()));
-               #endif
-            }
-            catch (const std::exception& e) { fail ("NAM", "Could not load " + f.getFileName() + ": " + e.what()); return; }
-            if (model == nullptr) { fail ("NAM", "Could not load " + f.getFileName() + "."); return; }
+            juce::String err;
+            auto model = NamUnit::open (f, err);
+            if (model == nullptr) { fail ("NAM", "Could not load " + f.getFileName() + ": " + err); return; }
             auto unit = std::make_shared<NamUnit> (std::move (model), f);
             replace (rack, slot, unit);
+            openWindow (unit);
         });
     }
 
@@ -807,7 +809,7 @@ public:
     };
 
 private:
-    // the settings of a unit with no editor of its own (NAM, IR, utilities): its params() as knobs and switches
+    // the settings of a unit with no editor of its own (IR, utilities): its params() as knobs and switches
     struct Settings final : juce::Component
     {
         explicit Settings (InsertUnit& u)
