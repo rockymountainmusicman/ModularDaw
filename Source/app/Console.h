@@ -28,6 +28,7 @@
 #include "InsertRack.h"
 #include "Utilities.h"   // makeUtility: The Workshop in slot one
 #include "Edition.h"
+#include "AutomationData.h"   // console automation: the recorded moves of each track
 
 #include <map>
 
@@ -68,6 +69,7 @@ struct Console
         std::string label;                            // the name given on the reel; empty = "<section> n"
         int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, sendNode = -1, freezeNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
         uint32_t route = 0;                           // the assign keys: bit k = also into bus k after the fader; kOffMix = not into the mix
+        std::shared_ptr<autom::TrackAuto> autom = std::make_shared<autom::TrackAuto>();   // its automation (Automation.h)
     };
     // the assign keys (route): bits 0-7 send the track, after its fader and pan, into that bus as a group; this bit
     // takes it off the main mix, so it is heard only through its group(s)
@@ -83,6 +85,7 @@ struct Console
         std::shared_ptr<mdaw::PlainChannel> dsp;
         std::shared_ptr<FreezePlayer> freeze;   // plays the bus's render in place of its strip and inserts when frozen
         int sumNode = -1, stripNode = -1, rackNode = -1, freezeNode = -1, node = -1, inPair = -1, outPair = -1;
+        std::shared_ptr<autom::TrackAuto> autom = std::make_shared<autom::TrackAuto>();
     };
     static constexpr int kMaxBuses = 8;
     std::vector<Bus> buses;
@@ -136,6 +139,7 @@ struct Console
         std::shared_ptr<FreezePlayer> freeze;   // plays the track's render in place of its instrument, strip and inserts
         int srcNode = -1, stripNode = -1, rackNode = -1, node = -1, sendNode = -1, freezeNode = -1, srcPair = -1, outPair = -1;
         uint32_t route = 0;                     // the assign keys, as on a channel
+        std::shared_ptr<autom::TrackAuto> autom = std::make_shared<autom::TrackAuto>();
     };
     static constexpr int kMaxInstruments = 16;
     std::vector<Instrument> instruments;
@@ -147,6 +151,7 @@ struct Console
     std::vector<Section> sections;
 
     std::shared_ptr<mdaw::MasterFader> master = std::make_shared<mdaw::MasterFader>();
+    std::shared_ptr<autom::TrackAuto> masterAuto = std::make_shared<autom::TrackAuto>();   // the master fader's automation
     std::shared_ptr<mdaw::GraphiteBusComp> busComp = std::make_shared<mdaw::GraphiteBusComp>();
     // Ridgeline 16's own bus compressor, right after the Graphite one (each passes the mix untouched when out; each
     // app shows its own, so in practice one of them works)

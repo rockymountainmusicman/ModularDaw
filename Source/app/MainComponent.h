@@ -22,6 +22,7 @@
 #include "ModuleFrame.h"
 #include "MasterInsert.h"
 #include "History.h"
+#include "Automation.h"
 #include "Latency.h"
 #include "UmbrellaView.h"
 #include "Groove.h"
@@ -639,6 +640,25 @@ public:
         punchB.onClick = [this] { setPunch (punchB.getToggleState()); };
         punchB.onMenu = [this] { punchMenu(); };
         addAndMakeVisible (punchB);
+        // console automation
+        automB.setClickingTogglesState (true);
+        automB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffc8902a));
+        automB.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+        automB.setTooltip ("Automation: on, every control you move while the song plays is recorded and played back. Rest here (or right-click) for its setup");
+        autoB.onClick = [this]
+        {
+            automator.armed = automB.getToggleState();
+            if (automator.armed && ! autoInfoSeen) showAutoSetup();   // the first time, what it does
+            saveAutoPrefs();
+        };
+        automB.onSetup = [this] { showAutoSetup(); };
+        addAndMakeVisible (automB);
+        loadAutoPrefs();
+        automator.onPassEnd = [this] (bool wrote)
+        {
+            if (wrote) history.flush();   // the pass is one undo step
+            else history.adopt();          // only played back: nothing to undo
+        };
         // where the input is monitored: through the DAW (the REC and DIR keys on each strip) or on the interface
         monB.setClickingTogglesState (true);
         monB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff2f6fb0));
@@ -1092,11 +1112,11 @@ public:
     void layoutTransport (juce::Rectangle<int> tbar)
     {
         const bool floated = transportFloating();
-        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &monB, &songClock }) c->setVisible (! floated);
+        for (auto* c : std::initializer_list<juce::Component*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &automB, &monB, &songClock }) c->setVisible (! floated);
         if (floated) { floatB.setBounds (tbar.removeFromLeft (140)); tbar.removeFromLeft (12); }
         else
         {
-            for (juce::TextButton* b : std::initializer_list<juce::TextButton*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &monB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
+            for (juce::TextButton* b : std::initializer_list<juce::TextButton*> { &rtz, &rew, &ffw, &stopB, &playB, &recB, &loopB, &punchB, &automB, &monB }) { b->setBounds (tbar.removeFromLeft (52)); tbar.removeFromLeft (4); }
             floatB.setBounds (tbar.removeFromLeft (56));
             tbar.removeFromLeft (4);
             songClock.setBounds (tbar.removeFromLeft (232).reduced (0, 1));
@@ -1137,6 +1157,7 @@ private:
     InsertHost inserts;   // before the console: plugin instances must go before the plugin formats that made them
     Console console;
     ConsoleHistory history { console, inserts };   // Ctrl Z for every move on the console (History.h)
+    Automator automator { console };               // console automation, the AUTO key (Automation.h)
     // the main output's bus compressor: each edition has its own (Ridgeline 16's sits right after the Graphite one)
     // the other editions show the one the desk in use carries: the stereo bus compressor, the diode-bridge one on
     // Marlow 73 and Hartwell 80, the FET one on Albion A (PeriodCompViews.h)
@@ -1167,6 +1188,30 @@ private:
         void mouseDrag (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) return; juce::TextButton::mouseDrag (e); }
     };
     MenuButton punchB { "Punch" };
+    // AUTO: a click turns automation recording on or off with the last settings; resting on it (or a right-click)
+    // opens its setup and what it does
+    struct AutoButton final : juce::TextButton, private juce::Timer
+    {
+        AutoButton() : juce::TextButton ("Auto") {}
+        std::function<void()> onSetup;
+        void mouseEnter (const juce::MouseEvent& e) override { juce::TextButton::mouseEnter (e); startTimer (900); }
+        void mouseExit (const juce::MouseEvent& e) override { juce::TextButton::mouseExit (e); stopTimer(); }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            stopTimer();
+            if (e.mods.isPopupMenu()) { if (onSetup) onSetup(); return; }
+            juce::TextButton::mouseDown (e);
+        }
+        void mouseUp (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) return; juce::TextButton::mouseUp (e); }
+        void timerCallback() override
+        {
+            stopTimer();
+            if (isMouseOver (true) && ! isMouseButtonDown() && onSetup) onSetup();
+        }
+    };
+    AutoButton automB;
+    juce::Component::SafePointer<juce::CallOutBox> autoSetupBox;
+    bool autoInfoSeen = false;
     juce::TextButton monB { "HW Mon" };
     juce::TextButton rtz { "|<<" }, rew { "<<" }, ffw { ">>" }, stopB { "Stop" }, playB { "Play" }, recB { "Rec" }, folderB { "Takes folder" }, bayB { "Patchbay" }, reelB { "Reel" }, rackB { "Rack" }, consoleB { "Console" }, keysB { "Keys" }, clickB { "Click" }, fiveB { "500" }, floatB { "Float" }, desktopB { "Show desktop" }, backdropB { "Backdrop" }, loopB { "Loop" }, keepB { "Keep punch" }, discardB { "Discard" }, compareB { "Compare" }, bounceB { "Bounce" }, saveB { "Save" }, saveAsB { "Save as" }, openB { "Open" }, fileB { "File" };
     juce::File sessionFile;
@@ -1246,6 +1291,8 @@ private:
         mix.addItem ("Bounce...", [this] { bounceMenu(); });
         mix.addItem ("Bounce stems...", [this] { bounceStems (false); });
         mix.addItem ("Export the song's MIDI...", [this] { exportSongMidi(); });
+        mix.addItem ("Automation (AUTO) on", true, automB.getToggleState(), press (automB));
+        mix.addItem ("Automation setup...", [this] { showAutoSetup(); });
         mix.addItem ("Safety limiter on the main out", true, console.safety->on.load(), [this] { console.safety->on = ! console.safety->on.load(); if (safetyLamp) safetyLamp->repaint(); });
         if (desksB.isVisible()) mix.addItem ("Desks (open another console)...", press (desksB));
         setup.addItem ("Session settings (sample rate, buffer, recording format, MIDI)...", press (settings));
@@ -4352,7 +4399,10 @@ private:
             if (inserts.isQuiet()) inserts.checkKnownSoon();
         }
         if (std::abs (corrMeter.value - correlation.load()) > 0.01f) { corrMeter.value = correlation.load(); corrMeter.repaint(); }
-        if (midiScan % 3 == 0) { history.tick(); console.recountSolos(); console.updateMonitoring(); }   // sends and cords decide which buses a solo keeps
+        automator.tick();
+        if (automator.busy() && ! masterFader.isMouseButtonDown() && std::abs (masterFader.getValue() - console.master->faderDb.load()) > 1.0e-4)
+            masterFader.setValue (console.master->faderDb.load(), juce::dontSendNotification);
+        if (midiScan % 3 == 0) { if (! automator.busy()) history.tick(); console.recountSolos(); console.updateMonitoring(); }   // sends and cords decide which buses a solo keeps
         if (midiScan % 3 == 0) safetyWarning();
         if (deskMode()) linkDeskTick();
         else
@@ -4430,6 +4480,140 @@ private:
     juce::TextButton notesB { "Notes" }, menuB { "Menu" };
     std::unique_ptr<juce::TooltipWindow> notes;
     static juce::File notesOffFile() { return stateFile().getSiblingFile ("notes-off"); }
+
+    // ---- console automation (Automation.h) ----
+    static juce::File autoPrefsFile() { return stateFile().getSiblingFile ("automation.txt"); }
+    void loadAutoPrefs()
+    {
+        juce::StringPairArray kv;
+        for (auto& line : juce::StringArray::fromLines (autoPrefsFile().loadFileAsString()))
+            if (line.containsChar ('=')) kv.set (line.upToFirstOccurrenceOf ("=", false, false), line.fromFirstOccurrenceOf ("=", false, false));
+        if (kv.containsKey ("mode")) automator.mode = std::clamp (kv["mode"].getIntValue(), 0, 1);
+        if (kv.containsKey ("what")) automator.what = kv["what"].getIntValue() & Automator::everything;
+        if (kv.containsKey ("play")) automator.play = kv["play"].getIntValue() != 0;
+        autoInfoSeen = kv["info"].getIntValue() != 0;
+        if (automator.what == 0) automator.what = Automator::faders;
+    }
+    void saveAutoPrefs()
+    {
+        autoPrefsFile().replaceWithText ("mode=" + juce::String (automator.mode) + "\nwhat=" + juce::String (automator.what)
+                                         + "\nplay=" + juce::String (automator.play ? 1 : 0) + "\ninfo=" + juce::String (autoInfoSeen ? 1 : 0) + "\n");
+    }
+
+    struct AutoSetup final : juce::Component
+    {
+        AutoSetup (MainComponent& o) : owner (o)
+        {
+            auto& a = owner.automator;
+            title.setText ("AUTOMATION", juce::dontSendNotification);
+            title.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+            title.setColour (juce::Label::textColourId, juce::Colour (0xffe9b44c));
+            addAndMakeVisible (title);
+            info.setMultiLine (true); info.setReadOnly (true); info.setCaretVisible (false);
+            info.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1d2024));
+            info.setColour (juce::TextEditor::textColourId, juce::Colour (0xffd8dde3));
+            info.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+            info.setFont (juce::FontOptions (13.0f));
+            info.setText ("Turn AUTO on and play the song. Every control you move is recorded as it moves, and it plays back by itself on "
+                          "the next pass: you will see the faders and knobs move.\n\n"
+                          "Touch: while you hold a control it records; let go and it glides back to the moves already there.\n"
+                          "Latch: it stays where you leave it and keeps recording until you stop.\n"
+                          "Keys like CUT and SOLO, and the mouse wheel, hold until you stop.\n\n"
+                          "Ctrl Z takes back a whole pass. Turn AUTO off to only play the moves back.", false);
+            addAndMakeVisible (info);
+            for (auto* b : { &touchB, &latchB }) { b->setRadioGroupId (7301); b->setColour (juce::ToggleButton::textColourId, juce::Colour (0xffe8ebef)); addAndMakeVisible (*b); }
+            (a.mode == Automator::latch ? latchB : touchB).setToggleState (true, juce::dontSendNotification);
+            touchB.onClick = [this] { owner.automator.mode = Automator::touch; owner.saveAutoPrefs(); };
+            latchB.onClick = [this] { owner.automator.mode = Automator::latch; owner.saveAutoPrefs(); };
+            recLabel.setText ("It records:", juce::dontSendNotification);
+            recLabel.setColour (juce::Label::textColourId, juce::Colour (0xffaab2bb));
+            addAndMakeVisible (recLabel);
+            for (int i = 0; i < 7; ++i)
+            {
+                const int bit = 1 << i;
+                auto& b = kinds[(size_t) i];
+                b.setButtonText (Automator::whatName (bit));
+                b.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffe8ebef));
+                b.onClick = [this, bit, &b] { auto& w = owner.automator.what; w = b.getToggleState() ? (w | bit) : (w & ~bit); owner.saveAutoPrefs(); };
+                addAndMakeVisible (b);
+            }
+            struct P { const char* name; int what; };
+            static const P presets[] = { { "Only faders", Automator::faders }, { "Faders, CUT, SOLO", Automator::faders | Automator::cutSolo },
+                                         { "Only EQ and filters", Automator::eqFilters }, { "Everything", Automator::everything } };
+            for (int i = 0; i < 4; ++i)
+            {
+                auto& b = presetB[(size_t) i];
+                b.setButtonText (presets[i].name);
+                const int w = presets[i].what;
+                b.onClick = [this, w] { owner.automator.what = w; owner.saveAutoPrefs(); refresh(); };
+                addAndMakeVisible (b);
+            }
+            playB.setButtonText ("Play back the recorded moves");
+            playB.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffe8ebef));
+            playB.setToggleState (a.play, juce::dontSendNotification);
+            playB.onClick = [this] { owner.automator.play = playB.getToggleState(); owner.saveAutoPrefs(); };
+            addAndMakeVisible (playB);
+            clearB.onClick = [this]
+            {
+                if (owner.console.deck.isRolling()) return;
+                owner.history.flush();
+                owner.automator.clearAll();
+                owner.history.flush();   // one Ctrl Z brings it back
+                refresh();
+            };
+            addAndMakeVisible (clearB);
+            quietB.setButtonText ("Don't open this by itself again (rest on AUTO or right-click it to see it)");
+            quietB.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffaab2bb));
+            quietB.setToggleState (owner.autoInfoSeen, juce::dontSendNotification);
+            quietB.onClick = [this] { owner.autoInfoSeen = quietB.getToggleState(); owner.saveAutoPrefs(); };
+            addAndMakeVisible (quietB);
+            refresh();
+            setSize (470, 470);
+        }
+        void refresh()
+        {
+            for (int i = 0; i < 7; ++i) kinds[(size_t) i].setToggleState ((owner.automator.what & (1 << i)) != 0, juce::dontSendNotification);
+            clearB.setEnabled (owner.automator.anyLanes());
+        }
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (12, 10);
+            title.setBounds (r.removeFromTop (22));
+            info.setBounds (r.removeFromTop (150)); r.removeFromTop (6);
+            auto m = r.removeFromTop (24);
+            touchB.setBounds (m.removeFromLeft (r.getWidth() / 2)); latchB.setBounds (m);
+            r.removeFromTop (6);
+            recLabel.setBounds (r.removeFromTop (20));
+            for (int i = 0; i < 7; i += 2)
+            {
+                auto line = r.removeFromTop (22);
+                kinds[(size_t) i].setBounds (line.removeFromLeft (r.getWidth() / 2));
+                if (i + 1 < 7) kinds[(size_t) i + 1].setBounds (line);
+            }
+            r.removeFromTop (4);
+            auto p = r.removeFromTop (24);
+            const int w = p.getWidth() / 4;
+            for (auto& b : presetB) b.setBounds (p.removeFromLeft (w).reduced (2, 0));
+            r.removeFromTop (8);
+            playB.setBounds (r.removeFromTop (22));
+            r.removeFromTop (4);
+            clearB.setBounds (r.removeFromTop (26).removeFromLeft (200));
+            r.removeFromTop (6);
+            quietB.setBounds (r.removeFromTop (22));
+        }
+        MainComponent& owner;
+        juce::Label title, recLabel;
+        juce::TextEditor info;
+        juce::ToggleButton touchB { "Touch (goes back when let go)" }, latchB { "Latch (stays where left)" }, playB, quietB;
+        std::array<juce::ToggleButton, 7> kinds;
+        std::array<juce::TextButton, 4> presetB;
+        juce::TextButton clearB { "Clear all automation" };
+    };
+    void showAutoSetup()
+    {
+        if (autoSetupBox != nullptr) return;
+        autoSetupBox = &juce::CallOutBox::launchAsynchronously (std::make_unique<AutoSetup> (*this), automB.getScreenBounds(), nullptr);
+    }
     void setNotes (bool on)
     {
         notesB.setToggleState (on, juce::dontSendNotification);

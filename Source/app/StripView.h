@@ -279,6 +279,7 @@ namespace graphite
             g.setColour (ink.withAlpha (0.35f));
             g.drawEllipse (c.x - ro, c.y - ro, ro * 2, ro * 2, 1.0f);
             const int on = current();
+            shown = on;
             const float rt = (ro + rk) * 0.5f + 1.0f;
             g.setFont (juce::FontOptions (std::max (8.0f, ro * 0.27f), juce::Font::bold));
             for (int i = 0; i < (int) steps.size(); ++i)
@@ -305,6 +306,7 @@ namespace graphite
         std::vector<float> steps;
         juce::Colour ink;
         float inner = 10.0f;   // the gain knob's radius: the ring answers outside it
+        int shown = -1;        // the step last drawn lit
     };
 
     // a latching switch bound to an atomic<bool>
@@ -791,6 +793,28 @@ public:
         }
     }
 
+    // the knobs, keys and fader follow what they control when something else moved it (automation playing, a paste)
+    void syncControls()
+    {
+        for (auto& k : knobs)
+        {
+            if (k == nullptr || ! k->isVisible() || k->isMouseButtonDown()) continue;
+            const double v = k->getRange().clipValue ((double) k->value.load());
+            if (std::abs (k->getValue() - v) > 1.0e-6 * std::max (1.0, std::abs (v))) k->setValue (v, juce::dontSendNotification);
+        }
+        for (auto& sw : switches)
+            if (sw != nullptr && sw->getToggleState() != sw->value.load()) sw->setToggleState (sw->value.load(), juce::dontSendNotification);
+        for (auto* sw : { weightSw.get(), lineSw.get() })
+            if (sw != nullptr && sw->getToggleState() != sw->value.load()) sw->setToggleState (sw->value.load(), juce::dontSendNotification);
+        if (! fader.isMouseButtonDown() && std::abs (fader.getValue() - fader.getRange().clipValue (channel.faderDb.load())) > 1.0e-4)
+            fader.setValue (channel.faderDb.load(), juce::dontSendNotification);
+        for (auto* r : { midRing.get(), lowRing.get() }) if (r != nullptr && r->current() != r->shown) r->repaint();
+        for (auto* k : { lustreSel.get(), lustreAmt.get() })
+            if (k != nullptr && ! k->isMouseButtonDown() && std::abs (k->getValue() - k->getRange().clipValue (k->value.load())) > 1.0e-6)
+                k->setValue (k->value.load(), juce::dontSendNotification);
+    }
+    int syncCount = 0;
+
     void tick()
     {
         level = std::max (channel.meter.load(), level * 0.85f);
@@ -798,6 +822,7 @@ public:
         if (solo.getToggleState() != channel.solo.load()) solo.setToggleState (channel.solo.load(), juce::dontSendNotification);
         if (mute.getToggleState() != channel.mute.load()) mute.setToggleState (channel.mute.load(), juce::dontSendNotification);
         if (sendsOnly.getToggleState() != channel.sendsOnly.load()) sendsOnly.setToggleState (channel.sendsOnly.load(), juce::dontSendNotification);
+        if (++syncCount % 3 == 0) syncControls();
         if (getRoute)   // the 1-8 key lights while the track is assigned to a group
         {
             const auto r = getRoute();

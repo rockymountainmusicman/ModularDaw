@@ -10,6 +10,7 @@
 #include "app/TrackClipboard.h"
 #include "app/MidiTools.h"
 #include "app/History.h"
+#include "app/Automation.h"
 #include "app/Latency.h"
 #include "app/Groove.h"
 #include "app/WaveEditor.h"
@@ -2649,6 +2650,67 @@ static void mp3Gapless (const juce::File& dir)
     CHECK (audioimport::mp3Gap (dir.getChildFile ("mp3gap").getChildFile ("none.wav")).first == 0, "not an MP3: nothing left out");
 }
 
+// console automation: a fader ride recorded in one pass plays back in the next, saved with the session; Touch lets go
+static void automation()
+{
+    Console c;
+    auto& ch = c.sections[0].channels[0];
+    Automator a (c);
+    auto& tr = c.deck.transport;
+    tr.sampleRate = 48000.0;
+    auto at = [&] (double sec) { tr.position = (int64_t) (sec * 48000.0); a.tick(); };
+    int passes = 0; bool wroteLast = false;
+    a.onPassEnd = [&] (bool w) { ++passes; wroteLast = w; };
+    a.armed = true; a.mode = Automator::latch; a.what = Automator::faders;
+    tr.state = Transport::playing;
+    at (0.0); at (0.5);
+    ch.dsp->faderDb = -6.0f; at (1.0);                       // moved at 1 s
+    at (1.5); ch.dsp->faderDb = -10.0f; at (2.0); at (3.0);
+    ch.dsp->pan = 0.5f; at (3.5);                             // pans are not chosen: not recorded
+    tr.state = Transport::stopped; a.tick();
+    CHECK (passes == 1 && wroteLast, "the pass ends and says it wrote");
+    CHECK (ch.autom->lanes.count ("fader") == 1 && ch.autom->lanes.count ("pan") == 0, "only the fader was recorded");
+
+    a.armed = false;
+    ch.dsp->faderDb = 0.0f;
+    tr.state = Transport::playing;
+    at (0.2);
+    CHECK (std::abs (ch.dsp->faderDb.load()) < 1.0e-4f, "before the ride the fader is where it was (%g)", ch.dsp->faderDb.load());
+    at (1.5);
+    CHECK (std::abs (ch.dsp->faderDb.load() + 6.0f) < 1.0e-3f, "the ride plays back: -6 at 1.5 s (%g)", ch.dsp->faderDb.load());
+    at (2.8);
+    CHECK (std::abs (ch.dsp->faderDb.load() + 10.0f) < 1.0e-3f, "and -10 later (%g)", ch.dsp->faderDb.load());
+    tr.state = Transport::stopped; a.tick();
+    CHECK (passes == 2 && ! wroteLast, "a pass that only played wrote nothing");
+    const auto pts = ch.autom->lanes["fader"].pts.size();
+    CHECK (pts < 12, "a still fader costs no points (%d)", (int) pts);
+
+    InsertHost h1, h2;
+    auto x = session::toXml (c, h1, {});
+    Console e; juce::StringArray w;
+    session::fromXml (e, h2, *x, {}, w);
+    auto& back = e.sections[0].channels[0].autom->lanes["fader"];
+    CHECK (back.pts.size() == pts && std::abs (back.at (1.5) + 6.0f) < 1.0e-3f, "the automation is saved with the session");
+
+    // Latch over the end of the ride, then a pass with the mouse up: switches latch, nothing else is touched
+    a.armed = true; a.what = Automator::cutSolo;
+    tr.state = Transport::playing;
+    at (0.0); at (0.3);
+    ch.dsp->mute = true; at (0.6); at (1.0);
+    tr.state = Transport::stopped; a.tick();
+    ch.dsp->mute = false;
+    a.armed = false;
+    tr.state = Transport::playing;
+    at (0.1);
+    CHECK (! ch.dsp->mute.load(), "CUT off before it was pressed");
+    at (0.9);
+    CHECK (ch.dsp->mute.load(), "CUT plays back on");
+    tr.state = Transport::stopped; a.tick();
+    a.clearAll();
+    CHECK (! a.anyLanes(), "Clear all");
+    std::printf ("automation: %d fader points\n", (int) pts);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -2757,6 +2819,7 @@ int main()
     otherSystems (dir);
     dir.deleteRecursively();
     routing();
+    automation();
     rackLoop();
     joinClips();
     dynamoInsert (dir);

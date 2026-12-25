@@ -791,6 +791,21 @@ the lunchbox stay put away until called (their keys on the transport bar), and k
 The sample rate and the recording format are saved with the session. Opening a session made at another rate asks the
 interface for that rate, and says so if the interface can't switch.
 
+## Console automation
+
+**Auto** in the transport bar (`Source/app/Automation.h`, the moves in `Source/app/AutomationData.h`). Turn it on and play
+the song: every control you move is recorded as it moves, and it plays back by itself on the next pass, with the
+faders, knobs and keys moving on screen. **Touch**: while you hold a control it records, and when you let go it glides
+back to the moves already there. **Latch**: it stays where you left it and keeps recording until the tape stops. Keys
+(CUT, SOLO, the switches) and the mouse wheel hold until you stop in both. Choose what it records: faders, CUT and
+SOLO, pans, sends, EQ and filters, dynamics, and input, phase and drive, or one of the presets (only faders; faders,
+CUT and SOLO; only EQ and filters; everything). Rest the mouse on Auto (or right-click it) for the setup; the first
+time it opens by itself with what it does, until you tick that it shouldn't. Recorded moves play whenever the tape
+rolls, Auto on or off, unless "Play back the recorded moves" is off. A whole pass is one Ctrl Z, and "Clear all
+automation" can be undone too. The moves are saved inside each track (channels, instruments, buses and the master
+fader), so they follow the track. They are as fine as the screen's timer (30 a second) and the strips smooth every
+change. `tests/SessionTest.cpp` records a ride and a CUT and plays them back.
+
 ## Main menu
 
 **Menu** at the top left reaches everything in branches: File, Edit (undo, redo), Transport, Tracks, Mix and bounce

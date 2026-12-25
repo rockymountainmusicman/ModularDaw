@@ -67,6 +67,17 @@ public:
         if (! same (*now, *known.extra)) keep (std::move (now));
     }
 
+    // the console as it is now becomes the known state, with no step (automation played the moves, nobody made them)
+    void adopt()
+    {
+        if (console.deck.isRestoring()) return;
+        refreshTakes();
+        known.extra = state();
+        known.snap.extra = known.extra;
+        last = nullptr;
+        pendingSince = 0;
+    }
+
     bool undo() { return step (false); }
     bool redo() { return step (true); }
 

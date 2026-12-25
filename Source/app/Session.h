@@ -99,6 +99,7 @@ namespace session
         fx->setAttribute ("db", t.dsp->faderDb.load()); fx->setAttribute ("pan", t.dsp->pan.load()); fx->setAttribute ("mute", t.dsp->mute.load());
         if (t.dsp->solo.load()) fx->setAttribute ("solo", true);
         if (t.dsp->sendsOnly.load()) fx->setAttribute ("sendsOnly", true);
+        t.autom->save (parent);   // its automation, if any
     }
     template <class T> void readFader (T& t, const juce::XmlElement& parent)
     {
@@ -108,6 +109,7 @@ namespace session
             t.dsp->mute = x->getBoolAttribute ("mute"); t.dsp->setSolo (x->getBoolAttribute ("solo"));
             t.dsp->sendsOnly = x->getBoolAttribute ("sendsOnly");
         }
+        t.autom->load (parent);
     }
     template <class T> void writeSends (T& t, juce::XmlElement& parent)
     {
@@ -247,6 +249,7 @@ namespace session
         {
             auto* mx = root.createNewChildElement ("Master");
             mx->setAttribute ("db", c.master->faderDb.load());
+            c.masterAuto->save (*mx);
             saveInserts (*c.masterRack, host, dir, *mx, live);   // the master's plugin
         }
         for (auto& cord : c.bay.cords())
@@ -567,6 +570,7 @@ namespace session
         if (auto* x = root.getChildByName ("Master"))
         {
             c.master->faderDb = (float) x->getDoubleAttribute ("db");
+            c.masterAuto->load (*x);
             restoreInserts (*c.masterRack, host, dir, *x, warnings, live);
         }
 
