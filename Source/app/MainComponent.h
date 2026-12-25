@@ -668,6 +668,9 @@ public:
         setAutoSave (loadAutoSave());
         fileB.setTooltip ("File: new project, open, open recent, save, save as, session settings, bounce, exit");
         fileB.onClick = [this] { fileMenu(); };
+        menuB.setTooltip ("The main menu: everything in one place, in branches (File, Edit, Transport, Tracks, Mix, Windows, Setup, Help)");
+        menuB.onClick = [this] { mainMenu(); };
+        addAndMakeVisible (menuB);
         addAndMakeVisible (fileB);
         openB.setTooltip ("Open a saved session (Ctrl O)");
         openB.onClick = [this] { openSession(); };
@@ -1024,6 +1027,8 @@ public:
         if (welcome != nullptr) { welcome->setBounds (getLocalBounds()); welcome->toFront (false); }   // over every grip tab
         auto r = getLocalBounds();
         auto head = r.removeFromTop (40).reduced (8, 6);
+        menuB.setBounds (head.removeFromLeft (60));
+        head.removeFromLeft (6);
         brand.setBounds (head.removeFromLeft (230));
         settings.setBounds (head.removeFromLeft (120));
         head.removeFromLeft (4);
@@ -1182,7 +1187,67 @@ private:
 
     void fileMenu()
     {
-        juce::PopupMenu m, recent;
+        juce::PopupMenu m;
+        fillFileMenu (m);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileB));
+    }
+
+    // One main menu that reaches everything (Umberto, December 23), with branches to the side. Each line does what
+    // the button of the same name does, so the two never disagree.
+    void mainMenu()
+    {
+        juce::PopupMenu file, edit, transport, windows, tracks, mix, setup, help;
+        fillFileMenu (file);
+        edit.addItem ("Undo    Ctrl Z", [this] { undoEdit (false); });
+        edit.addItem ("Redo    Ctrl Y", [this] { undoEdit (true); });
+        auto press = [] (juce::Button& b) { return [&b] { b.triggerClick(); }; };
+        transport.addItem ("Play", press (playB));
+        transport.addItem ("Stop", press (stopB));
+        transport.addItem ("Record", press (recB));
+        transport.addItem ("Back to the start  |<<", press (rtz));
+        transport.addItem ("Loop on or off", press (loopB));
+        transport.addItem ("Click (metronome)...", press (clickB));
+        transport.addItem ("Float the transport", press (floatB));
+        windows.addItem ("Console", true, consoleB.getToggleState(), press (consoleB));
+        windows.addItem ("Reel", true, reelB.getToggleState(), press (reelB));
+        windows.addItem ("Patchbay", true, bayB.getToggleState(), press (bayB));
+        if (rackB.isVisible()) windows.addItem ("Rack", true, rackB.getToggleState(), press (rackB));
+        if (fiveB.isVisible()) windows.addItem ("500 lunchbox", true, fiveB.getToggleState(), press (fiveB));
+        windows.addItem ("Keys (on-screen keyboard)", press (keysB));
+        windows.addSeparator();
+        windows.addItem ("Layout...", press (layoutB));
+        windows.addItem ("Loupe (magnifier)", press (loupeB));
+        windows.addItem ("Backdrop", true, backdropB.getToggleState(), press (backdropB));
+        windows.addItem ("Show desktop", press (desktopB));
+        tracks.addItem ("Add a section of tracks...", press (addSection));
+        tracks.addItem ("Import audio onto new tracks...", [this] { chooseAudioToImport (-1, 0); });
+        tracks.addItem ("Takes folder...", press (folderB));
+        tracks.addItem ("To duplicate, add or reset a track: click its number on the strip", false, false, [] {});
+        mix.addItem ("Bounce...", [this] { bounceMenu(); });
+        mix.addItem ("Bounce stems...", [this] { bounceStems (false); });
+        mix.addItem ("Export the song's MIDI...", [this] { exportSongMidi(); });
+        mix.addItem ("Safety limiter on the main out", true, console.safety->on.load(), [this] { console.safety->on = ! console.safety->on.load(); if (safetyLamp) safetyLamp->repaint(); });
+        if (desksB.isVisible()) mix.addItem ("Desks (open another console)...", press (desksB));
+        setup.addItem ("Session settings (sample rate, buffer, recording format, MIDI)...", press (settings));
+        setup.addItem ("Latency correction...", press (latencyB));
+        help.addItem ("Helpful notes (point at a control)", true, notesB.getToggleState(), [this] { setNotes (! notesB.getToggleState()); });
+        help.addItem ("Opening screen", [this] { showWelcome(); });
+        help.addItem ("Save performance report (for lag or freezing)...", [this] { savePerfReport(); });
+        juce::PopupMenu m;
+        m.addSubMenu ("File", file);
+        m.addSubMenu ("Edit", edit);
+        m.addSubMenu ("Transport", transport);
+        m.addSubMenu ("Tracks", tracks);
+        m.addSubMenu ("Mix and bounce", mix);
+        m.addSubMenu ("Windows and layout", windows);
+        m.addSubMenu ("Setup", setup);
+        m.addSubMenu ("Help", help);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuB));
+    }
+
+    void fillFileMenu (juce::PopupMenu& m)
+    {
+        juce::PopupMenu recent;
         for (auto& path : recentList())
         {
             const juce::File f (path);
@@ -1213,7 +1278,6 @@ private:
         m.addItem ("TheUmbrella (capture gear or plugins as a NAM)...", [this] { showUmbrella(); });
         m.addSeparator();
         m.addItem ("Exit", [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&fileB));
     }
 
     // the whole song's MIDI as one file, a track for each instrument track, at the song's tempo
@@ -4343,7 +4407,7 @@ private:
     // whole-window zoom, 70% to 200%, remembered between runs
     float zoom = 1.0f;
     juce::TextButton zoomOut { "A-" }, zoomIn { "A+" }, loupeB { "Loupe" }, layoutB { "Layout" };
-    juce::TextButton notesB { "Notes" };
+    juce::TextButton notesB { "Notes" }, menuB { "Menu" };
     std::unique_ptr<juce::TooltipWindow> notes;
     static juce::File notesOffFile() { return stateFile().getSiblingFile ("notes-off"); }
     void setNotes (bool on)

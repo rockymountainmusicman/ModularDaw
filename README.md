@@ -17,7 +17,7 @@ This is an independent design. It is not affiliated with or endorsed by any cons
 | Tape machine (`Source/app/TapeDeck.h`) | Clean multitrack (no tape sound yet): arm, record, play, punch-in takes as 32-bit WAV. `tests/TapeTest.cpp` checks record, playback and punch-in |
 | Graphite E (`Source/engine/GraphiteE.h`, `Source/app/StripView.h`) | Channel strip: input and phase, HPF 18 dB/oct, LPF 12 dB/oct, compressor and gate / expander, 4-band EQ with Soft and Hard voicings, light console drive. Mix-bus compressor. `tests/StripTest.cpp` measures each section |
 | Insert slots (`Source/app/InsertRack.h`, `InsertHost.h`) | Two per channel, each a VST3, NAM capture or IR, with latency compensation. `tests/InsertTest.cpp` checks IR and NAM |
-| Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Four sends per channel, each pre or post fader, feeding up to 8 aux buses with their own Graphite E strip, inserts and fader. A bus can be frozen (rendered faster than real time) to save CPU. `tests/SessionTest.cpp` checks the routing |
+| Aux sends and buses (`SendNode` in `Source/engine/ConsoleModules.h`, `Source/app/Console.h`) | Eight sends per channel (the strip has knobs for the first four, its 1-8 button opens all eight with each bus by name), each pre or post fader, send k feeding aux bus k, up to 8 aux buses with their own Graphite E strip, inserts and fader. A bus can be frozen (rendered faster than real time) to save CPU. `tests/SessionTest.cpp` checks the routing |
 | Instrument tracks (`Source/app/Instrument.h`) | Up to 16 tracks, each a VST3 instrument played from MIDI (every keyboard plugged in, or the on-screen Keys), into a Graphite E strip, inserts, sends and a fader. MIDI clips on the reel (record, import, piano roll; `Source/app/MidiTrack.h`, `MidiEditor.h`). `tests/SessionTest.cpp` plays a small test instrument (`tests/TestSynth`) |
 | Outboard rack (`Source/app/RackView.h`, `Utilities.h`) | A 19-inch rack of up to 24 units (VST3, NAM, IR, tone generator, phase / align), each with open jacks of its own on the patchbay. `tests/SessionTest.cpp` checks patching and sessions |
 | TheUmbrella (`Source/app/UmbrellaSignal.h`, `UmbrellaXray.h`, `UmbrellaIr.h`, `UmbrellaGuitar.h`, `UmbrellaCapture.h`, `UmbrellaLook.h`, `UmbrellaView.h`) | Captures real gear or a plugin chain for a NAM: plays NAM's test signal, checks level, delay, noise and repeatability, removes the delay, saves the recording with a training notebook, and scores the trained .nam. Up to four mics in one pass (six layers in all), lined up by phase and polarity, laid over each other on an X-ray, and mixed into one capture. Cabinets and reverbs become IRs, by sweep. Templates for each kind of gear, and your own. A test guitar, worked out string by string, with single coils, humbuckers, soapbars and a twelve-string in their positions, or your own recording, to hear a capture with. Its lettering is under the SIL Open Font License (`Resources/umbrella/FONTS-LICENSE.txt`). `tests/UmbrellaTest.cpp` |
@@ -788,6 +788,13 @@ the lunchbox stay put away until called (their keys on the transport bar), and k
 The sample rate and the recording format are saved with the session. Opening a session made at another rate asks the
 interface for that rate, and says so if the interface can't switch.
 
+## Main menu
+
+**Menu** at the top left reaches everything in branches: File, Edit (undo, redo), Transport, Tracks, Mix and bounce
+(bounce, stems, the song's MIDI, the safety limiter, desks), Windows and layout (each module, Layout, Loupe, Backdrop),
+Setup (session settings, latency) and Help (the helpful notes, the opening screen, the performance report). Each line
+does what the button of the same name does.
+
 ## File menu
 
 **File** (left of Open) has **New project** (offers to save first), **Open**, **Open recent** (the last ten sessions,
@@ -874,8 +881,8 @@ open each other's sessions.
 
 - **Modular DAW** (the E-Series): the Graphite consoles. No 500 lunchbox.
 - **Ridgeline 16** (in progress): a 16-channel US-style desk. Done: the Ridgeline strip (preamp with Weight, stepped
-  3-band proportional-Q EQ, stepped high-pass, a VU per channel) and two 500-series slots in every channel. Next: 8
-  aux, 8 group buses with assign buttons and 4 stereo returns. Its own art is in `Resources/ridgeline`.
+  3-band proportional-Q EQ, stepped high-pass, a VU per channel) and two 500-series slots in every channel. The 8
+  aux sends are there (every desk has eight now). Next: 8 group buses with assign buttons and 4 stereo returns. Its own art is in `Resources/ridgeline`.
 - **Albion 88** (planned): an 88-style desk with the colour of its input and output transformers on every channel.
 - **Northgate 12** (planned): a late-60s British studio desk in the TG style, as an app of its own.
 - Later: the editions syncing and working together as one larger system.
