@@ -618,7 +618,7 @@ public:
         lunchbox = std::make_unique<LunchboxView> (console, inserts);
         addAndMakeVisible (*lunchbox);
         for (auto* b : { &rtz, &rew, &ffw, &stopB, &playB, &recB, &folderB, &bayB, &reelB, &rackB, &consoleB }) addAndMakeVisible (*b);
-        for (auto* l : { &tempo, &meter })
+        for (auto* l : { static_cast<juce::Label*> (&tempo), &meter })
         {
             l->setEditable (false, true);
             l->setJustificationType (juce::Justification::centred);
@@ -627,7 +627,13 @@ public:
             l->setColour (juce::Label::outlineColourId, juce::Colour (0xff3a3f45));
             addAndMakeVisible (*l);
         }
-        tempo.setTooltip ("Tempo for plugins that follow the host (drum machines, synced delays). Double-click to type it.");
+        tempo.setTooltip ("Tempo for plugins that follow the host (drum machines, synced delays). Drag up or down to change it (Shift for fine steps), or double-click to type it.");
+        tempo.setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+        tempo.onDrag = [this] (double v) { HostPlayHead::get().bpm = v; showTempo(); };
+        tapB.setTooltip ("Tap tempo: click in time with the music, four or more taps, and the tempo follows");
+        tapB.onClick = [this] { tapTempo(); };
+        tapB.setTriggeredOnMouseDown (true);   // the tap counts when the button goes down, not when it comes up
+        addAndMakeVisible (tapB);
         meter.setTooltip ("Time signature. Double-click to type it, for example 3/4 or 6/8.");
         tempo.onTextChange = [this]
         {
@@ -981,6 +987,7 @@ public:
             songClock.setBounds (tbar.removeFromLeft (232).reduced (0, 1));
         }
         tempo.setBounds (tbar.removeFromLeft (92).reduced (2, 3));
+        tapB.setBounds (tbar.removeFromLeft (40).reduced (1, 3));
         meter.setBounds (tbar.removeFromLeft (46).reduced (2, 3));
         tbar.removeFromLeft (4);
         clickB.setBounds (tbar.removeFromLeft (56));
@@ -2872,7 +2879,47 @@ private:
         if (count > 0) click.startCountIn (count);
     }
 
-    juce::Label tempo, meter;
+    // the tempo box: drag up or down on it to change the tempo (0.5 BPM a pixel, Shift for fine steps of 0.05),
+    // double-click to type it
+    struct TempoLabel final : juce::Label
+    {
+        std::function<void (double)> onDrag;
+        double startBpm = 120.0;
+        bool dragged = false;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            startBpm = HostPlayHead::get().bpm.load(); dragged = false;
+            juce::Label::mouseDown (e);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (isBeingEdited()) return;
+            const int dy = -e.getDistanceFromDragStartY();
+            if (! dragged && std::abs (dy) < 2) return;
+            dragged = true;
+            const double step = e.mods.isShiftDown() ? 0.05 : 0.5;
+            const double v = std::clamp (std::round ((startBpm + dy * step) * 10.0) / 10.0, 20.0, 400.0);
+            if (onDrag) onDrag (v);
+        }
+        void mouseUp (const juce::MouseEvent& e) override { if (! dragged) juce::Label::mouseUp (e); }
+    };
+    TempoLabel tempo;
+    juce::Label meter;
+    // tap tempo: the gaps between the last few taps set the tempo (a pause of 2 seconds starts over)
+    juce::TextButton tapB { "TAP" };
+    std::vector<double> taps;
+    void tapTempo()
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        if (! taps.empty() && now - taps.back() > 2.0) taps.clear();
+        taps.push_back (now);
+        if (taps.size() > 5) taps.erase (taps.begin());
+        if (taps.size() < 2) return;
+        const double gap = (taps.back() - taps.front()) / (double) (taps.size() - 1);
+        const double v = std::clamp (std::round (600.0 / gap) / 10.0, 20.0, 400.0);
+        HostPlayHead::get().bpm = v;
+        showTempo();
+    }
     void showTempo()
     {
         auto& ph = HostPlayHead::get();
