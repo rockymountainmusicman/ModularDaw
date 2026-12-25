@@ -958,3 +958,4 @@ MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit ye
 - **Desktop shortcut**: every installer ticks "Put a shortcut on the desktop" afresh.
 - The Workshop pinned at 0e6e288 (SpaceWheel 0.2.0, Impy's input knob).
 - **Ridgeline 16 is Ridgeline 16 alone**, like the other four desks' own programs: every session opens on it, and its console menu and linked desks are its own. Its 500 lunchbox and slots stay, as part of the desk. All six DAWs are otherwise one program: only the console, tape machine, buses and bus compressor differ.
+- **Version 0.2.0** for Modular DAW and the five desks (the build with Umbrella 0.4.0). From now on the number goes up with every build that is delivered, so an older installer never goes back over a newer one.
