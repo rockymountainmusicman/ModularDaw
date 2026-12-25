@@ -83,6 +83,36 @@ public:
         session::save (console, inserts, sessionFile, err);
     }
 
+    // the program a linked app desk runs in: the desk's own program when it is installed beside this one (Ridgeline
+    // 16, Albion A, ...: same version, so they link), otherwise another copy of this app set to that desk
+    static juce::File deskProgram (int model)
+    {
+        const auto self = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+       #if JUCE_WINDOWS
+        static const char* own[] = { "Graphite E", "Albion A", "Northgate 12", "Marlow 73", "Ridgeline 16", nullptr, nullptr, nullptr };
+        if (model >= 0 && model < 8 && own[model] != nullptr)
+        {
+            const juce::String name (own[model]);
+            const auto exe = self.getParentDirectory().getParentDirectory().getChildFile (name).getChildFile (name + ".exe");   // ...\Umberfield Audio\<desk>\<desk>.exe
+            if (exe.existsAsFile() && exe != self && sameVersion (exe)) return exe;
+        }
+       #else
+        juce::ignoreUnused (model);
+       #endif
+        return self;
+    }
+    // a desk program of the same version as this app (the link needs the same layout on both sides)
+    static bool sameVersion (const juce::File& exe)
+    {
+       #if JUCE_WINDOWS
+        return exe.getVersion().isEmpty() || exe.getVersion() == juce::String (MDAW_VERSION)
+               || exe.getVersion().startsWith (juce::String (MDAW_VERSION) + ".");
+       #else
+        juce::ignoreUnused (exe);
+        return true;
+       #endif
+    }
+
     // a linked app desk opening the session its host's project keeps for it, on this desk's own console
     void openDeskSession (const juce::File& f) { if (f.existsAsFile()) openSessionOn (f, console.model); }
 
@@ -196,8 +226,11 @@ private:
         auto* sh = desklink::shared (deskMap.get());
         if (sh == nullptr || linkSlot >= desklink::kAppSlots)
         {
-            juce::MessageManager::callAsync ([] { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Linked desk",
-                "No host desk is running. Open the Modular DAW first and choose Desks > New linked app desk."); });
+            const bool otherVersion = deskMap != nullptr && deskMap->getData() != nullptr
+                                      && static_cast<const desklink::Shared*> (deskMap->getData())->magic == desklink::Shared::kMagic;
+            juce::MessageManager::callAsync ([otherVersion] { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Linked desk",
+                otherVersion ? juce::String ("This program is a different version from the host desk, so it cannot link in. Install the same version of both.")
+                             : juce::String ("No host desk is running. Open the Modular DAW first and choose Desks > New linked app desk.")); });
             linkSlot = std::max (linkSlot, 0);
             deskMap.reset();
             return;
@@ -430,7 +463,7 @@ private:
         s.midiWrite = 0; s.midiRead = 0; s.deskBeat = 0; s.armed = false; s.latency = 0;
         s.saveSeq = 0; s.savedSeq = 0; s.saveTo[0] = 0; s.savedAt[0] = 0;
         s.state = 1;
-        const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+        const auto exe = deskProgram (model);
         juce::String args = "--link-desk " + juce::String (slot) + " --model " + juce::String (model);
         if (session.existsAsFile()) args << " --desk-session " << session.getFullPathName().quoted();
         if (! exe.startAsProcess (args))

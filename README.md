@@ -654,6 +654,10 @@ drums on one desk, vocals on another and mix them all here. There are two ways t
   lined up, its recordings are corrected for it) and keeps one CPU core busy while audio runs, but if it crashes or
   hangs it just goes quiet and everything else carries on.
 
+A linked app desk runs in the desk's own program when it is installed (Ridgeline 16, Albion A, Graphite E, Northgate
+12 or Marlow 73, in its folder beside this app's), so the standalone Ridgeline 16 links in as a desk; otherwise it is
+another copy of this app set to that desk. Both sides must be the same version: an older one says so and stays out.
+
 **Linked projects**: saving this desk's session (Save, Save as or auto save) also saves every open desk's session
 and writes the list of desks beside it (`Desks.xml`). A desk with no session of its own yet gets one in a folder inside
 the project ("Desk 2 Albion A"). Opening the project opens every desk again, each on its own console with its session.

@@ -99,7 +99,8 @@ namespace desklink
     struct Shared
     {
         static constexpr uint32_t kMagic = 0x75467831;   // "uFx1"
-        uint32_t magic = 0, version = 3;
+        static constexpr uint32_t kVersion = 3;            // the layout below: a host and a desk join only on the same one
+        uint32_t magic = 0, version = kVersion;
         std::atomic<uint64_t> hostBeat { 0 };            // counts host callbacks; a desk whose host stops counting stops
         std::atomic<uint32_t> hostPid { 0 };
         std::atomic<float> hostCpu { 0 };                // host -> desks: the shared interface's CPU load, 0 to 1
@@ -161,7 +162,7 @@ namespace desklink
     {
         if (m == nullptr || m->getData() == nullptr) return nullptr;
         auto* s = static_cast<Shared*> (m->getData());
-        return s->magic == Shared::kMagic ? s : nullptr;
+        return s->magic == Shared::kMagic && s->version == Shared::kVersion ? s : nullptr;
     }
 
     // host, audio thread: collect slot k's block from the last callback into ret, then hand it this block
