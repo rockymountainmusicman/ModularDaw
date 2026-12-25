@@ -210,6 +210,11 @@ namespace mdaw
         std::atomic<float> hfDb { 0 }, hfHz { 10000 };   // 1.5k .. 16k
         std::atomic<bool>  hfBell { false };
         std::atomic<bool>  weight { false };            // Ridgeline: the input transformer's extra weight and push
+        // Northgate: the lustre box, an outboard presence box patched into the channel (in the manner of the British
+        // studio presence boxes of the '60s): a broad lift or cut at one of four points, out by default
+        static constexpr std::array<float, 4> kLustreHz { 2700, 3500, 8000, 10000 };
+        std::atomic<float> lustre { 0.0f };            // 0 = out, 1..4 = kLustreHz
+        std::atomic<float> lustreDb { 4.0f };          // -10 .. +10
 
         // meters
         std::atomic<float> compGrDb { 0.0f }, gateGrDb { 0.0f };
@@ -223,7 +228,7 @@ namespace mdaw
             v ("expander", expander); v ("eq", eqIn); v ("voicing", voicing); v ("dynPreEq", dynPreEq);
             v ("lfDb", lfDb); v ("lfHz", lfHz); v ("lfBell", lfBell); v ("lmfDb", lmfDb); v ("lmfHz", lmfHz); v ("lmfQ", lmfQ);
             v ("hmfDb", hmfDb); v ("hmfHz", hmfHz); v ("hmfQ", hmfQ); v ("hfDb", hfDb); v ("hfHz", hfHz); v ("hfBell", hfBell);
-            v ("weight", weight);
+            v ("weight", weight); v ("lustre", lustre); v ("lustreDb", lustreDb);
         }
 
         void prepare (double sampleRate, int) override
@@ -233,7 +238,7 @@ namespace mdaw
             dirty = true;
             compEnv = gateEnv = 0; compGain = gateGain = 1; holdLeft = 0;
             driveL.reset(); driveR.reset();
-            lastModel = -1; dcL = dcR = 0;
+            lastModel = -1; dcL = dcR = 0; lastLustre = 0;
         }
 
         void process (const StereoBuf* in, StereoBuf* out, int n) override
@@ -261,6 +266,22 @@ namespace mdaw
             if (eq) { lf.run (l, r, n); lmf.run (l, r, n); hmf.run (l, r, n); hf.run (l, r, n); }
             if (dyn && ! dynPreEq.load()) dynamics (l, r, n);
             if (! dyn) { compGrDb.store (0); gateGrDb.store (0); }
+            // Northgate's lustre box, after the channel's own tone and limiter (it is out unless a point is chosen)
+            {
+                const int pt = lustreIndex();
+                if (m == northgate12 && pt > 0)
+                {
+                    const float db = std::clamp (lustreDb.load(), -10.0f, 10.0f);
+                    if (pt != lastLustre || db != lastLustreDb)
+                    {
+                        if (lastLustre <= 0) lustreEq.reset();
+                        lustreEq.bell (sr, kLustreHz[(size_t) pt - 1], pt >= 3 ? 0.8 : 1.0, db);
+                        lastLustre = pt; lastLustreDb = db;
+                    }
+                    lustreEq.run (l, r, n);
+                }
+                else lastLustre = 0;
+            }
 
             // console drive: a gentle curve that only shows near full scale (drive (x, k)), alias-suppressed
             const bool heavy = m == ridgeline16 && weight.load();
@@ -299,6 +320,9 @@ namespace mdaw
         int lastModel = -1;
         Biquad tone;                      // a model's fixed colour: Marlow's low bump, Albion's air, Northgate's softer top
         Biquad weightTone;                // Ridgeline's Weight: a firmer low end from the input transformer
+        Biquad lustreEq;                  // Northgate's lustre box
+        int lastLustre = 0; float lastLustreDb = 0;
+        int lustreIndex() const { return std::clamp ((int) std::lround (lustre.load()), 0, (int) kLustreHz.size()); }
         float dcL = 0, dcR = 0, dcCoef = 0.0007f;
 
         void setTone (int m)

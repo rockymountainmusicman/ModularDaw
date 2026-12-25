@@ -631,6 +631,21 @@ public:
                                                  "Weight: the input transformer pushed harder, a firmer low end and more punch when driven");
             addAndMakeVisible (*weightSw);
         }
+        if (model == mdaw::GraphiteStrip::northgate12)
+        {
+            // the lustre box: an outboard presence box patched into the channel, out until a point is chosen
+            lustreSel = std::make_unique<Knob> (s.lustre, juce::Colour(), 0, 4, 0,
+                                                "Lustre box: a presence box patched into this channel. Out, or a broad lift (or cut) at 2.7, 3.5, 8 or 10 kHz");
+            lustreSel->setRange (0, 4, 1);
+            lustreSel->textFn = [] (double v)
+            {
+                const int i = (int) std::lround (v);
+                return i <= 0 ? juce::String ("Out") : graphite::hz (mdaw::GraphiteStrip::kLustreHz[(size_t) i - 1]);
+            };
+            lustreAmt = std::make_unique<Knob> (s.lustreDb, juce::Colour(), -10, 10, 4, "Lustre box: how much it lifts (or cuts)");
+            lustreAmt->textFn = graphite::db;
+            for (auto* k : { lustreSel.get(), lustreAmt.get() }) addAndMakeVisible (*k);
+        }
         applyModel();
     }
 
@@ -870,6 +885,22 @@ private:
         band (11, 12, 13, -1);                         // HMF
         band (14, 15, 16, -1);                         // LMF
         band (17, 18, -1, 8);                          // LF
+        if (lustreSel != nullptr)                      // Northgate's lustre box, under its tone
+        {
+            header ("LUSTRE");
+            const int d = std::min (mid, r.getWidth() / 2 - 1);
+            auto line = row (top + d + lab);
+            const int w = line.getWidth() / 2;
+            int i = 0;
+            for (auto* k : { lustreSel.get(), lustreAmt.get() })
+            {
+                const int cx = line.getX() + w * i + w / 2, cy = line.getY() + top + d / 2;
+                const juce::Rectangle<int> b (cx - d / 2, cy - d / 2, d, d);
+                put (*k, b);
+                if (place) { dials.push_back (b.toFloat()); knobText.push_back ({ { line.getX() + w * i, line.getY() + top + d, w, lab }, i == 0 ? "POINT" : "LIFT" }); }
+                ++i;
+            }
+        }
 
         header (insertsHeader);
         for (auto& b : slotButtons) { put (b, row (16).reduced (1, 0)); row (2); }
@@ -942,6 +973,8 @@ private:
         // 6 voicing, 7 hf bell, 8 lf bell
         const auto& th = graphite::theme (model);
         for (auto& k : knobs) { k->getProperties().set ("knob", th.knobStyle); k->round = true; }
+        for (auto* k : { lustreSel.get(), lustreAmt.get() })
+            if (k != nullptr) { k->getProperties().set ("knob", th.knobStyle); k->round = true; k->setColour (juce::Slider::rotarySliderFillColourId, th.panCap); }
         if (model == M::albionA)
         {
             hideK ({ 3, 4, 5, 6, 7, 8, 13, 16 }); hideS ({ 1, 2, 3, 4, 6, 7, 8 });
@@ -1052,6 +1085,7 @@ private:
     juce::StringArray knobLabels;
     float level = 0, compGr = 0, gateGr = 0, vuDb = -40.0f;
     std::unique_ptr<graphite::Switch> weightSw;   // Ridgeline only
+    std::unique_ptr<graphite::Knob> lustreSel, lustreAmt;   // Northgate only: the lustre box
 
     // Ridgeline's meter bridge: a VU per channel (cream face, black needle, red over 0 VU = -18 dBFS)
     void paintVu (juce::Graphics& g) const

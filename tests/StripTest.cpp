@@ -32,6 +32,20 @@ static double run (Processor& p, double hz, float amp, double seconds = 1.5)
 
 int main()
 {
+    {   // Northgate's lustre box: out by default (the strip as before), a lift at its point when chosen
+        auto make = [] { auto s = std::make_unique<GraphiteStrip>(); s->model = GraphiteStrip::northgate12; return s; };
+        auto a = make(); const double plain = run (*a, 3500, 0.1f);
+        auto b = make(); b->lustreDb = 10; const double stillOut = run (*b, 3500, 0.1f);
+        CHECK (stillOut == plain, "lustre out: the strip as before (%.3f vs %.3f)", stillOut, plain);
+        auto c = make(); c->lustre = 2; c->lustreDb = 8; const double lifted = run (*c, 3500, 0.1f);
+        CHECK (std::abs (lifted - plain - 8.0) < 1.0, "lustre 3.5 kHz +8: %.2f dB lift", lifted - plain);
+        auto d = make(); d->lustre = 2; d->lustreDb = 8; const double low = run (*d, 200, 0.1f);
+        auto e = make(); const double lowPlain = run (*e, 200, 0.1f);
+        CHECK (std::abs (low - lowPlain) < 0.5, "lustre leaves the low end alone (%.2f dB)", low - lowPlain);
+        auto g = make(); g->model = GraphiteStrip::graphiteE; g->lustre = 2; g->lustreDb = 8;
+        auto h = make(); h->model = GraphiteStrip::graphiteE;
+        CHECK (run (*g, 3500, 0.1f) == run (*h, 3500, 0.1f), "only Northgate has it");
+    }
     {   // Ridgeline bus comp: ratio and threshold, Thrust, New / Old, Link
         auto make = [] { auto c = std::make_unique<RidgeBusComp>(); c->in = true; c->threshDb = -20; c->ratio = 3; c->knee = 0; return c; };
         auto c = make();
