@@ -165,7 +165,7 @@ namespace mdaw
         //                to no colour of its own, an EQ that stays open to the top of the band (WideDesk.h) in two
         //                characters, Taper (the mids narrow as they go further, the shelves dip before they lift) and Even
         //                (constant width, plain shelves or bells), and gentle averaging dynamics with a peak switch. Its
-        //                bus compressor is NineBusComp.h (a working name; Umberto picks the real one)
+        //                bus compressor is NineBusComp.h
         enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3, ridgeline16 = 4, hartwell80 = 5, cumberland57 = 6, evenlode95 = 7 };
         static constexpr int kModels = 8;
         std::atomic<int> model { graphiteE };
