@@ -236,7 +236,7 @@ namespace umbrella
 
     // where `other` matches `ref` when every frequency's phase has the same say. A held note matches a cycle away nearly as
     // well as in place, but its attack and its upper harmonics don't, so this settles which it is.
-    inline int sharpLag (const Mono& ref, const Mono& other, int maxLag)
+    inline int sharpLag (const Mono& ref, const Mono& other, int maxLag, float* clear = nullptr)   // clear: how far it stands out
     {
         int order = 1;
         while ((size_t) (1 << order) < std::max (ref.size(), other.size()) + (size_t) maxLag) ++order;
@@ -256,6 +256,11 @@ namespace umbrella
         fft.performRealOnlyInverseTransform (a.data());
         int best = 0;
         for (int t = 0; t <= maxLag; ++t) if (std::abs (a[(size_t) t]) > std::abs (a[(size_t) best])) best = t;
+        if (clear != nullptr)
+        {
+            double e = 0; for (int t = 0; t <= maxLag; ++t) e += (double) a[(size_t) t] * a[(size_t) t];
+            *clear = (float) (std::abs (a[(size_t) best]) / std::sqrt (std::max (1e-30, e / (maxLag + 1))));
+        }
         return best;
     }
 
@@ -304,7 +309,17 @@ namespace umbrella
         // delay: matched over the blips, chirps, noise and first playing (or all there is of it)
         auto piece = [&] (const Mono& v, double a, double b) { const size_t n = v.size(), i = std::min (n, at (a)), j = std::min (n, at (b)); return Mono (v.begin() + (long) i, v.begin() + (long) j); };
         const double lead = std::max (0.0, 10.0 - start);
-        const auto m = latency::correlate (piece (signal, lead, lead + 27.0), piece (rec, lead, lead + 29.0), 0, (int) at (1.5));
+        auto m = latency::correlate (piece (signal, lead, lead + 27.0), piece (rec, lead, lead + 29.0), 0, (int) at (1.5));
+        {
+            // a cabinet that booms can match best a cycle late: the noise passage, every frequency alike, says if it did
+            float clear = 0;
+            const int sharp = sharpLag (piece (signal, lead + 4.0, lead + 7.5), piece (rec, lead + 4.0, lead + 9.0), (int) at (1.5), &clear);
+            if (clear > 20.0f && std::abs (sharp - m.lag) > 40)
+            {
+                const auto near = latency::correlate (piece (signal, lead, lead + 27.0), piece (rec, lead, lead + 29.0), std::max (0, sharp - 20), sharp + 20);
+                m.lag = sharp; m.inverted = near.inverted; m.score = std::max (0.03f, near.score);
+            }
+        }
         if (m.score < 0.03f)
         {
             r.add (Check::problem, "Delay", "Not found", from == From::daw ? "This recording doesn't match the test signal. Is it the right file, with NAM or IR chosen as it was for the signal?"
@@ -319,26 +334,43 @@ namespace umbrella
         const long missing = (long) signal.size() + m.lag - (long) rec.size();
         if (missing > (long) at (0.5)) r.add (Check::problem, "Length", juce::String ((double) missing / kRate, 1) + " s short", "The recording stopped before the test signal ended.");
 
-        // the delay again along the way: a dropout or a chorus moves it
+        // the delay again along the way: a dropout, two clocks or a chorus move it
         int worst = 0;
-        const double len = (double) signal.size() / kRate;
-        for (double t = whole ? 25.0 : lead + 5.0; t + 4.0 <= (whole ? 178.0 : len); t += whole ? 16.0 : 3.0)
+        if (whole)
         {
-            const auto s = piece (signal, t, t + 4.0);
-            if (rmsOf (s) < 1.0e-3) continue;
-            const auto there = piece (r.aligned, t - 0.05, t + 4.05);
-            const auto w = latency::correlate (s, there, 0, (int) at (0.1));
-            if (w.score < 0.03f) continue;
-            const int d = w.lag - (int) at (0.05);
-            // steady notes match almost as well a whole cycle away, so it has moved only if the old place is clearly worse
-            const auto stay = latency::correlate (s, there, (int) at (0.05) - 3, (int) at (0.05) + 3);
-            if (stay.score > 0.9f * w.score || std::abs (sharpLag (s, there, (int) at (0.1)) - (int) at (0.05)) <= 3) continue;
-            if (std::abs (d) > std::abs (worst)) worst = d;
+            // The signal ends as it begins, so the gear's own start is held against its own end: however much it changes the
+            // sound, the two are alike to the sample. (An amp's low notes don't compare with the signal's: a cabinet's boom
+            // and the room match a cycle or more away.)
+            r.repeat = errorRatio (r.aligned, 0, r.aligned, at (181), at (9));
+            if (r.repeat > 0.01)
+            {
+                const Mono first = piece (r.aligned, 0.0, 7.7), last = piece (rec, 180.0 + (double) m.lag / kRate, 180.0 + (double) m.lag / kRate + 10.2);
+                const int d = latency::correlate (first, last, 0, (int) at (2.5)).lag - (int) at (1.0);
+                const Mono moved = piece (rec, 181.0 + (double) (m.lag + d) / kRate, 181.0 + (double) (m.lag + d) / kRate + 7.7);
+                if (d != 0 && errorRatio (first, 0, moved, 0, std::min (first.size(), moved.size())) < 0.5 * errorRatio (first, 0, r.aligned, at (181), first.size())) worst = d;
+            }
+        }
+        else
+        {
+            const double len = (double) signal.size() / kRate;
+            for (double t = lead + 5.0; t + 4.0 <= len; t += 3.0)
+            {
+                const auto s = piece (signal, t, t + 4.0);
+                if (rmsOf (s) < 1.0e-3) continue;
+                const auto there = piece (r.aligned, t - 0.05, t + 4.05);
+                const auto w = latency::correlate (s, there, 0, (int) at (0.1));
+                if (w.score < 0.03f) continue;
+                const int d = w.lag - (int) at (0.05);
+                // steady notes match almost as well a whole cycle away, so it has moved only if the old place is clearly worse
+                const auto stay = latency::correlate (s, there, (int) at (0.05) - 3, (int) at (0.05) + 3);
+                if (std::abs (d) <= 3 || stay.score > 0.9f * w.score || std::abs (sharpLag (s, there, (int) at (0.1)) - (int) at (0.05)) <= 3) continue;
+                if (std::abs (d) > std::abs (worst)) worst = d;
+            }
         }
         const auto delayText = juce::String (r.delay) + (r.delay == 1 ? " sample" : " samples");
-        if (std::abs (worst) > 3)
-            r.add (Check::problem, "Delay", "Moves", "The delay shifted by " + juce::String (std::abs (worst)) + " samples along the way. "
-                   + (loop ? "The interface may have dropped out (try a bigger buffer), or a chorus or vibrato is on." : "Turn off chorus, vibrato and other moving effects."));
+        if (worst != 0)
+            r.add (Check::problem, "Delay", "Moves", "The delay shifted by " + juce::String (std::abs (worst)) + (std::abs (worst) == 1 ? " sample" : " samples") + " along the way. "
+                   + (loop ? whole ? "The interface may have dropped out (try a bigger buffer), or the output and the input are two devices, each with its own clock." : "The interface may have dropped out (try a bigger buffer), or a chorus or vibrato is on." : "Turn off chorus, vibrato and other moving effects."));
         else r.add (Check::good, "Delay", delayText, juce::String ("Measured, and removed from the capture.") + (r.inverted ? " It comes back upside down, which is normal for some gear." : ""));
 
         // the silence before the blips: what is left there is noise, and a tail that dies away is a reverb or delay
@@ -358,9 +390,9 @@ namespace umbrella
         // the same nine seconds, played at the start and at the end
         if (whole)
         {
-            r.repeat = errorRatio (r.aligned, 0, r.aligned, at (181), at (9));
             const auto v = juce::String (r.repeat * 100.0, r.repeat < 0.001 ? 2 : 1) + "% apart";
-            if (r.repeat > 0.01) r.add (Check::problem, "Repeatability", v, loop ? "The start and the end sound different. Let the gear warm up, leave every knob alone, and turn off modulation."
+            if (worst != 0) {}   // said under Delay
+            else if (r.repeat > 0.01) r.add (Check::problem, "Repeatability", v, loop ? "The start and the end sound different. Let the gear warm up, leave every knob alone, and turn off modulation."
                                                                                  : "The start and the end sound different. Turn off modulation, reverb and delay in the chain.");
             else r.add (Check::good, "Repeatability", r.repeat < 0.0001 ? juce::String ("Same twice") : v, "The start and the end match.");
         }

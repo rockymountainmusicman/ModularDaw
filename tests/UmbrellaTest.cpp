@@ -170,6 +170,42 @@ static void picture (juce::Component& v, const juce::String& name)
     juce::FileOutputStream o (f); juce::PNGImageFormat().writeImageToStream (v.createComponentSnapshot (v.getLocalBounds(), true, 1.5f), o);
 }
 
+// a miked amp that drives hard, through a cabinet that booms at 92 Hz, in a room; its delay never moves
+static Mono boomyAmp (const Mono& x, float drive)
+{
+    const double w = juce::MathConstants<double>::twoPi * 92.0 / kRate, r = 0.9988;
+    Mono dry (x.size() + at (1.5), 0.0f);
+    double y1 = 0, y2 = 0, low = 0, high = 0;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        high += 0.02 * (x[i] - high);
+        const double v = std::tanh (drive * (x[i] - high) + 0.2) - std::tanh (0.2);
+        const double boom = 0.0009 * v + 2 * r * std::cos (w) * y1 - r * r * y2; y2 = y1; y1 = boom;
+        low += 0.45 * (v + boom - low);
+        dry[i + 1400] = (float) low;
+    }
+    Mono y = dry; juce::Random rng (3);
+    for (int k = 0; k < 14; ++k) { const auto d = (size_t) (60 + rng.nextInt (1100)); const float g = 0.35f * (rng.nextFloat() * 2 - 1); for (size_t i = d; i < y.size(); ++i) y[i] += g * dry[i - d]; }
+    const float top = peakOf (y);
+    for (auto& v : y) v = 0.5f * v / top + 2e-4f * (rng.nextFloat() - 0.5f);
+    return y;
+}
+static void boomyAmps (const Mono& x, const juce::String& what)
+{
+    for (float drive : { 0.5f, 60.0f, 600.0f })
+    {
+        const auto y = boomyAmp (x, drive);
+        const auto r = analyse (x, y, From::outboard), daw = analyse (x, y, From::daw);
+        check (! problem (r, "Delay") && ! problem (daw, "Delay") && r.repeat < 0.01 && std::abs (r.delay - 1400) < 100, what + ": a boomy amp in a room, driven " + juce::String (drive, 1) + ", is steady: " + say (r));
+        if (drive != 60.0f) continue;
+        auto d = y; d.erase (d.begin() + (long) at (100), d.begin() + (long) at (100) + 512);
+        const auto lost = analyse (x, d, From::outboard);
+        check (problem (lost, "Delay") && lost.find ("Delay")->text.contains ("512 samples"), "and a buffer lost from it is caught, to the sample");
+        const auto drift = analyse (x, resample (y, 1.0e6, 1.0e6 + 20.0), From::outboard);
+        check (problem (drift, "Delay"), "and so are two devices whose clocks differ");
+    }
+}
+
 // needs NAM's own signal, so only with MDAW_TEST_SIGNAL; run it with HOME somewhere temporary
 static void panel (const juce::File& signal, const juce::File& namFile)
 {
@@ -851,6 +887,7 @@ int main()
         auto d = amp (x, 412);
         d.erase (d.begin() + (long) at (90), d.begin() + (long) at (90) + 256);   // the interface dropped a buffer
         check (problem (analyse (x, d, From::outboard), "Delay"), "a dropout in the middle is caught");
+        boomyAmps (x, "the stand-in");
 
         auto k = amp (x, 412), k2 = amp (x, 412, 3.0f);
         std::copy (k2.begin() + (long) at (100), k2.end(), k.begin() + (long) at (100));   // a knob moved
@@ -1045,6 +1082,7 @@ int main()
         const auto v = readWav (juce::File (real), rate);
         std::printf ("fingerprint 0x%s\n", juce::String::toHexString ((juce::int64) TestSignal::fingerprint (v)).toRawUTF8());
         check (! TestSignal::load (juce::File (real)).empty(), "NAM's own test signal is recognised");
+        boomyAmps (v, "NAM's own signal");
         if (const auto cap = juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", {}); cap.isNotEmpty())
         {
             Chain chain; juce::XmlElement n ("Insert"); n.setAttribute ("kind", "NAM"); n.setAttribute ("file", cap);
