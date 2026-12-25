@@ -69,6 +69,7 @@ public:
     ~RidgeCompView() override { setLookAndFeel (nullptr); }
 
     std::function<void()> onPopOut;
+    std::function<void()> onSwap;   // never called: Ridgeline 16 has only this one (the main output's other panel swaps)
     void setPopOutTip (const juce::String& tip) { popB.setTooltip (tip); }
     void setPopOutShown (bool b) { popB.setVisible (b); }
     void mouseDoubleClick (const juce::MouseEvent& e) override
