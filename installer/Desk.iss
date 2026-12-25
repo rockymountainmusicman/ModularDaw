@@ -66,7 +66,7 @@ Type: files; Name: "{commonprograms}\uFx Audio\{#MyApp}.lnk"
 Type: dirifempty; Name: "{commonprograms}\uFx Audio"
 
 [Dirs]
-Name: "{userdocs}\{#MyApp}\Sessions"
+Name: "{userdocs}\Modular DAW\{#MyApp}\Sessions"
 
 [Icons]
 Name: "{commonprograms}\Umberfield Audio\Umberfield Uninstaller"; Filename: "{commonpf64}\Umberfield Audio\Umberfield Uninstaller.exe"; Comment: "Remove Umberfield Audio products"; Flags: uninsneveruninstall

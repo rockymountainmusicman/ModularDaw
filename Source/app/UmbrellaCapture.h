@@ -229,7 +229,7 @@ namespace umbrella
     {
         juce::File folder;
 
-        static juce::File home() { return edition::documents().getChildFile ("TheUmbrella captures"); }
+        static juce::File home() { return edition::documentsFor ("TheUmbrella captures"); }
         juce::File recording() const { return folder.getChildFile ("recording.wav"); }
         juce::File notes() const { return folder.getChildFile ("capture.json"); }
         juce::File notebook() const { return folder.getChildFile ("TheUmbrella.ipynb"); }

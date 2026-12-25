@@ -742,6 +742,7 @@ public:
         if (! juce::ModifierKeys::currentModifiers.isAltDown()) return 0;
         return sampleAt ((float) std::max (x, visibleArea().getX() + kNames));
     }
+    std::function<void (const juce::StringArray&, double beat)> onImportMidi;
     static bool isMidiFile (const juce::String& f) { return f.endsWithIgnoreCase (".mid") || f.endsWithIgnoreCase (".midi"); }
 
     void filesDropped (const juce::StringArray& files, int x, int y) override
@@ -762,6 +763,13 @@ public:
         }
         // audio of any kind: converted to the session's settings by the app, then onto this track and the ones below
         // it (several files), or onto new tracks when dropped below the last one or on the ruler
+        // MIDI dropped anywhere else (a keyboard plugin's "drag to DAW", or a file from the desktop): onto the first
+        // instrument track, at the drop's beat (or bar 1 on the ruler); the app makes an instrument track if there is none
+        {
+            juce::StringArray midi;
+            for (auto& path : files) if (isMidiFile (path)) midi.add (path);
+            if (! midi.isEmpty() && onImportMidi) onImportMidi (midi, y >= kRuler ? snapBeat (beatAt ((float) std::max (x, kNames)), false) : 0.0);
+        }
         juce::StringArray audio;
         for (auto& path : files) if (! isMidiFile (path)) audio.add (path);
         if (audio.isEmpty() || ! onImportAudio) return;

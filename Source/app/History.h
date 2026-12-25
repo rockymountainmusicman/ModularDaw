@@ -48,10 +48,16 @@ public:
             if (busy) lastBusy = t;
             const bool recent = t - lastBusy < 1500;
             if (! recent && t - lastRead < 2000) return;
+            // a read never takes more than about a tenth of the message thread: a heavy session (two desks, big
+            // Workshop or plugin states) is read less often, so clicks and the meters stay quick (Umberto, December 25:
+            // CUT slow with two desks playing)
+            if (t - lastRead < (juce::uint32) (lastCostMs * 10.0)) return;
             lastRead = t;
         }
         refreshTakes();
+        const double r0 = juce::Time::getMillisecondCounterHiRes();
         auto now = state();
+        lastCostMs = juce::Time::getMillisecondCounterHiRes() - r0;
         if (same (*now, *known.extra)) { pendingSince = 0; return; }
         if (last == nullptr || ! same (*now, *last)) { last = now; pendingSince = t; return; }   // still moving
         if (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown() || t - pendingSince < kSettleMs) return;
@@ -107,6 +113,7 @@ private:
     std::shared_ptr<State> last;   // the console at the last tick, while it is moving
     juce::uint32 pendingSince = 0;
     juce::uint32 lastRead = 0, lastBusy = 0;
+    double lastCostMs = 0.0;   // how long the last read of the whole state took
     juce::Point<float> lastMouse;
 
     std::shared_ptr<State> state()

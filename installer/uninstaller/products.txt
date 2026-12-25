@@ -10,12 +10,12 @@ DeepDive|DeepDive|DeepDive|{9B3E6C21-4D7A-4F58-A1C2-7E5D0B8F3A64}|a:uFx/DeepDive
 GateKeeper|GateKeeper|GateKeeper|{5C0E9A27-8B41-4F6D-9E3A-2D7B61F4C8E5}|||
 MagVibe|MagVibe|MagVibe|MagVibe|||
 Impy|Impy|Impy|{89F9E50E-F1DF-4CE1-A470-7310FDB3B368}|||
-ModularDAW|Modular DAW|Modular DAW|{6E2B7C1A-4D3F-4B8E-9A21-5C7D0E3F9B42}|a:uFx Audio/Modular DAW||d:Modular DAW
+ModularDAW|Modular DAW|Modular DAW|{6E2B7C1A-4D3F-4B8E-9A21-5C7D0E3F9B42}|a:uFx Audio/Modular DAW||d:Modular DAW/Sessions;d:Modular DAW/Exports;d:Modular DAW/Performance reports
 OctaveFuzz|Octave Fuzz|Octave Fuzz|{3DEBC310-AEB4-4EE7-98A9-7920B539E698}|||
 Oxyde|Oxyde|Oxyde|{E4B86F20-71C5-4A3D-9E18-5D2C0B7A94F6}|||
 QuietOnTheSet|Quiet On The Set|Quiet On The Set|{DF9F6109-932D-45B5-804F-FF79C3C7BBFD}|||
 RaQ|RaQ|RaQ|{D41B0A6E-52C7-4B19-8E35-71F60C9A2B84}|||
-Ridgeline16|Ridgeline 16|Ridgeline 16|{7C1AE948-6BBC-4CAA-97EE-1AC43875B7FC}|a:uFx Audio/Ridgeline 16||d:Ridgeline 16
+Ridgeline16|Ridgeline 16|Ridgeline 16|{7C1AE948-6BBC-4CAA-97EE-1AC43875B7FC}|a:uFx Audio/Ridgeline 16||d:Ridgeline 16;d:Modular DAW/Ridgeline 16
 SpaceWheel|SpaceWheel|SpaceWheel|{0468A639-5122-4479-AA5A-333F81A2EAB7}|||
 SparkExciter|Spark Exciter|SparkExciter|Spark Exciter|||
 The80s|The80s|The80s|{D4B7206E-91C3-4F8A-B65D-3A0E8C17F924}||a:The80s/memories.xml|
@@ -42,11 +42,25 @@ uFxTuner|The U-Tuner|uFx Tuner|{5C2A7E14-9B3D-4F61-A8E2-1D07C4B95F3A}|a:The U-Tu
 PreAmble|PreAmble|PreAmble|{35C89789-AD7B-4703-AF79-A8CD5A496DA7}|||
 SandPlate|Sand Plate|Sand Plate|{5CC57D4C-C9B4-4E11-BCFD-4172D609258B}|||
 TheCuttingRoom|The Cutting Room|The Cutting Room|{EFEB4D33-20AF-42FE-A6CE-81C885466BBF}|||
-GraphiteE|Graphite E|Graphite E|{1A063DC8-C952-4F36-8F68-85F8BE521B0C}|a:uFx Audio/Graphite E||d:Graphite E
-AlbionA|Albion A|Albion A|{9F5B5F1D-6083-47C2-A9EB-74A689369DE8}|a:uFx Audio/Albion A||d:Albion A
-Northgate12|Northgate 12|Northgate 12|{97D636B0-B178-47FF-AD25-083577B775F3}|a:uFx Audio/Northgate 12||d:Northgate 12
-Marlow73|Marlow 73|Marlow 73|{106A2E3C-799E-4F50-A088-74E570849F80}|a:uFx Audio/Marlow 73||d:Marlow 73
+GraphiteE|Graphite E|Graphite E|{1A063DC8-C952-4F36-8F68-85F8BE521B0C}|a:uFx Audio/Graphite E||d:Graphite E;d:Modular DAW/Graphite E
+AlbionA|Albion A|Albion A|{9F5B5F1D-6083-47C2-A9EB-74A689369DE8}|a:uFx Audio/Albion A||d:Albion A;d:Modular DAW/Albion A
+Northgate12|Northgate 12|Northgate 12|{97D636B0-B178-47FF-AD25-083577B775F3}|a:uFx Audio/Northgate 12||d:Northgate 12;d:Modular DAW/Northgate 12
+Marlow73|Marlow 73|Marlow 73|{106A2E3C-799E-4F50-A088-74E570849F80}|a:uFx Audio/Marlow 73||d:Marlow 73;d:Modular DAW/Marlow 73
 TheBricklayer|The Bricklayer|The Bricklayer|{6E010A51-6F60-4E0B-B356-4B0A07576C33}|||
 TheDirectLine|The Direct Line|The Direct Line|{3F433CF3-D76C-4D4E-BFA4-FEDD08592F92}|||
 TheContraption|The Contraption|The Contraption|{55662621-CFB6-4059-A4C8-3F8B11C21FDE}||d:Umberfield Audio/The Contraption|
 TheUmbrella|TheUmbrella|TheUmbrella|{5F640FAD-BB80-4E70-95F3-0AB63CB58CCE}|a:uFx Audio/TheUmbrella|d:TheUmbrella|
+BurntUmber|Burnt Umber|Burnt Umber|{D30981F6-EC21-427C-94B0-36756204B1DA}|||
+ClassicDartford|Classic Dartford|Classic Dartford|{1FD58FDC-2B0B-4A7D-B9A8-08FC4C2DBB54}|||
+ClassicFullerton|Classic Fullerton|Classic Fullerton|{6FAC08DF-8AFF-4DF6-B19F-683EB050A43A}|||
+ClassicInglewood|Classic Inglewood|Classic Inglewood|{0C211A02-3288-48DC-83CD-14BA41E362D6}|||
+ClassicPetaluma|Classic Petaluma|Classic Petaluma|{8D6AD07B-C03E-44C0-96C6-0864D4FF1725}|||
+GoldenBeast|Golden Beast|Golden Beast|{EB7B0803-7F37-46C9-BB6B-DF278B8217E0}|||
+Peggy|Peggy|Peggy|{FE729CB7-7D84-4A98-813C-43FBE32EB2C2}|||
+TheBulbsTwo|The Bulbs Two|The Bulbs Two|{25A581FE-73B9-49D1-88BC-0274AF0DFDD1}|||
+TheBumblebee|The Bumblebee|The Bumblebee|{C6351EFB-324F-4907-B694-E79FD9F34AF2}|||
+TheUlysses|The Ulysses|The Ulysses|{9070E738-525E-4CDC-AD13-F926A65CB3DD}|||
+TheUsher|The Usher|The Usher|{585EE291-630A-4B61-AFD1-E9B45058C6D3}|||
+GrandMarquee|The Grand Marquee|The Grand Marquee|{B33F5000-CD2D-40A4-89F9-DC59CDBB998B}|||
+PopcornMachine|The Popcorn Machine|The Popcorn Machine|{D560E218-216E-425A-8B26-A38463B77A86}|||
+TheSynthorium|The Synthorium|The Synthorium|{F8D43275-1A9F-49C1-978B-4CC99DBD0E1B}|||

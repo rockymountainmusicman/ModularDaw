@@ -158,7 +158,7 @@ namespace umbrella::ir
         return r;
     }
 
-    inline juce::File home() { return edition::documents().getChildFile ("TheUmbrella IRs"); }
+    inline juce::File home() { return edition::documentsFor ("TheUmbrella IRs"); }
 
     // "Name.wav", and "Name - SM57.wav" for each mic when there are several. Never over an earlier one.
     inline juce::File save (const juce::File& parent, const juce::String& wanted, const Mono& rec, const Mono& sent, bool space, const XRay* x, const std::vector<LayerSetting>& set, juce::String& err)
