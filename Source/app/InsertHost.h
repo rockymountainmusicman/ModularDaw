@@ -282,11 +282,11 @@ public:
 
     void loadInstrument (InstrumentNode& node, const juce::PluginDescription& picked)
     {
-        const auto d = findHere (picked);
+        auto d = findHere (picked);
         if (! vst3find::isThere (d)) { fail ("VST3", missingText (d)); return; }
         juce::String err;
         crashlog::step (d.name + ": creating the instrument (" + d.fileOrIdentifier + ")");
-        auto inst = formats.createPluginInstance (d, node.sampleRate(), node.blockSize(), err);
+        auto inst = createInstance (d, node.sampleRate(), node.blockSize(), err);
         if (inst == nullptr) { fail ("VST3", "Could not load " + d.name + ": " + err); return; }
         auto unit = std::make_shared<Vst3Unit> (std::move (inst), &d);
         setInstrument (node, unit);
@@ -302,6 +302,33 @@ public:
 
     void forget (const InstrumentNode& node) { if (auto u = node.unit()) dropEditors (u.get()); }
 
+    // Makes the plugin. A plugin renamed since it was saved (The King became The Unicycle) has the same file and the same
+    // unique id, but JUCE refuses a description whose name differs: then the file is read again, the plugin is found in
+    // it by its id, the remembered list is brought up to date, and d becomes the new description.
+    std::unique_ptr<juce::AudioPluginInstance> createInstance (juce::PluginDescription& d, double sr, int block, juce::String& err)
+    {
+        auto inst = formats.createPluginInstance (d, sr, block, err);
+        if (inst != nullptr || ! vst3find::isThere (d)) return inst;
+        juce::OwnedArray<juce::PluginDescription> found;
+        for (auto* fmt : formats.getFormats()) fmt->findAllTypesForFile (found, d.fileOrIdentifier);
+        for (auto* f : found)
+        {
+            const bool same = d.uniqueId != 0 ? (f->uniqueId == d.uniqueId || f->deprecatedUid == d.deprecatedUid) : f->name.equalsIgnoreCase (d.name);
+            if (! same || (f->name == d.name && f->manufacturerName == d.manufacturerName)) continue;
+            juce::String err2;
+            if (auto again = formats.createPluginInstance (*f, sr, block, err2))
+            {
+                known.removeType (d); known.addType (*f);
+                dataFolder().createDirectory();
+                if (auto xml = known.createXml()) xml->writeTo (knownFile());
+                d = *f;
+                err.clear();
+                return again;
+            }
+        }
+        return inst;
+    }
+
     // a VST3 plugin from a session's <Insert kind="VST3"> element
     std::shared_ptr<Vst3Unit> makeVst3 (const juce::XmlElement& x, double sr, int block, juce::String& err)
     {
@@ -310,7 +337,7 @@ public:
         // moved since (for example into the uFx Audio folder), or the session comes from another computer: find it here
         juce::VST3PluginFormat vst3;
         d = vst3find::resolve (d, known.getTypes(), vst3, [&] { return vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false); });
-        auto inst = formats.createPluginInstance (d, sr, block, err);
+        auto inst = createInstance (d, sr, block, err);
         if (inst == nullptr) { err = d.name + " (VST3): " + err; return nullptr; }
         juce::MemoryBlock state;
         if (state.fromBase64Encoding (x.getStringAttribute ("state"))) inst->setStateInformation (state.getData(), (int) state.getSize());
@@ -547,7 +574,7 @@ private:
 
     void loadPlugin (InsertRack& rack, int slot, const juce::PluginDescription& picked)
     {
-        const auto d = isWorkshopVst3 (picked) ? picked : findHere (picked);
+        auto d = isWorkshopVst3 (picked) ? picked : findHere (picked);
         if (auto* node = instrumentFor ? instrumentFor (rack) : nullptr; node != nullptr && d.isInstrument)
         {
             loadInstrument (*node, d);   // picked in an instrument track's insert slot: it is meant as the track's instrument
@@ -568,7 +595,7 @@ private:
         if (! vst3find::isThere (d)) { fail ("VST3", missingText (d)); return; }
         juce::String err;
         crashlog::step (d.name + ": creating the plugin (" + d.fileOrIdentifier + ")");
-        auto inst = formats.createPluginInstance (d, rack.sampleRate(), rack.blockSize(), err);
+        auto inst = createInstance (d, rack.sampleRate(), rack.blockSize(), err);
         if (inst == nullptr) { fail ("VST3", "Could not load " + d.name + ": " + err); return; }
         auto unit = std::make_shared<Vst3Unit> (std::move (inst), &d);
         if (unit->isInstrument())
