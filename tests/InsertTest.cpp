@@ -111,6 +111,20 @@ int main()
         CHECK (before->load (junk.getFile()).isNotEmpty() && before->name() == model.getFileNameWithoutExtension(), "a file that is no capture should be refused");
         CHECK (before->load (model).isEmpty() && before->tone[0].load() == 12.0f, "loading a capture from the panel should keep the settings");
         CHECK (play (*before) == b, "and it should play");
+
+        // the light copies: asked for with the panel's switch, saved with the unit, and back to the full capture exactly
+        const auto copies = lightnam::LightLibrary::copy (model, [] (float) { return true; }, 200);
+        CHECK (copies.ok(), "the example capture should be studied");
+        juce::String e;
+        auto light = std::make_shared<NamUnit> (NamUnit::open (model, e), model, copies.toText());
+        CHECK (play (*light) == x && light->lightCopies().isEmpty(), "the full capture should play, and carry no copies, until a copy is chosen");
+        light->version = (float) lightnam::light;
+        const auto l1 = play (*light);
+        CHECK (l1 != x && l1 == play (*light) && light->lightCopies() == copies.toText(), "Light should play its copy, the same each time, and carry it");
+        light->version = (float) lightnam::coded;
+        CHECK (play (*light) != l1, "Coded should be another copy");
+        light->version = (float) lightnam::full;
+        CHECK (play (*light) == x, "back on Full it should be the capture itself");
     }
 
     // swap and clear while processing

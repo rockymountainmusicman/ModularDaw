@@ -14,6 +14,7 @@
 #include "engine/ConsoleModules.h"
 #include "engine/Resampler.h"
 #include "NAM/get_dsp.h"
+#include "nam/LightNam.h"
 #include "nam/NamFace.h"   // The Workshop's effects folder
 
 #include <array>
@@ -294,21 +295,24 @@ private:
 // ----------------------------------------------------------------------------------------------------------------- NAM
 // Its panel is NAM Input's, from The Workshop (nam/NamFace.h): input and output with meters, and a Baxandall EQ (bass,
 // middle, treble) before the amp, after it, or both, each place with its own knobs. Knobs at 0 leave the sound untouched.
+// Version plays the full capture or a light copy of it in our own code (nam/LightNam.h, shared with The Workshop).
 // Another capture can be loaded from the panel: the settings stay, and the audio thread takes it over between blocks.
 struct NamUnit final : InsertUnit
 {
-    NamUnit (std::unique_ptr<nam::DSP> m, juce::File f) : source (std::move (f)) { captures.publish (std::make_shared<Capture> (std::move (m))); }
+    // savedCopies: the light copies a session brought with it (lightCopies), or empty
+    NamUnit (std::unique_ptr<nam::DSP> m, juce::File f, const juce::String& savedCopies = {}) : source (std::move (f))
+    {
+        auto c = std::make_shared<Capture> (std::move (m));
+        versions.loaded (c->model, source, savedCopies);
+        captures.publish (std::move (c));
+    }
 
     // reads a .nam file; nullptr and why not if it can't
     static std::unique_ptr<nam::DSP> open (const juce::File& f, juce::String& err)
     {
         try
         {
-           #if JUCE_WINDOWS
-            auto m = nam::get_dsp (std::filesystem::path (f.getFullPathName().toWideCharPointer()));
-           #else
-            auto m = nam::get_dsp (std::filesystem::path (f.getFullPathName().toStdString()));
-           #endif
+            auto m = lightnam::openCapture (f);
             if (m == nullptr) err = "could not load";
             return m;
         }
@@ -322,6 +326,7 @@ struct NamUnit final : InsertUnit
         std::vector<UnitParam> v = panelParams();
         const float most = (float) baxandall::kMaxDb;
         v.push_back ({ "eqplace", "EQ place", &place, 0, 3, NamControls::eqBoth, 0, {} });
+        v.push_back ({ "version", "Version", &version, 0, 2, lightnam::full, 0, {} });
         const char* keys[] = { "prebass", "premid", "pretreble", "postbass", "postmid", "posttreble" };
         const char* names[] = { "Before: Bass", "Before: Middle", "Before: Treble", "After: Bass", "After: Middle", "After: Treble" };
         for (size_t i = 0; i < tone.size(); ++i) v.push_back ({ keys[i], names[i], &tone[i], -most, most, 0, 0, unittext::db });
@@ -346,6 +351,8 @@ struct NamUnit final : InsertUnit
         auto m = open (f, err);
         if (m == nullptr) return f.getFileName() + ": " + err;
         auto c = std::make_shared<Capture> (std::move (m));
+        versions.loaded (c->model, f);
+        c->model->want ((int) version.load());
         c->prepare (rate, block);
         source = f;
         lat.store (c->latency());
@@ -354,12 +361,14 @@ struct NamUnit final : InsertUnit
         return {};
     }
     void collect() { captures.collect(); }
+    juce::String lightCopies() const { return versions.saved(); }     // for the session; empty on the full capture
     std::function<void()> onLoaded;   // the host: the name and maybe the latency are new
 
     void prepare (double sr, int maxBlock) override
     {
         rate = sr; block = maxBlock;
         captures.collect();
+        captures.published()->model->want ((int) version.load());
         captures.published()->prepare (sr, maxBlock);
         mono.assign ((size_t) maxBlock, 0.0f);
         wet.assign ((size_t) maxBlock, 0.0f);
@@ -372,6 +381,7 @@ struct NamUnit final : InsertUnit
     {
         auto* c = captures.current();
         if (c == nullptr || (size_t) n > mono.size()) return;
+        c->model->want ((int) version.load());
         const float gi = mdaw::dbToGain (inDb.load()), go = mdaw::dbToGain (outDb.load()) * c->normalise;
         for (int i = 0; i < n; ++i) mono[(size_t) i] = 0.5f * (l[i] + r[i]) * gi;
         equalise (preEq, settings (0, NamControls::eqBefore), mono.data(), n);
@@ -395,6 +405,7 @@ struct NamUnit final : InsertUnit
 
     std::atomic<float> place { (float) NamControls::eqBoth };                  // NamControls::EqPlace
     std::array<std::atomic<float>, 6> tone {};                                 // before: bass, middle, treble; after: the same
+    std::atomic<float> version { (float) lightnam::full };                     // lightnam::Version
     std::atomic<bool> levelsFolded { false }, eqFolded { false };              // the panel's sections
     std::atomic<float> inPeak { 0.0f }, outPeak { 0.0f };                      // for the panel's meters
 
@@ -403,7 +414,7 @@ private:
     // is resampled in and out (Resampler.h), which adds a few dozen samples of latency that the graph compensates.
     struct Capture
     {
-        explicit Capture (std::unique_ptr<nam::DSP> m) : model (std::move (m))
+        explicit Capture (std::unique_ptr<nam::DSP> m) : model (std::make_shared<lightnam::VersionedNam> (std::move (m)))
         {
             // captures are levelled to -18 dB so swapping models does not jump in volume
             if (model->HasLoudness()) normalise = mdaw::dbToGain (-18.0f - (float) model->GetLoudness());
@@ -423,7 +434,7 @@ private:
         }
         int latency() const { return bridged ? bridge.latency() : 0; }
 
-        std::unique_ptr<nam::DSP> model;
+        std::shared_ptr<lightnam::VersionedNam> model;
         float normalise = 1.0f;
         bool bridged = false;
         mdaw::RateBridge bridge;
@@ -445,6 +456,7 @@ private:
             if (id == inGain) return &unit.inDb;
             if (id == outGain) return &unit.outDb;
             if (id == NamControls::place) return &unit.place;
+            if (id == NamControls::version) return &unit.version;
             return id >= preBass && id <= postTreble ? &unit.tone[(size_t) (id - preBass)] : nullptr;
         }
         float get (int id) const override
@@ -470,6 +482,8 @@ private:
                                   [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) load (fc.getResult()); });
         }
         void load (const juce::File& f) override { failed = unit.load (f); face->refresh(); }
+        bool hasVersions() const override { return true; }
+        juce::String versionNote() const override { return unit.versions.note(); }
         float takeInPeak() override { unit.collect(); return unit.inPeak.exchange (0.0f); }
         float takeOutPeak() override { return unit.outPeak.exchange (0.0f); }
 
@@ -503,6 +517,7 @@ private:
         if (p > peak.load()) peak = p;
     }
 
+    lightnam::NamVersions versions { [this] { return (int) version.load(); } };
     mdaw::Handoff<Capture> captures;
     juce::File source;
     double rate = 48000.0;

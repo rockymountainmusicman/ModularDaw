@@ -523,6 +523,7 @@ public:
             for (auto& p : const_cast<NamUnit*> (nam)->params()) x->setAttribute ("p_" + p.key, p.value->load());
             x->setAttribute ("levelsFolded", nam->levelsFolded.load());
             x->setAttribute ("eqFolded", nam->eqFolded.load());
+            if (const auto copies = nam->lightCopies(); copies.isNotEmpty()) x->setAttribute ("lightCopies", copies);
         }
         return x;
     }
@@ -571,7 +572,7 @@ public:
                 juce::String err;
                 auto m = NamUnit::open (f, err);
                 if (m == nullptr) return f.getFileName() + " (NAM): " + err;
-                auto nam = std::make_shared<NamUnit> (std::move (m), f);
+                auto nam = std::make_shared<NamUnit> (std::move (m), f, x.getStringAttribute ("lightCopies"));
                 for (auto& p : nam->params())
                     if (x.hasAttribute ("p_" + p.key)) *p.value = (float) x.getDoubleAttribute ("p_" + p.key);
                 nam->levelsFolded = x.getBoolAttribute ("levelsFolded");

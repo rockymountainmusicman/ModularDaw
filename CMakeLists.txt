@@ -62,7 +62,7 @@ target_include_directories(nam_core SYSTEM PUBLIC
     ${neuralampmodelercore_SOURCE_DIR}
     ${neuralampmodelercore_SOURCE_DIR}/Dependencies/eigen
     ${neuralampmodelercore_SOURCE_DIR}/Dependencies/nlohmann)
-target_compile_definitions(nam_core PUBLIC NAM_SAMPLE_FLOAT)
+target_compile_definitions(nam_core PUBLIC NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST)   # the core's own quicker code for A2 captures
 if(MSVC)
     target_compile_options(nam_core PRIVATE /bigobj /O2)
 else()
@@ -74,7 +74,7 @@ endif()
 # Dynamo, RaQ and UltimateFX inserts (Source/app/*Unit.h include them from its effects folder).
 FetchContent_Declare(TheWorkshop
     GIT_REPOSITORY https://github.com/rockymountainmusicman/theworkshop.git
-    GIT_TAG 0e6e288dadd152537daf07162e700167ab43a040)
+    GIT_TAG 4a24ce97b538c118408697b45a56189a77355269)
 FetchContent_GetProperties(TheWorkshop)
 if(NOT theworkshop_POPULATED)
     FetchContent_Populate(TheWorkshop)
