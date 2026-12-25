@@ -126,6 +126,22 @@ namespace umbrella
                 addChildComponent (rows[i]);
             }
 
+            guitarC.addItem ("Test passage", kPassage);
+            const char* group = guitar::pickups().front().group;
+            guitarC.addSeparator();
+            for (size_t i = 0; i < guitar::pickups().size(); ++i)
+            {
+                const auto& p = guitar::pickups()[i];
+                if (juce::String (p.group) != group) { guitarC.addSeparator(); group = p.group; }
+                guitarC.addItem (guitarName (i), kPickup + (int) i);
+            }
+            guitarC.addSeparator();
+            guitarC.addItem ("Your own recording...", kOwn);
+            guitarC.setSelectedId (kPassage, juce::dontSendNotification);
+            guitarC.setTooltip ("What plays: a guitar with these pickups, or a dry recording of yours");
+            guitarC.onChange = [this] { pickGuitar(); };
+            addChildComponent (guitarC);
+
             setFrom (From::outboard);
             setSize (look::kWidth, look::kHeight);
             startTimerHz (15);
@@ -165,6 +181,25 @@ namespace umbrella
             m.input.setSelectedId (input < 0 ? kOff : input + 1, juce::sendNotificationSync);
         }
         const XRay* xray() const { return ray.get(); }
+
+        // the guitar to listen with: kPassage, kPickup + an index of guitar::pickups(), or kOwn, which asks for a file
+        static constexpr int kPassage = 1, kOwn = 2, kPickup = 100;
+        void setGuitar (int id) { guitarC.setSelectedId (id, juce::sendNotificationSync); }
+        void useOwnGuitar (const juce::File& f)
+        {
+            later (Busy::scoring, "Reading " + f.getFileName() + "...", [this, f]
+            {
+                juce::String problem;
+                auto v = std::make_shared<const Mono> (guitar::own (f, problem));
+                return [this, f, v, problem]
+                {
+                    busy = Busy::no;
+                    if (problem.isNotEmpty()) { guitarC.setSelectedId (guitarNow, juce::dontSendNotification); fail (problem); return; }
+                    dry = v; guitarNow = kOwn; ownName = f.getFileNameWithoutExtension();
+                    listenAgain();
+                };
+            });
+        }
 
         enum class Make { nam, cabinet, space };
         void setMake (Make m)
@@ -397,6 +432,7 @@ namespace umbrella
 
             plate.setBounds (middle());
             auto rr = right(); rr.removeFromTop (32);
+            placeGuitar();
             for (auto& row : rows) row.setBounds (rr.removeFromTop (71));
 
             auto r = right();
@@ -429,6 +465,10 @@ namespace umbrella
         Make make = Make::nam;
         std::shared_ptr<const Mono> sweep, sweepWhole;   // what an IR is captured with, and the same as the X-ray counts time
         juce::File irFile;                     // the one just saved
+        std::shared_ptr<const Mono> dry;       // the guitar that plays; null: the test signal's own last passage
+        int guitarNow = kPassage;
+        juce::String ownName;
+        Score passage;                         // the trained .nam on that passage, to go back to
         juce::String hint;                     // what the template says about the cables
         Step step = Step::source;
         Busy busy = Busy::no;
@@ -466,6 +506,7 @@ namespace umbrella
         std::array<Mic, kMics> mics;
         juce::ComboBox sendC;
         look::Plate plate;
+        juce::ComboBox guitarC;
         std::array<look::LayerRow, kMaxLayers> rows;
         juce::Slider sendDb { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
         juce::ToggleButton rights { "Its license lets me capture it" };
@@ -573,7 +614,8 @@ namespace umbrella
                 heading (g, r, "Saved"); r.removeFromTop (34);
                 paragraph (g, r.withTrimmedBottom (88), irFile.getFileName() + "\n\nLoad it in any insert slot with Impulse response (IR), or in anything else that takes an IR: 48 kHz, 24-bit, mono."
                               + (kept.size() > 1 ? "\n\nEach mic has its own IR beside it, in step with the others." : "")
-                              + (signal != nullptr ? "\n\nPress Play to hear a dry guitar, and the same through the IR." : ""));
+                              + "\n\nPress Play to hear a dry guitar, and the same through the IR.");
+                guitarLabel (g);
                 return;
             }
             if (step == Step::listen)
@@ -583,6 +625,7 @@ namespace umbrella
                 g.drawText (juce::String (result.error * 100.0, result.error < 0.1 ? 2 : 1) + "%", r.removeFromTop (56), juce::Justification::centredLeft);
                 paragraph (g, r, juce::String (result.words()) + ". This is how much of the original the capture misses, on playing it never heard in training. Lower is better.\n\n"
                                  "Press Play, then switch between the two while it plays. The console is silent meanwhile.");
+                guitarLabel (g);
                 return;
             }
             heading (g, r, "Checks"); r.removeFromTop (32);
@@ -724,22 +767,97 @@ namespace umbrella
             settings.resize (kept.size());
         }
 
+        // ---- the guitar ----
+        static juce::String guitarName (size_t i) { const auto& p = guitar::pickups()[i]; return juce::String (p.group).upToFirstOccurrenceOf (",", false, false) + ", " + juce::String (p.name).toLowerCase(); }
+
+        void placeGuitar()
+        {
+            if (step == Step::xray) guitarC.setBounds (plate.getRight() - 16 - 212, plate.getY() + 14, 212, 26);
+            else guitarC.setBounds (right().withTrimmedBottom (88).removeFromBottom (30));
+        }
+        void guitarLabel (juce::Graphics& g)
+        {
+            g.setColour (look::soft); g.setFont (look::text (13.5f));
+            g.drawText (guitarNow == kOwn ? "Your own: " + ownName : "Guitar", guitarC.getBounds().translated (0, -19).withHeight (17), juce::Justification::centredLeft, true);
+        }
+
+        // what plays
+        static Mono dryGuitar (const std::shared_ptr<const Mono>& dry, const std::shared_ptr<const Mono>& signal)
+        {
+            if (dry != nullptr) return *dry;
+            if (signal != nullptr) return Mono (signal->begin() + (long) at (181), signal->begin() + (long) at (189));
+            return guitar::play (guitar::pickups().front());
+        }
+
+        void pickGuitar()
+        {
+            const int id = guitarC.getSelectedId();
+            if (busy != Busy::no) { guitarC.setSelectedId (guitarNow, juce::dontSendNotification); return; }
+            if (id == kOwn)
+            {
+                guitarC.setSelectedId (guitarNow, juce::dontSendNotification);   // until there is a file
+                chooser = std::make_unique<juce::FileChooser> ("A dry guitar recording", juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav");
+                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+                { if (fc.getResult() != juce::File()) useOwnGuitar (fc.getResult()); });
+                return;
+            }
+            if (id == kPassage) { dry = nullptr; guitarNow = kPassage; listenAgain(); return; }
+            later (Busy::scoring, "Stringing the guitar...", [this, i = (size_t) (id - kPickup)]
+            {
+                auto v = std::make_shared<const Mono> (guitar::play (guitar::pickups()[i]));
+                return [this, v, i] { busy = Busy::no; dry = v; guitarNow = kPickup + (int) i; listenAgain(); };
+            });
+        }
+
+        // the guitar has changed: through the capture with it, and on playing if it was
+        void listenAgain()
+        {
+            guitarC.setSelectedId (guitarNow, juce::dontSendNotification);
+            if (step == Step::xray) { refresh(); if (io.active()) playMix (0.0); return; }
+            if (step != Step::listen) { refresh(); return; }
+            if (! isIr() && dry == nullptr) { result = passage; refresh(); playOn(); return; }
+            later (Busy::scoring, "Playing the guitar through it...", [this, f = isIr() ? irFile : package.model()]
+            {
+                auto s = std::make_shared<Score> (result);
+                s->original = dryGuitar (dry, signal);
+                juce::String problem;
+                throughCapture (*s, f, problem);
+                return [this, s, problem] { busy = Busy::no; if (problem.isNotEmpty()) { fail (problem); return; } result = *s; refresh(); playOn(); };
+            });
+        }
+        void playOn() { if (io.active()) { const double t = io.seconds(); io.stop(); play (t); } }
+
+        // s.original through an IR or a .nam, equally loud, so it is the tone that is compared
+        void throughCapture (Score& s, const juce::File& f, juce::String& problem) const
+        {
+            if (isIr()) { double rate = 0; s.captured = ir::convolve (s.original, readWav (f, rate)); }
+            else if (auto m = openNam (f, problem))
+            {
+                Mono x (at (0.5), 0.0f);   // a little quiet first, for the model to settle
+                x.insert (x.end(), s.original.begin(), s.original.end());
+                const auto y = through (*m, x);
+                s.captured.assign (y.begin() + (long) at (0.5), y.end());
+            }
+            const float g = (float) (rmsOf (s.original) / std::max (1e-9, rmsOf (s.captured)));
+            for (auto& v : s.captured) v *= g;
+        }
+
         void playMix (double from)
         {
             auto* d = devices.getCurrentAudioDevice();
             if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
             if (stopTape) stopTape();
             const int turn = ++mixing;
-            worker.addJob ([this, turn, from, x = ray, set = settings, guitar = signal, swept = sweep, space = make == Make::space, rate = d->getCurrentSampleRate(), safe = juce::Component::SafePointer<View> (this)]
+            worker.addJob ([this, turn, from, x = ray, set = settings, picked = dry, guitar = signal, swept = sweep, space = make == Make::space, rate = d->getCurrentSampleRate(), safe = juce::Component::SafePointer<View> (this)]
             {
                 if (turn != mixing.load()) return;
                 // the last passage, which every whole capture has; both ways equally loud, so it is the tone that is compared
                 std::shared_ptr<Mono> a, b;
                 if (swept != nullptr)
                 {
-                    const Mono dry (guitar->begin() + (long) at (181), guitar->begin() + (long) at (189));
-                    a = std::make_shared<Mono> (ir::convolve (dry, ir::impulse (mix (*x, set, false), *swept, space).sound));
-                    b = std::make_shared<Mono> (ir::convolve (dry, ir::impulse (mix (*x, set, true), *swept, space).sound));
+                    const Mono plain = dryGuitar (picked, guitar);
+                    a = std::make_shared<Mono> (ir::convolve (plain, ir::impulse (mix (*x, set, false), *swept, space).sound));
+                    b = std::make_shared<Mono> (ir::convolve (plain, ir::impulse (mix (*x, set, true), *swept, space).sound));
                 }
                 else { a = std::make_shared<Mono> (mix (*x, set, false, 181, 189)); b = std::make_shared<Mono> (mix (*x, set, true, 181, 189)); }
                 for (auto* v : { a.get(), b.get() })
@@ -830,14 +948,7 @@ namespace umbrella
                 const auto f = ir::save (ir::home(), name, rec, *sweep, make == Make::space, x.get(), set, err);
                 auto s = std::make_shared<Score>();
                 const auto bands = bandsOf (rec, at (ir::kFrom - ir::kStart), rec.size());
-                if (err.isEmpty() && signal != nullptr)
-                {
-                    double rate = 0;
-                    s->original = Mono (signal->begin() + (long) at (181), signal->begin() + (long) at (189));
-                    s->captured = ir::convolve (s->original, readWav (f, rate));
-                    const float g = (float) (rmsOf (s->original) / std::max (1e-9, rmsOf (s->captured)));   // equally loud
-                    for (auto& v : s->captured) v *= g;
-                }
+                if (err.isEmpty()) { s->original = dryGuitar (dry, signal); throughCapture (*s, f, err); }
                 return [this, f, s, err, bands]
                 {
                     if (err.isNotEmpty()) { fail (err); return; }
@@ -881,7 +992,7 @@ namespace umbrella
             nameE.setEnabled (setup || (free && step == Step::xray));
             const bool seen = ray != nullptr && ray->size() > 0 && step <= Step::xray && (ray->size() > 1 || step == Step::xray);
             plate.setVisible (seen);
-            plate.listen.setVisible (step == Step::xray && signal != nullptr); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
+            plate.listen.setVisible (step == Step::xray); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
             if (seen) drawPlate();
             for (auto& w : rows) w.setEnabled (true);
             fillRows();
@@ -890,7 +1001,12 @@ namespace umbrella
             filesB.setVisible (step >= Step::train);
             const bool heard = step == Step::listen && ! result.original.empty();
             originalB.setVisible (heard); capturedB.setVisible (heard);
-            originalB.setButtonText (isIr() ? "Dry" : "Original"); capturedB.setButtonText (isIr() ? "Through the IR" : "Capture");
+            const bool plain = isIr() || dry != nullptr;
+            originalB.setButtonText (plain ? "Dry" : "Original"); capturedB.setButtonText (isIr() ? "Through the IR" : plain ? "Through it" : "Capture");
+            guitarC.setItemEnabled (kPassage, signal != nullptr);
+            if (free && dry == nullptr) guitarNow = signal != nullptr ? kPassage : kPickup;   // as dryGuitar() has it
+            guitarC.setSelectedId (guitarNow, juce::dontSendNotification);
+            guitarC.setVisible (heard || (step == Step::xray && isIr())); guitarC.setEnabled (free); placeGuitar();
             mainB.setEnabled (true); otherB.setEnabled (free); otherB.setVisible (true);
 
             if (! free) { mainB.setButtonText ("Stop"); mainB.setEnabled (busy != Busy::loading && busy != Busy::scoring && busy != Busy::analysing); otherB.setVisible (false); }
@@ -910,7 +1026,7 @@ namespace umbrella
                 if (step == Step::xray) tellFinding();
                 else if (step == Step::train) message = package.name() + " is captured and saved. Train it, then load the .nam here.";
                 else if (step == Step::listen && isIr()) message = irFile.getFileName() + " is saved in Documents, " + edition::name() + ", TheUmbrella IRs.";
-                else if (step == Step::listen) message = package.name() + ": the capture against the original.";
+                else if (step == Step::listen) message = package.name() + (dry == nullptr ? ": the capture against the original." : ": the guitar dry, and through the capture.");
                 else if (! ready()) message = "First, NAM's test signal: a 27 MB download, once. After that, capturing needs no internet.";
                 else if (step == Step::source)
                     message = from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? "Turn on your interface in Audio settings first."
@@ -1180,9 +1296,10 @@ namespace umbrella
                 return [this, f, sc]
                 {
                     if (sc->problem.isNotEmpty()) { fail (sc->problem); return; }
-                    busy = Busy::no; result = *sc; step = Step::listen;
+                    busy = Busy::no; result = passage = *sc; step = Step::listen;
                     if (f != package.model() && ! f.copyFileTo (package.model())) { fail ("Couldn't copy the .nam into the capture's folder."); return; }
                     refresh();
+                    if (dry != nullptr) listenAgain();
                 };
             });
         }
@@ -1190,13 +1307,17 @@ namespace umbrella
         void togglePlay()
         {
             if (io.active()) { io.stop(); refresh(); return; }
+            play (0.0);
+        }
+        void play (double from)
+        {
             auto* d = devices.getCurrentAudioDevice();
             if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
             if (stopTape) stopTape();
             io.choose (capturedB.getToggleState());
             // both at the same gain, brought to a comfortable level
             const float db = std::min (-1.0f - toDb (std::max (peakOf (result.original), peakOf (result.captured))), -20.0f - toDb (rmsOf (result.original)));
-            io.audition (result.original, result.captured, d->getCurrentSampleRate(), 0, 1, db);
+            io.audition (result.original, result.captured, d->getCurrentSampleRate(), 0, 1, db, from);
             refresh();
         }
 
