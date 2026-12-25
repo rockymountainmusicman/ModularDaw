@@ -15,6 +15,8 @@
 #include "engine/ConsoleModules.h"
 #include "engine/GraphiteE.h"
 #include "engine/RidgeBusComp.h"
+#include "engine/DiodeBusComp.h"
+#include "engine/FetBusComp.h"
 #include "engine/TubeLimiter.h"
 #include "engine/Metronome.h"
 #include "TapeDeck.h"
@@ -101,8 +103,13 @@ struct Console
         for (auto& sec : sections) for (auto& ch : sec.channels) ch.strip->model = model;
         for (auto& b : buses) b.strip->model = model;
         for (auto& t : instruments) t.strip->model = model;
+        diodeComp->fitted = hasDiodeComp (model);
+        fetComp->fitted = hasFetComp (model);
         tubeComp->fitted = hasTubeComp (model);
     }
+    static bool hasFetComp (int m) { return m == mdaw::GraphiteStrip::albionA; }   // Albion A's FET bus limiter
+    // the British desks with the diode-bridge bus compressor across their mix bus (DiodeBusComp.h)
+    static bool hasDiodeComp (int m) { return m == mdaw::GraphiteStrip::marlow73 || m == mdaw::GraphiteStrip::hartwell80; }
     std::array<Outboard, kLunchSlots> lunchbox;
 
     // An instrument track: a VST3 instrument played from MIDI, then a full Graphite E strip, inserts, aux sends and a
@@ -133,6 +140,12 @@ struct Console
     // Ridgeline 16's own bus compressor, right after the Graphite one (each passes the mix untouched when out; each
     // app shows its own, so in practice one of them works)
     std::shared_ptr<mdaw::RidgeBusComp> ridgeComp = std::make_shared<mdaw::RidgeBusComp>();
+    // Marlow 73's and Hartwell 80's diode-bridge bus compressor, between the two (it runs only on those desks)
+    std::shared_ptr<mdaw::DiodeBusComp> diodeComp = std::make_shared<mdaw::DiodeBusComp>();
+    int diodeCompNode = -1;
+    // Albion A's FET bus limiter, after the diode one (it runs only on that desk)
+    std::shared_ptr<mdaw::FetBusComp> fetComp = std::make_shared<mdaw::FetBusComp>();
+    int fetCompNode = -1;
     mdaw::Metronome click;   // the click track: monitors only, never in a bounce (Metronome.h)
     int ridgeCompNode = -1;
     // Cumberland 57's tube limiter: only that desk has it, so on the others it passes the mix untouched whatever its switch says
@@ -164,9 +177,13 @@ struct Console
         masterNode = engine.add (master, "Master");
         g.connect ({ { mixSum, 0 }, { busCompNode, 0 } });
         ridgeCompNode = engine.add (ridgeComp, "Ridgeline bus comp");
+        diodeCompNode = engine.add (diodeComp, "Diode bus comp");
+        g.connect ({ { busCompNode, 0 }, { diodeCompNode, 0 } });
+        fetCompNode = engine.add (fetComp, "FET bus comp");
+        g.connect ({ { diodeCompNode, 0 }, { fetCompNode, 0 } });
         tubeComp->fitted = hasTubeComp (model);
         tubeCompNode = engine.add (tubeComp, "Tube limiter");
-        g.connect ({ { busCompNode, 0 }, { tubeCompNode, 0 } });
+        g.connect ({ { fetCompNode, 0 }, { tubeCompNode, 0 } });
         g.connect ({ { tubeCompNode, 0 }, { ridgeCompNode, 0 } });
         g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
         g.connect ({ { masterNode, 0 }, { engine.outputNode(), 0 } });
@@ -180,6 +197,8 @@ struct Console
             u.pair = bay.addPair ({ "", { u.node, 0 }, { u.node, 0 }, mdaw::Normal::open });
         }
         renumber();
+        diodeComp->fitted = hasDiodeComp (model);
+        fetComp->fitted = hasFetComp (model);
         deck.onRename = [this] (bool midi, int index, const std::string& name) { renameTrack (midi, index, name); };
     }
 

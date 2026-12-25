@@ -719,8 +719,27 @@ an original design in the style of the classic US discrete bus compressors: thre
 100%, one gain for both sides) and **MIX** (dry to wet, for parallel compression). **KNEE** steps hard, medium, soft. **THRUST** tilts what the detector hears: Normal is
 full range; Medium and Loud hear less low end, so the kick and bass stop pumping the mix. **TYPE** is New
 (feed-forward: tight and exact) or Old (feedback: it listens to its own output, smoother and rounder). A VU shows the
-gain reduction; the pop-out key opens it enlarged. It is saved with the session. Modular DAW keeps the Graphite bus
-compressor.
+gain reduction; the pop-out key opens it enlarged. It is saved with the session. In Modular DAW it comes up on the
+Ridgeline 16 desk.
+
+**Each desk's own bus compressor** (December 25). The main output shows the compressor that belongs with the desk in
+use (`Source/app/PeriodCompViews.h`), each an original design in the '30s and '40s look of the house (hammertone
+enamel, a cream meter in a brass bezel, Bakelite knobs):
+- **Graphite E**, **Northgate 12**: the stereo bus compressor above.
+- **Marlow 73** and **Hartwell 80**: a diode-bridge **limiter-compressor** (`Source/engine/DiodeBusComp.h`), in the
+  manner of the British console limiter-compressors of the late '60s and '70s. THRESHOLD, RATIO (1.5 to 6:1),
+  RECOVERY (100 ms to 1.5 s, and two auto settings), LIMIT (a fast limiter after it, +4 to +16, off at the top), GAIN,
+  and **TYPE**: '69 (slower, a soft knee, warmer) or '78 (quicker, firmer, cleaner). Marlow 73 opens on '69, Hartwell 80
+  on '78.
+- **Albion A**: a **F.E.T. limiter** (`Source/engine/FetBusComp.h`): THRESHOLD, RATIO (2, 4, 8, 20), ATTACK (0.05 to
+  8 ms), RELEASE (50 ms to 1.5 s), GAIN, MIX and **COUPLE** (one gain for both sides, or each on its own).
+- **Ridgeline 16**: its own bus compressor above.
+A desk's own one runs only on that desk. A session with the stereo bus compressor in keeps showing and hearing it on
+any desk, so a song mixed with it sounds the same; switch it out and the desk's own one comes up. Sessions from
+before these load with them out.
+
+**Opening screen.** Every desk opens on just the console, the Reel and the main output. The patchbay, the rack and
+the lunchbox stay put away until called (their keys on the transport bar), and keep their places when they are.
 
 ## Session settings
 

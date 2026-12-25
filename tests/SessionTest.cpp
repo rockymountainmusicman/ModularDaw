@@ -2399,6 +2399,80 @@ static void otherSystems (const juce::File& dir)
     CHECK (! vst3find::isThere (vst3find::resolve (other, { *found[0] }, vst3, installed)), "a different plugin is not taken for it");
 }
 
+// the desks' own bus compressors: untouched when out or on another desk, working on their own desk, and kept by a
+// session; a session from before them loads with them out
+static void periodBusComps (const juce::File& dir)
+{
+    using mdaw::StereoBuf;
+    auto run = [] (mdaw::Processor& p, float level, int blocks)
+    {
+        constexpr int n = 256;
+        std::vector<float> il (n), ir (n), ol (n), orr (n);
+        double ph = 0; float peak = 0; bool same = true;
+        p.prepare (48000.0, n);
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int k = 0; k < n; ++k) { il[k] = level * (float) std::sin (ph); ir[k] = il[k] * 0.8f; ph += 0.0523; }
+            StereoBuf in { il.data(), ir.data() }, out { ol.data(), orr.data() };
+            p.process (&in, &out, n);
+            for (int k = 0; k < n; ++k) { same = same && ol[k] == il[k] && orr[k] == ir[k]; if (b == blocks - 1) peak = std::max (peak, std::abs (ol[k])); }
+        }
+        return std::pair<bool, float> { same, peak };
+    };
+    {
+        Console c;   // the default desk carries neither
+        CHECK (! c.diodeComp->fitted && ! c.fetComp->fitted, "neither fitted on the default desk");
+        c.diodeComp->in = true; c.diodeComp->threshDb = -20; c.fetComp->in = true; c.fetComp->threshDb = -20;
+        CHECK (run (*c.diodeComp, 0.9f, 20).first && run (*c.fetComp, 0.9f, 20).first, "in but not fitted: untouched");
+        c.setModel (mdaw::GraphiteStrip::marlow73);
+        CHECK (c.diodeComp->fitted && ! c.fetComp->fitted, "Marlow 73 carries the diode one");
+        c.diodeComp->in = false;
+        CHECK (run (*c.diodeComp, 0.9f, 20).first, "fitted but out: untouched");
+        for (int type : { 0, 1 })
+        {
+            c.diodeComp->in = true; c.diodeComp->type = type;
+            const auto [same, peak] = run (*c.diodeComp, 0.9f, 200);
+            CHECK (! same && peak < 0.5f && peak > 0.05f, "the diode one ('%d) brings a loud mix down (peak %.3f)", type == 0 ? 69 : 78, peak);
+            CHECK (c.diodeComp->grDb.load() > 4.0f, "and its meter shows it (%.1f dB)", c.diodeComp->grDb.load());
+        }
+        c.setModel (mdaw::GraphiteStrip::albionA);
+        CHECK (! c.diodeComp->fitted && c.fetComp->fitted, "Albion A carries the FET one");
+        const auto [same, peak] = run (*c.fetComp, 0.9f, 200);
+        CHECK (! same && peak < 0.5f, "the FET one brings a loud mix down (peak %.3f)", peak);
+        c.fetComp->couple = false;
+        CHECK (std::isfinite (run (*c.fetComp, 0.9f, 50).second), "uncoupled works");
+        c.setModel (mdaw::GraphiteStrip::hartwell80);
+        CHECK (c.diodeComp->fitted, "Hartwell 80 carries the diode one");
+    }
+    InsertHost host;
+    juce::String err;
+    const auto f = dir.getChildFile ("periodcomps").getChildFile ("Session.mdaw");
+    {
+        Console c;
+        c.setModel (mdaw::GraphiteStrip::marlow73);
+        c.diodeComp->in = true; c.diodeComp->type = 1; c.diodeComp->threshDb = -7.5f; c.diodeComp->ratio = 4;
+        c.diodeComp->recovery = 5; c.diodeComp->limitDb = 8.0f; c.diodeComp->makeupDb = 3.0f;
+        c.fetComp->attack = 0; c.fetComp->couple = false; c.fetComp->mix = 0.4f;
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    }
+    {
+        Console c; juce::StringArray warnings;
+        CHECK (session::load (c, host, f, err, warnings), "load: %s", err.toRawUTF8());
+        auto& d = *c.diodeComp;
+        CHECK (c.model == mdaw::GraphiteStrip::marlow73 && d.fitted && d.in && d.type == 1 && d.threshDb == -7.5f && d.ratio == 4
+               && d.recovery == 5 && d.limitDb == 8.0f && d.makeupDb == 3.0f, "the diode one comes back as it was");
+        CHECK (c.fetComp->attack == 0 && ! c.fetComp->couple && std::abs (c.fetComp->mix - 0.4f) < 1e-6f && ! c.fetComp->in, "the FET one too");
+        // the same session as it would have been saved before these compressors: they load out
+        auto xml = juce::parseXML (f);
+        CHECK (xml != nullptr, "the session parses");
+        for (auto* tag : { "DiodeComp", "FetComp" }) if (auto* x = xml->getChildByName (tag)) xml->removeChildElement (x, true);
+        CHECK (xml->writeTo (f), "rewrite");
+        CHECK (session::load (c, host, f, err, warnings), "load the older one: %s", err.toRawUTF8());
+        CHECK (! c.diodeComp->in && c.diodeComp->type == 0 && c.diodeComp->limitDb == mdaw::DiodeBusComp::kLimitOff && ! c.fetComp->in,
+               "an older session has them out, at their defaults");
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -2489,6 +2563,7 @@ int main()
     outboard (dir);
     instruments (dir);
     keysPlayInstruments();
+    periodBusComps (dir);
     midiClips (dir);
     namesAndNoteTools (dir);
     undoRedo (dir, take);

@@ -7,6 +7,7 @@
 #include "PatchbayView.h"
 #include "StripView.h"
 #include "RidgeCompView.h"
+#include "PeriodCompViews.h"
 #include "SessionSettings.h"
 #include "ClickPanel.h"
 #include "InsertHost.h"
@@ -716,6 +717,7 @@ public:
         mainPanel.addAndMakeVisible (*mainMeter);
         busComp = std::make_unique<MainComp> (mainCompEngine());
         busComp->onPopOut = [this] { showBusCompWindow(); };
+        busComp->onSwap = [this] { layoutMainPanel(); };
         busComp->setPopOutTip ("Open the bus compressor enlarged, in a window of its own (or double-click its name)");
         mainPanel.addAndMakeVisible (*busComp);
 
@@ -1023,9 +1025,13 @@ private:
     Console console;
     ConsoleHistory history { console, inserts };   // Ctrl Z for every move on the console (History.h)
     // the main output's bus compressor: each edition has its own (Ridgeline 16's sits right after the Graphite one)
-    using MainComp = std::conditional_t<edition::ridgeline, RidgeCompView, BusCompView>;
-    using MainCompEngine = std::conditional_t<edition::ridgeline, mdaw::RidgeBusComp, mdaw::GraphiteBusComp>;
-    MainCompEngine& mainCompEngine() { return *std::get<std::shared_ptr<MainCompEngine>&> (std::tie (console.ridgeComp, console.busComp)); }
+    // the other editions show the one the desk in use carries: the stereo bus compressor, the diode-bridge one on
+    // Marlow 73 and Hartwell 80, the FET one on Albion A (PeriodCompViews.h)
+    using MainComp = std::conditional_t<edition::ridgeline, RidgeCompView, MasterCompPanel>;
+    using MainCompSource = std::conditional_t<edition::ridgeline, mdaw::RidgeBusComp, Console>;
+    static mdaw::RidgeBusComp& compSource (Console& c, std::true_type) { return *c.ridgeComp; }
+    static Console& compSource (Console& c, std::false_type) { return c; }
+    MainCompSource& mainCompEngine() { return compSource (console, std::bool_constant<edition::ridgeline> {}); }
     std::unique_ptr<MainComp> busComp;
     std::unique_ptr<MainOutMeter> mainMeter;
     std::unique_ptr<MasterInsert> masterInsert;
@@ -1776,7 +1782,7 @@ private:
         if (masterArea.isEmpty()) return;
         {
             // the bus compressor as tall as it likes, but the master fader keeps at least 180 pixels
-            const int want = MainComp::idealHeight (masterArea.getWidth());
+            const int want = busComp->idealHeight (masterArea.getWidth());
             const int h = std::max (190, std::min (want, masterArea.getHeight() - 76 - 180));
             busComp->setBounds (masterArea.removeFromTop (h));
         }
@@ -2021,6 +2027,13 @@ private:
     {
         if (m == console.model) return;
         console.setModel (m);
+        // the diode bus compressor opens as each desk's own: '69 on Marlow 73, '78 on Hartwell 80 (unless it is working)
+        if (! console.diodeComp->in.load())
+        {
+            if (m == mdaw::GraphiteStrip::marlow73) console.diodeComp->type = 0;
+            if (m == mdaw::GraphiteStrip::hartwell80) console.diodeComp->type = 1;
+        }
+        busComp->refresh();
         structureChanged();
         flash ("The console is now the " + graphite::theme (m).name);
     }
@@ -2143,6 +2156,7 @@ private:
         setupGrips();
 
         loadLayout();
+        openClean();
         place (reelModule);
         place (rackModule);
         place (mainModule);
@@ -2288,6 +2302,15 @@ private:
     // layouts saved before version 2 could leave a module a sliver or the main output across a whole row: they start
     // over from the default layout once
     static constexpr int kLayoutVersion = 2;
+    // every desk opens on just the console, the Reel and the main output (Umberto, December 25): the patchbay, the
+    // rack and the lunchbox stay put away until called (their keys on the transport bar, or the Layout menu). The
+    // layout keeps where each one goes when it is called.
+    void openClean()
+    {
+        rackModule.shown = false;
+        bayB.setToggleState (false, juce::dontSendNotification); bayViewport.setVisible (false);
+        fiveB.setToggleState (false, juce::dontSendNotification); if (lunchbox != nullptr) lunchbox->setVisible (false);
+    }
     void loadLayout()
     {
         auto x = juce::XmlDocument::parse (ownLayoutFile());
@@ -2344,8 +2367,8 @@ private:
 
     // ---- layouts: the default one, and one of your own ----
     // Default: Console and Reel share the top row half and half, with the main output standing at the right; the
-    // Patchbay takes half of the bottom row, the 500 lunchbox and the rack a quarter each; transport on top. Every
-    // module comes back into the window.
+    // Patchbay takes half of the bottom row, the 500 lunchbox and the rack a quarter each, all three put away until
+    // called; transport on top. Every module comes back into the window.
     void defaultLayout()
     {
         rows = { std::vector<Mod> { Mod::console, Mod::reel, Mod::mainOut }, std::vector<Mod> { Mod::bay, Mod::lunchbox, Mod::rack } };
@@ -2353,8 +2376,7 @@ private:
         bottomShare = 0.32f;
         transportSlot = 0;
         for (auto* m : allModules()) { m->shown = true; m->docked = true; }
-        bayB.setToggleState (true, juce::dontSendNotification); bayViewport.setVisible (true);
-        fiveB.setToggleState (true, juce::dontSendNotification); if (lunchbox != nullptr) lunchbox->setVisible (kWith500);
+        openClean();   // the patchbay, rack and lunchbox keep their places in the bottom row, put away until called
         if (transportFloating()) dockTransport();
         placeAll();
         flash ("The default layout");
