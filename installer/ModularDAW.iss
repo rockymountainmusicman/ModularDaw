@@ -40,6 +40,8 @@ SetupIconFile=Umberfield.ico
 WizardSmallImageFile=Umberfield-wizard.bmp,Umberfield-wizard-2x.bmp
 ; a copy from the uFx Audio days moves to the Umberfield Audio folder (see [InstallDelete])
 UsePreviousAppDir=no
+; the desktop shortcut box is ticked on every install, so an earlier untick or a shortcut that went missing never keeps it away
+UsePreviousTasks=no
 
 [Tasks]
 Name: "desktopicon"; Description: "Put a Modular DAW shortcut on the desktop"; GroupDescription: "Shortcuts:"
