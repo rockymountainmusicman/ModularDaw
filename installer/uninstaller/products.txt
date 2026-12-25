@@ -5,7 +5,7 @@
 #   library    presets, rigs, NAMs and IRs: the user chooses to keep them, save them in a zip, or remove them
 #   sessions   the same choice, asked separately
 # "a:" is the app data folder (Windows AppData\Roaming, Mac ~/Library, Linux ~/.config) and "d:" is Documents.
-# New product: add its line here and raise the number in version.txt, so the newest list wins on the user's computer.
+# New product: add its line here and raise the number in version.txt, so the newest list wins on the user's computer. Always start from the shared copy in the project files: a list with a higher number but fewer products replaces the full one.
 DeepDive|DeepDive|DeepDive|{9B3E6C21-4D7A-4F58-A1C2-7E5D0B8F3A64}|a:uFx/DeepDive||
 GateKeeper|GateKeeper|GateKeeper|{5C0E9A27-8B41-4F6D-9E3A-2D7B61F4C8E5}|||
 MagVibe|MagVibe|MagVibe|MagVibe|||
@@ -64,3 +64,4 @@ TheUsher|The Usher|The Usher|{585EE291-630A-4B61-AFD1-E9B45058C6D3}|||
 GrandMarquee|The Grand Marquee|The Grand Marquee|{B33F5000-CD2D-40A4-89F9-DC59CDBB998B}|||
 PopcornMachine|The Popcorn Machine|The Popcorn Machine|{D560E218-216E-425A-8B26-A38463B77A86}|||
 TheSynthorium|The Synthorium|The Synthorium|{F8D43275-1A9F-49C1-978B-4CC99DBD0E1B}|||
+Cabby|Cabby|Cabby|{EF84171F-59E2-475A-88F1-BCDF7891C2BA}|||
