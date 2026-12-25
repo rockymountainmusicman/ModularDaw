@@ -915,9 +915,11 @@ private:
         {
             if (node < 0) return;
             for (auto& b : buses) g.disconnect ({ node, 0 }, { b.sumNode, 0 });
+            bool wired = false;
             for (int k = 0; k < (int) buses.size() && k < 8; ++k)
-                if ((route >> k) & 1u && rack->keyBus.load() != k) g.connect ({ { node, 0 }, { buses[(size_t) k].sumNode, 0 } });
-            const auto want = (route & kOffMix) != 0 && (route & 0xffu) != 0 ? mdaw::Normal::open : mdaw::Normal::normalled;
+                if ((route >> k) & 1u && rack->keyBus.load() != k && g.connect ({ { node, 0 }, { buses[(size_t) k].sumNode, 0 } })) wired = true;
+            // off the mix only while a group really carries it, so a track is never lost
+            const auto want = (route & kOffMix) != 0 && wired ? mdaw::Normal::open : mdaw::Normal::normalled;
             if (outPair >= 0 && bay.pair (outPair).normal != want) { bay.pair (outPair).normal = want; normals = true; }
         };
         for (auto& s : sections) for (auto& c : s.channels) one (c.node, c.outPair, c.route, c.rack.get());
