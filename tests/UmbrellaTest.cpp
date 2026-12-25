@@ -249,9 +249,9 @@ static void panel (const juce::File& signal, const juce::File& namFile)
             press (v, "Check"); check (press (v, "Set to 48 kHz") || button (v, "Go on anyway") != nullptr, "or to change it");
             if (devices.getCurrentAudioDevice()->getCurrentSampleRate() != 48000.0) v.setRate();   // built as Modular DAW, it leaves the rate to Settings
             check (devices.getCurrentAudioDevice()->getCurrentSampleRate() == 48000.0 && waitFor (v, "Check", 5) && ! router.io.active(), "or it sets the interface to 48 kHz, and waits for Check");
-            auto* amp = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice()); amp->gain = 0.5f;
+            auto* amp = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice()); amp->gain = 1.5f;
             v.setMake (View::Make::cabinet); at441(); press (v, "Check");
-            check (waitFor (v, "Capture", 30), "an IR's check just starts");
+            check (waitFor (v, "Capture", 30), "an IR's check just starts"); picture (v, "1c an IR at 44.1 kHz");
             if (auto* d = dynamic_cast<PretendDevice*> (devices.getCurrentAudioDevice())) d->gain = 40.0f;
             v.setMake (View::Make::nam);
             devices.setAudioDeviceSetup ([&] { auto s = devices.getAudioDeviceSetup(); s.sampleRate = 48000; return s; }(), true); runFor (200);
