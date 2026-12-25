@@ -73,7 +73,7 @@ public:
         g.drawText (edition::name(), head.removeFromLeft (head.getWidth() * 2 / 3), juce::Justification::bottomLeft);
         g.setFont (juce::Font (juce::FontOptions (15.0f)));
         g.setColour (ink.withAlpha (0.7f));
-        g.drawText ("by uFx Audio", head, juce::Justification::bottomRight);
+        g.drawText ("by Umberfield Audio", head, juce::Justification::bottomRight);
         r.removeFromTop (10);
         g.setColour (juce::Colour (0xffd8d3c9));
         g.fillRect (r.removeFromTop (1));

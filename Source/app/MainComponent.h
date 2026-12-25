@@ -56,6 +56,29 @@ namespace freezeui
     }
 }
 
+// the interface's inputs, for every track's input menu: names, which are turned on, and turning one on. Set by the app
+// that has the interface; a linked app desk gets 16 from its host, named by number.
+namespace deviceinputs
+{
+    inline std::function<juce::StringArray()>& names() { static std::function<juce::StringArray()> f; return f; }
+    inline std::function<juce::BigInteger()>& active() { static std::function<juce::BigInteger()> f; return f; }
+    inline std::function<void (int)>& enable() { static std::function<void (int)> f; return f; }
+    inline juce::StringArray list()
+    {
+        auto n = names() ? names()() : juce::StringArray();
+        if (n.isEmpty()) for (int i = 0; i < 16; ++i) n.add ("Input " + juce::String (i + 1));
+        while (n.size() > Console::kDeviceInputs) n.remove (n.size() - 1);
+        return n;
+    }
+    inline bool isOn (int i) { return ! active() || ! names() || names()().isEmpty() || active()()[i]; }   // no interface: nothing to turn on
+    // "In 3" or "In 1+2", short enough for the strip
+    inline juce::String shortText (std::pair<int, int> in)
+    {
+        if (in.first < 0) return "No in";
+        return "In " + juce::String (in.first + 1) + (in.second >= 0 ? "+" + juce::String (in.second + 1) : juce::String());
+    }
+}
+
 class SectionView final : public juce::Component
 {
 public:
@@ -90,6 +113,8 @@ public:
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
             strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { trackMenu ((int) k, anchor); };
             strips.back()->setTitleTooltip ("Click to copy this track's settings, paste them here, or freeze the track");
+            strips.back()->setInput ([this, k] { return deviceinputs::shortText (console.inputsOf (firstChannel() + (int) k)); },
+                                     [this, k] (juce::Component& anchor) { inputMenu ((int) k, anchor); });
             strips.back()->setScribble ([this, k]
             {
                 if ((size_t) section >= console.sections.size() || k >= console.sections[(size_t) section].channels.size()) return juce::String();
@@ -134,6 +159,46 @@ private:
 
     // the copied track settings, shared by every section
     static std::unique_ptr<juce::XmlElement>& clipboard() { static std::unique_ptr<juce::XmlElement> c; return c; }
+
+    // every input of the interface for track k: one on its own, or two summed into the track
+    void inputMenu (int k, juce::Component& anchor)
+    {
+        const int index = firstChannel() + k;
+        const auto now = console.inputsOf (index);
+        const auto names = deviceinputs::list();
+        auto label = [&names] (int i)
+        {
+            return juce::String (i + 1) + "   " + names[i] + (deviceinputs::isOn (i) ? juce::String() : juce::String ("   (off: picking it turns it on)"));
+        };
+        juce::PopupMenu m, pairs, plus;
+        m.addSectionHeader ("Track " + juce::String (index + 1) + " input");
+        for (int i = 0; i < names.size(); ++i)
+            m.addItem (label (i), true, now.first == i && now.second < 0, [this, index, i] { pickInput (index, i, -1); });
+        for (int i = 0; i + 1 < names.size(); i += 2)
+            pairs.addItem (juce::String (i + 1) + " + " + juce::String (i + 2) + "   " + names[i] + " + " + names[i + 1], true,
+                           now.first == i && now.second == i + 1, [this, index, i] { pickInput (index, i, i + 1); });
+        if (now.first >= 0)
+            for (int i = 0; i < names.size(); ++i)
+                if (i != now.first)
+                    plus.addItem (label (i), true, now.second == i, [this, index, a = now.first, i] { pickInput (index, a, i); });
+        m.addSeparator();
+        m.addSubMenu ("A pair, summed into this track (stereo to mono)", pairs);
+        m.addSubMenu ("Add a second input to In " + juce::String (now.first + 1), plus, now.first >= 0);
+        m.addSeparator();
+        m.addItem ("Its own number (In " + juce::String (index + 1) + ")", true, console.sections[(size_t) section].channels[(size_t) k].inA == -1 && console.sections[(size_t) section].channels[(size_t) k].inB < 0,
+                   [this, index] { pickInput (index, -1, -1); });
+        m.addItem ("No input", true, now.first < 0, [this, index] { pickInput (index, -2, -1); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
+    }
+
+    void pickInput (int index, int a, int b)
+    {
+        for (int i : { a, b })
+            if (i >= 0 && ! deviceinputs::isOn (i) && deviceinputs::enable()) deviceinputs::enable() (i);
+        console.setInput (index, a, b);
+        for (auto& st : strips) st->refreshInput();
+        perf::monitor().event (0, "track " + juce::String (index + 1) + " input: " + deviceinputs::shortText (console.inputsOf (index)));
+    }
 
     void trackMenu (int k, juce::Component& anchor)
     {
@@ -695,7 +760,7 @@ public:
         });
         for (auto* b : { &settings, &addSection }) addAndMakeVisible (*b);
         for (auto* l : { &status, &brand }) { l->setColour (juce::Label::textColourId, juce::Colour (0xffb8bec6)); addAndMakeVisible (*l); }
-        brand.setText (juce::String (edition::name()) + "  by uFx Audio", juce::dontSendNotification);
+        brand.setText (juce::String (edition::name()) + "  by Umberfield Audio", juce::dontSendNotification);
         brand.setFont (juce::FontOptions (16.0f, juce::Font::bold));
 
         patchbay = std::make_unique<PatchbayView> (console);
@@ -714,6 +779,17 @@ public:
             deviceManager.addAudioCallback (this);
             enableMidiInputs();
             deviceManager.addMidiInputDeviceCallback ({}, this);   // every enabled MIDI input plays the instrument tracks
+            deviceinputs::names() = [this] { auto* d = deviceManager.getCurrentAudioDevice(); return d != nullptr ? d->getInputChannelNames() : juce::StringArray(); };
+            deviceinputs::active() = [this] { auto* d = deviceManager.getCurrentAudioDevice(); return d != nullptr ? d->getActiveInputChannels() : juce::BigInteger(); };
+            deviceinputs::enable() = [this] (int i)
+            {
+                auto setup = deviceManager.getAudioDeviceSetup();
+                setup.useDefaultInputChannels = false;
+                setup.inputChannels.setBit (i);
+                const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+                if (err.isNotEmpty()) info ("Input", "Could not turn on input " + juce::String (i + 1) + ": " + err);
+                else saveDeviceState();
+            };
         }
         // linked desks: a desk plays through its host's interface and transport (Link.h)
         desksB.setTooltip (deskMode() ? "This is a linked desk: it plays on its host's transport, into the host's mix"
@@ -783,6 +859,7 @@ public:
         {
             saveDeviceState();
             saveLayout();
+            deviceinputs::names() = nullptr; deviceinputs::active() = nullptr; deviceinputs::enable() = nullptr;
         }
         if (linkHost == nullptr)
         {
@@ -3612,6 +3689,104 @@ private:
     }
 
     void audioDeviceStopped() override {}
+    void audioDeviceError (const juce::String& message) override
+    {
+        const juce::SpinLock::ScopedLockType sl (deviceErrorLock);
+        deviceError = message;
+    }
+
+    // ---- the interface going away (unplugged, powered off, its driver reset) ----
+    // The timer watches that the interface keeps calling. When it stops, the tape stops where it was and the take so far
+    // is kept, the screen says which interface was lost, and it offers to reconnect; it reconnects by itself once the
+    // interface is back in the driver's list.
+    juce::SpinLock deviceErrorLock;
+    juce::String deviceError;
+    juce::String goodName, goodType;
+    juce::AudioDeviceManager::AudioDeviceSetup goodSetup;
+    uint64_t lastCallbacks = 0;
+    juce::uint32 callbacksAt = 0, lastRetry = 0;
+    bool deviceLost = false;
+
+    void deviceWatch()
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        if (render != nullptr || probing || juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0) { callbacksAt = now; return; }
+        auto* dev = deviceManager.getCurrentAudioDevice();
+        const auto cb = callbacks.load();
+        if (cb != lastCallbacks)
+        {
+            lastCallbacks = cb; callbacksAt = now;
+            if (dev != nullptr && (dev->getName() != goodName || midiScan % 60 == 0))
+            {
+                goodName = dev->getName(); goodType = dev->getTypeName(); goodSetup = deviceManager.getAudioDeviceSetup();
+            }
+            if (deviceLost)
+            {
+                deviceLost = false;
+                perf::monitor().event (0, "interface back: " + goodName);
+                flash ("The interface is back: " + goodName);
+            }
+            return;
+        }
+        if (deviceLost) { if (now - lastRetry > 3000) { lastRetry = now; reconnectDevice (false); } return; }
+        if (goodName.isEmpty()) return;
+        if (dev == nullptr || ! dev->isPlaying() || now - callbacksAt > 1500) deviceGone();
+    }
+
+    void deviceGone()
+    {
+        deviceLost = true;
+        lastRetry = juce::Time::getMillisecondCounter();
+        juce::String why;
+        { const juce::SpinLock::ScopedLockType sl (deviceErrorLock); why = std::exchange (deviceError, {}); }
+        const bool wasRecording = console.deck.isRecording();
+        int armed = 0;
+        for (auto& sec : console.sections) for (auto& ch : sec.channels) if (ch.tape->armed.load()) ++armed;
+        console.click.cancelCountIn();
+        if (console.deck.isRolling() || wasRecording) console.deck.stop();   // closes the take: what reached the disk stays
+        for (auto& d : deskList)
+            if (d != nullptr && d->main != nullptr) { d->main->hostState = Transport::stopped; d->main->hostCounting = false; }
+        updateTransport();
+        perf::monitor().event (0, "INTERFACE LOST: " + goodName + (why.isNotEmpty() ? " (" + why + ")" : juce::String()) + (wasRecording ? ", while recording" : ""));
+        statusNote = "Interface lost: " + goodName + ". Reconnect it: it comes back by itself, or use Settings.";
+        noteUntil = juce::Time::getMillisecondCounter() + 3600000u;
+        juce::String msg;
+        msg << "The audio interface \"" << goodName << "\" stopped answering. It was unplugged, lost power, or its driver reset"
+            << (why.isNotEmpty() ? " (the driver said: " + why + ")" : juce::String()) << ".\n\n";
+        if (wasRecording)
+            msg << "Recording stopped there. The take up to that moment is kept on the reel" << (armed > 0 ? " (" + juce::String (armed) + (armed == 1 ? " track)" : " tracks)") : juce::String())
+                << ". Save the session before trying again.\n\n";
+        msg << "Plug it back in (a StudioLive may need to be switched off and on). It reconnects by itself as soon as the driver sees it again, or press Reconnect.";
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Interface lost: " + goodName, msg, "Reconnect", "Later", nullptr,
+            juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this)] (int r)
+            {
+                if (safe != nullptr && r == 1) safe->reconnectDevice (true);
+            }));
+    }
+
+    // opens the lost interface again with its last settings; loud: say so when it is not there yet
+    void reconnectDevice (bool loud)
+    {
+        juce::AudioIODeviceType* type = nullptr;
+        for (auto* t : deviceManager.getAvailableDeviceTypes()) if (t->getTypeName() == goodType) type = t;
+        bool listed = false;
+        if (type != nullptr)
+        {
+            type->scanForDevices();
+            listed = type->getDeviceNames (false).contains (goodName) || type->getDeviceNames (true).contains (goodName);
+        }
+        juce::String err = "the driver does not list it yet";
+        if (listed)
+        {
+            if (deviceManager.getCurrentAudioDeviceType() != goodType) deviceManager.setCurrentAudioDeviceType (goodType, false);
+            err = deviceManager.setAudioDeviceSetup (goodSetup, true);
+            perf::monitor().event (0, "reconnecting " + goodName + (err.isEmpty() ? ": opened" : ": " + err));
+            if (err.isEmpty()) { callbacksAt = juce::Time::getMillisecondCounter(); return; }   // the watch says it is back once it calls
+        }
+        if (loud)
+            info ("Interface lost", "Could not open \"" + goodName + "\" yet: " + err + ".\n\nCheck its cable and power, then press Reconnect again from "
+                  "the message, or pick it in Settings. This keeps trying by itself every few seconds.");
+    }
 
     // when the last tick ran, to see the gaps a busy message thread leaves
     double lastTickAt = 0;
@@ -3654,6 +3829,7 @@ private:
         if (deskMode()) linkDeskTick();
         else
         {
+            deviceWatch();
             if (midiScan % 15 == 0) console.deck.recordLatency = roundTrip() + console.engine.latency();
             if (desksOn.load()) linkHostTick();
         }

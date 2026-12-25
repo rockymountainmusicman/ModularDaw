@@ -134,7 +134,7 @@ public:
         g.setColour (copper); g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
         g.drawText ("Modular DAW System Check", head, juce::Justification::centredLeft);
         g.setColour (dim); g.setFont (juce::FontOptions (12.0f));
-        g.drawText ("uFx Audio", head, juce::Justification::centredRight);
+        g.drawText ("Umberfield Audio", head, juce::Justification::centredRight);
         r.removeFromTop (6);
         auto box = r.removeFromTop (128).toFloat();
         g.setColour (panel); g.fillRoundedRectangle (box, 8);

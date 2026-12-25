@@ -25,6 +25,24 @@
 
 #include <map>
 
+// a track's input: one device input, or two summed into the mono track (a stereo source, or two mics on one part)
+struct InputPick final : mdaw::Processor
+{
+    std::atomic<bool> pair { false };
+    int numInputs() const override { return 2; }
+    void process (const mdaw::StereoBuf* in, mdaw::StereoBuf* out, int n) override
+    {
+        if (! pair.load())
+            for (int i = 0; i < n; ++i) { out[0].l[i] = in[0].l[i]; out[0].r[i] = in[0].r[i]; }
+        else
+            for (int i = 0; i < n; ++i)
+            {   // -3 dB each, so a stereo source summed to mono stays near its level
+                out[0].l[i] = 0.70710678f * (in[0].l[i] + in[1].l[i]);
+                out[0].r[i] = 0.70710678f * (in[0].r[i] + in[1].r[i]);
+            }
+    }
+};
+
 struct Console
 {
     static constexpr int kDeviceInputs = 64;
@@ -38,6 +56,9 @@ struct Console
         std::shared_ptr<TapeTrack> tape;
         std::shared_ptr<mdaw::SendNode> sends;       // aux sends 1-4, to aux buses 1-4
         std::shared_ptr<FreezePlayer> freeze;         // plays the track's render in place of its strip and inserts when frozen
+        std::shared_ptr<InputPick> pick;              // the device input(s) the In jack carries
+        int inA = -1, inB = -1;                       // inA: device input (0-based), -1 = the channel's own number, -2 = none; inB: summed with it
+        int wiredA = -3, wiredB = -3, pickNode = -1;
         std::string label;                            // the name given on the reel; empty = "<section> n"
         int node = -1, stripNode = -1, rackNode = -1, tapeNode = -1, sendNode = -1, freezeNode = -1, inPair = -1, tapePair = -1, insPair = -1, outPair = -1;
     };
@@ -275,7 +296,9 @@ struct Console
             engine.graph().connect ({ { ch.freezeNode, 0 }, { ch.node, 0 } });
             engine.graph().connect ({ { ch.freezeNode, 0 }, { ch.sendNode, 0 } });   // pre-fader
             engine.graph().connect ({ { ch.node, 1 }, { ch.sendNode, 1 } });       // post-fader (also when SENDS ONLY)
-            ch.inPair = bay.addPair ({ "", { -1, 0 }, { ch.tapeNode, 0 }, mdaw::Normal::normalled });
+            ch.pick = std::make_shared<InputPick>();
+            ch.pickNode = engine.add (ch.pick, "Input");
+            ch.inPair = bay.addPair ({ "", { ch.pickNode, 0 }, { ch.tapeNode, 0 }, mdaw::Normal::normalled });
             ch.tapePair = bay.addPair ({ "", { ch.tapeNode, 0 }, { ch.stripNode, 0 }, mdaw::Normal::normalled });
             ch.insPair = bay.addPair ({ "", { ch.stripNode, 0 }, { ch.rackNode, 0 }, mdaw::Normal::normalled });
             ch.outPair = bay.addPair ({ "", { ch.node, 0 }, { mixSum, 0 }, mdaw::Normal::normalled });
@@ -329,6 +352,44 @@ struct Console
 
     void commit() { recountSolos(); updateMonitoring(); engine.commit(); }
 
+    // ---- each track's input ----
+    // the device input a channel at `position` (0-based, across sections) takes: its own number unless one was picked
+    static int inputA (const Channel& c, int position) { return c.inA == -1 ? position : c.inA; }
+
+    // wires the channel's input picker to the chosen device input(s); only what changed is rewired
+    void wireInput (Channel& c, int position)
+    {
+        int a = inputA (c, position), b = c.inB;
+        if (a < 0 || a >= kDeviceInputs) { a = -2; b = -2; }
+        if (b < 0 || b >= kDeviceInputs || b == a) b = -2;
+        if (a == c.wiredA && b == c.wiredB) return;
+        auto& g = engine.graph();
+        if (c.wiredA >= 0) g.disconnect ({ engine.inputNode(), c.wiredA }, { c.pickNode, 0 });
+        if (c.wiredB >= 0) g.disconnect ({ engine.inputNode(), c.wiredB }, { c.pickNode, 1 });
+        if (a >= 0) g.connect ({ { engine.inputNode(), a }, { c.pickNode, 0 } });
+        if (b >= 0) g.connect ({ { engine.inputNode(), b }, { c.pickNode, 1 } });
+        c.pick->pair = b >= 0;
+        c.wiredA = a; c.wiredB = b;
+    }
+
+    // message thread: picks channel `index`'s input (a: device input or -1 its own number or -2 none; b: a second one
+    // summed with it, or -1)
+    void setInput (int index, int a, int b)
+    {
+        int n = 0;
+        for (auto& s : sections)
+            for (auto& c : s.channels)
+                if (n++ == index) { c.inA = a; c.inB = b; wireInput (c, index); commit(); return; }
+    }
+
+    // the device input(s) channel `index` takes now: first, second (-2 if none)
+    std::pair<int, int> inputsOf (int index) const
+    {
+        int n = 0;
+        for (auto& s : sections) for (auto& c : s.channels) if (n++ == index) return { c.wiredA, c.wiredB };
+        return { -2, -2 };
+    }
+
     // ---- input monitoring ----
     // A device input is heard only when its track is armed (through the console) or on DIR (direct monitoring). DIR
     // takes the input straight from the interface to the monitor outs in the audio callback, before the console: no
@@ -339,20 +400,21 @@ struct Console
     // message thread (after patching, and from the window's timer): which device input each tape track hears
     void updateMonitoring()
     {
-        std::map<int, int> inputOfPair;   // a channel's In pair -> the device input it carries
-        int n = 0;
-        for (auto& s : sections) for (auto& c : s.channels) inputOfPair[c.inPair] = n++;
+        std::map<int, std::pair<int, int>> inputOfPair;   // a channel's In pair -> the device input(s) it carries
+        for (auto& s : sections) for (auto& c : s.channels) inputOfPair[c.inPair] = { c.wiredA, c.wiredB };
         std::array<bool, kDeviceInputs> on {};
         for (auto& s : sections)
             for (auto& c : s.channels)
             {
-                int src = bay.normalActive (c.inPair) ? inputOfPair[c.inPair] : -1;
+                std::pair<int, int> src { -1, -1 };
+                if (bay.normalActive (c.inPair)) src = inputOfPair[c.inPair];
                 for (auto& cord : bay.cords())
                     if (cord.to.kind == mdaw::Jack::bottom && cord.to.index == c.inPair
                         && cord.from.kind == mdaw::Jack::top && inputOfPair.count (cord.from.index) > 0)
                         src = inputOfPair[cord.from.index];
-                c.tape->liveInput = src >= 0;
-                if (src >= 0 && src < kDeviceInputs && c.tape->direct.load()) on[(size_t) src] = true;
+                c.tape->liveInput = src.first >= 0;
+                for (int d : { src.first, src.second })
+                    if (d >= 0 && d < kDeviceInputs && c.tape->direct.load()) on[(size_t) d] = true;
             }
         for (int k = 0; k < kDeviceInputs; ++k) directIn[(size_t) k] = on[(size_t) k];
     }
@@ -728,6 +790,7 @@ private:
         engine.graph().remove (ch.rackNode);
         engine.graph().remove (ch.sendNode);
         engine.graph().remove (ch.tapeNode);
+        engine.graph().remove (ch.pickNode);
         engine.graph().remove (ch.freezeNode);
         bay.dropDeadCords();
     }
@@ -763,7 +826,8 @@ private:
             for (size_t k = 0; k < s.channels.size(); ++k, ++n)
             {
                 auto& in = bay.pair (s.channels[k].inPair);
-                in.source = { engine.inputNode(), n };
+                in.source = { s.channels[k].pickNode, 0 };
+                wireInput (s.channels[k], n);
                 in.label = "In " + std::to_string (n + 1);
                 bay.pair (s.channels[k].tapePair).label = "Tape " + std::to_string (n + 1);
                 bay.pair (s.channels[k].insPair).label = "Ins " + std::to_string (n + 1);

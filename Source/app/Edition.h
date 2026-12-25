@@ -15,7 +15,7 @@ namespace edition
 
     // the app's own name, as on its window, folders and messages
     inline const char* name()      { return ridgeline ? "Ridgeline 16" : "Modular DAW"; }
-    inline juce::String title()    { return juce::String (name()) + " by uFx Audio"; }
+    inline juce::String title()    { return juce::String (name()) + " by Umberfield Audio"; }
 
     // settings, layout, crash logs and plugin lists: each app keeps its own, so the two can be installed side by side
     inline juce::File dataFolder()

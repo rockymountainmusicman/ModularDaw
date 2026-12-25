@@ -1,4 +1,4 @@
-; Modular DAW by uFx Audio: the Windows installer (Inno Setup 6).
+; Modular DAW by Umberfield Audio: the Windows installer (Inno Setup 6).
 ; The GitHub build makes Setup.exe from this; to make it by hand after a Release build:
 ;   iscc /DMyVersion=0.1.0 /DDist=..\dist installer\ModularDAW.iss
 ; Before installing, it runs the System Check: a performance test of this computer with suggested Windows settings,
@@ -20,8 +20,8 @@ AppId={{6E2B7C1A-4D3F-4B8E-9A21-5C7D0E3F9B42}
 AppName={#MyApp}
 AppVersion={#MyVersion}
 AppVerName={#MyApp} {#MyVersion}
-AppPublisher=uFx Audio
-DefaultDirName={autopf}\uFx Audio\{#MyApp}
+AppPublisher=Umberfield Audio
+DefaultDirName={autopf}\Umberfield Audio\{#MyApp}
 DefaultGroupName={#MyApp}
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
@@ -36,8 +36,8 @@ WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyExe}
 UninstallDisplayName={#MyApp}
 MinVersion=10.0
-SetupIconFile=uFx.ico
-WizardSmallImageFile=uFx-wizard.bmp,uFx-wizard-2x.bmp
+SetupIconFile=umberfield.ico
+WizardSmallImageFile=umberfield-wizard.bmp,umberfield-wizard-2x.bmp
 
 [Tasks]
 Name: "desktopicon"; Description: "Put a Modular DAW shortcut on the desktop"; GroupDescription: "Shortcuts:"

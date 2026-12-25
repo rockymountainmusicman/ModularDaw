@@ -126,7 +126,7 @@ private:
         g.drawText ("MODULAR DAW", r, juce::Justification::centred, false);
         g.setFont (juce::FontOptions (big * 0.22f));
         g.setColour (juce::Colour (0x22ffffff));
-        g.drawText ("by uFx Audio", r.translated (0, (int) (big * 1.0f)).withHeight ((int) (big * 0.4f)), juce::Justification::centred, false);
+        g.drawText ("by Umberfield Audio", r.translated (0, (int) (big * 1.0f)).withHeight ((int) (big * 0.4f)), juce::Justification::centred, false);
     }
 };
 

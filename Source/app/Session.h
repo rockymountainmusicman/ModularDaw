@@ -168,6 +168,8 @@ namespace session
             {
                 auto* cx = sx->createNewChildElement ("Channel");
                 if (! ch.label.empty()) cx->setAttribute ("name", juce::String (ch.label));
+                if (ch.inA != -1) cx->setAttribute ("input", ch.inA);
+                if (ch.inB >= 0) cx->setAttribute ("input2", ch.inB);
                 if (ch.freeze->frozen()) cx->setAttribute ("frozen", path (ch.freeze->file));
                 ch.strip->visit (Writer { *cx->createNewChildElement ("Strip") });
                 writeFader (ch, *cx);
@@ -412,6 +414,9 @@ namespace session
                 if (k >= (int) sec.channels.size()) break;
                 auto& ch = sec.channels[(size_t) k++];
                 ch.label = cx->getStringAttribute ("name").toStdString();
+                ch.inA = cx->getIntAttribute ("input", -1);
+                ch.inB = cx->getIntAttribute ("input2", -1);
+                c.wireInput (ch, channelIndex);
                 if (build && cx->hasAttribute ("frozen")) frozen.push_back ({ { Console::FreezeRef::channel, channelIndex }, portable::find (dir, cx->getStringAttribute ("frozen")) });
                 ++channelIndex;
                 readStrip (ch, *cx);

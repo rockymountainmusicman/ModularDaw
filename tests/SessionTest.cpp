@@ -200,6 +200,51 @@ static void songClock()
 }
 
 // masking tape on an aux bus and an instrument: the names written on them come back with the session
+// each track's input: any single device input, or two summed (-3 dB each); kept with the session
+static void trackInputs (const juce::File& dir)
+{
+    constexpr int N = 256;
+    Console c;
+    c.engine.prepare (48000.0, N);
+    std::vector<std::vector<float>> ins (Console::kDeviceInputs, std::vector<float> (N, 0.0f));
+    std::fill (ins[2].begin(), ins[2].end(), 0.25f);   // device input 3
+    std::fill (ins[3].begin(), ins[3].end(), 0.5f);    // device input 4
+    std::vector<const float*> in; for (auto& v : ins) in.push_back (v.data());
+    std::vector<float> l (N), r (N); float* out[] = { l.data(), r.data() };
+    auto& ch = c.sections[0].channels[0];
+    ch.tape->armed = true; ch.tape->direct = true; ch.dsp->faderDb = -90.0f;
+    auto level = [&]
+    {
+        c.commit();
+        for (int k = 0; k < 40; ++k) { std::fill (l.begin(), l.end(), 0.0f); std::fill (r.begin(), r.end(), 0.0f);
+                                       c.directMonitor (in.data(), (int) in.size(), out, 2, N, 48000.0); }
+        return l[N - 1];
+    };
+    CHECK (std::abs (level()) < 1e-6f, "track 1 takes input 1 by default (silent here)");
+    c.setInput (0, 2, -1);
+    CHECK (c.inputsOf (0).first == 2 && std::abs (level() - 0.25f) < 1e-6f, "track 1 on input 3 (%g)", l[N - 1]);
+    c.setInput (0, 2, 3);
+    CHECK (c.inputsOf (0) == std::make_pair (2, 3) && std::abs (level() - 0.75f) < 1e-6f, "DIR hears both inputs of the pair (%g)", l[N - 1]);
+    // through the console: the strip's input picker sums them at -3 dB each
+    ch.dsp->faderDb = 0.0f; ch.tape->direct = false;
+    c.commit();
+    auto* pick = ch.pick.get();
+    mdaw::StereoBuf a, b, o; std::vector<float> al (8, 0.25f), bl (8, 0.5f), ol (8), orr (8);
+    a = { al.data(), al.data() }; b = { bl.data(), bl.data() }; o = { ol.data(), orr.data() };
+    mdaw::StereoBuf both[] = { a, b };
+    pick->process (both, &o, 8);
+    CHECK (std::abs (ol[0] - 0.70710678f * 0.75f) < 1e-6f, "the pair is summed at -3 dB each (%g)", ol[0]);
+    InsertHost host; juce::String err;
+    const auto f = dir.getChildFile ("inputs").getChildFile ("Session.mdaw");
+    CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+    Console d; juce::StringArray warnings;
+    CHECK (session::load (d, host, f, err, warnings), "load: %s", err.toRawUTF8());
+    CHECK (d.inputsOf (0) == std::make_pair (2, 3), "the pair is back after loading (%d %d)", d.inputsOf (0).first, d.inputsOf (0).second);
+    CHECK (d.inputsOf (1).first == 1 && d.inputsOf (1).second < 0, "track 2 still on its own input 2");
+    d.setInput (1, -2, -1);
+    CHECK (d.inputsOf (1).first < 0, "no input");
+}
+
 static void tapeLabels (const juce::File& dir)
 {
     InsertHost host;
@@ -2354,6 +2399,7 @@ int main()
     raqInsert (dir);
     ultimateInsert (dir);
     tapeLabels (dir);
+    trackInputs (dir);
     clickTrack();
     inputMonitoring();
     linkedDesks();

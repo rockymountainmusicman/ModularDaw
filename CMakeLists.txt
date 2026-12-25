@@ -107,7 +107,7 @@ endif()
 juce_add_binary_data(MdawAssets
     HEADER_NAME MdawAssets.h
     NAMESPACE MdawAssets
-    SOURCES Resources/splash-mdaw.jpg Resources/splash-ufx.jpg Resources/splash-ridgeline.jpg)
+    SOURCES Resources/splash-mdaw.jpg Resources/splash-ridgeline.jpg)
 
 set(MDAW_APP_SOURCES
     Source/app/Main.cpp
@@ -169,7 +169,7 @@ function(mdaw_add_app target product bundle edition icon_dir)
     endif()
     juce_add_gui_app(${target}
         PRODUCT_NAME "${product}"
-        COMPANY_NAME "uFx Audio"
+        COMPANY_NAME "Umberfield Audio"
         BUNDLE_ID ${bundle}
         MICROPHONE_PERMISSION_ENABLED TRUE   # the Mac asks once; without this it records silence
         MICROPHONE_PERMISSION_TEXT "${product} needs your audio inputs to record."
@@ -212,7 +212,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/icon-small.png")
 endif()
 
 # System Check: measures the computer and suggests Windows settings for audio (the installer runs it first)
-juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAME "uFx Audio" BUNDLE_ID com.ufxaudio.systemcheck
+juce_add_gui_app(SystemCheck PRODUCT_NAME "Modular DAW System Check" COMPANY_NAME "Umberfield Audio" BUNDLE_ID com.ufxaudio.systemcheck
     VERSION ${PROJECT_VERSION} ${MDAW_ICON_ARGS})
 
 # JUCE has just made an .ico or .icns from the PNGs. Use the hand-drawn ones instead: they have a simpler drawing for the

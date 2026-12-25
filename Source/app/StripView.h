@@ -431,6 +431,20 @@ public:
         resized();
     }
 
+    // the track's input, by the number at the top: what it shows, and its click (a menu of every input)
+    void setInput (std::function<juce::String()> text, std::function<void (juce::Component&)> click)
+    {
+        inputText = std::move (text);
+        inputB.onClick = [this, click = std::move (click)] { click (inputB); };
+        inputB.setTooltip ("This track's input: click for any input of the interface, or two summed into this track");
+        inputB.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2d31));
+        inputB.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffe9d9a8));
+        refreshInput();
+        addAndMakeVisible (inputB);
+        resized();
+    }
+    void refreshInput() { if (inputText) { const auto t = inputText(); if (t != inputB.getButtonText()) inputB.setButtonText (t); } }
+
     void setTitleTooltip (const juce::String& t) { title.setTooltip (t); }
     void setTitleColour (juce::Colour c) { title.setColour (juce::Label::textColourId, c); }
 
@@ -812,7 +826,13 @@ private:
             row (2);
         };
 
-        put (title, row (18));
+        if (inputText)
+        {   // the number on the left, the input on the right
+            auto t = row (18);
+            put (title, t.removeFromLeft (24));
+            put (inputB, t.reduced (0, 1));
+        }
+        else put (title, row (18));
         if (place) vuArea = {};
         if (model == mdaw::GraphiteStrip::ridgeline16) { auto v = row (30).reduced (2, 0); if (place) vuArea = v; row (3); }
 
@@ -988,6 +1008,8 @@ private:
     mdaw::SendNode* sends;
     std::atomic<bool> dummy { false };
     juce::Label title;
+    juce::TextButton inputB;
+    std::function<juce::String()> inputText;
     ScribbleTape scribble;
     bool hasTape = false;
     std::vector<std::unique_ptr<graphite::Knob>> knobs;
