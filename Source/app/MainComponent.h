@@ -811,6 +811,13 @@ public:
         };
         loupeB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a2c));
         addAndMakeVisible (loupeB);
+        // the helpful notes (Umberto, December 23): every control's note pops up when you point at it; on until turned off
+        notesB.setClickingTogglesState (true);
+        notesB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a2c));
+        notesB.setTooltip ("Helpful notes: point at any control and a short note says what it does. Click to turn them off once you know your way around");
+        notesB.onClick = [this] { setNotes (notesB.getToggleState()); };
+        addAndMakeVisible (notesB);
+        setNotes (! notesOffFile().existsAsFile());
         layoutB.setTooltip ("Put the modules back in the default layout, or save the way they are now as your own and go back to it");
         layoutB.onClick = [this] { layoutMenu(); };
         addAndMakeVisible (layoutB);
@@ -1024,6 +1031,8 @@ public:
         loupeB.setBounds (head.removeFromLeft (72));
         head.removeFromLeft (4);
         layoutB.setBounds (head.removeFromLeft (64));
+        head.removeFromLeft (4);
+        notesB.setBounds (head.removeFromLeft (60));
         head.removeFromLeft (12);
         desktopB.setBounds (head.removeFromRight (110));
         head.removeFromRight (4);
@@ -4314,6 +4323,17 @@ private:
     // whole-window zoom, 70% to 200%, remembered between runs
     float zoom = 1.0f;
     juce::TextButton zoomOut { "A-" }, zoomIn { "A+" }, loupeB { "Loupe" }, layoutB { "Layout" };
+    juce::TextButton notesB { "Notes" };
+    std::unique_ptr<juce::TooltipWindow> notes;
+    static juce::File notesOffFile() { return stateFile().getSiblingFile ("notes-off"); }
+    void setNotes (bool on)
+    {
+        notesB.setToggleState (on, juce::dontSendNotification);
+        if (on && notes == nullptr) notes = std::make_unique<juce::TooltipWindow> (nullptr, 700);
+        if (! on) notes.reset();
+        if (on) notesOffFile().deleteFile();
+        else { notesOffFile().getParentDirectory().createDirectory(); notesOffFile().replaceWithText ("off"); }
+    }
     Loupe loupe;
     juce::Label zoomLabel;
 
