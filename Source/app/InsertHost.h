@@ -239,6 +239,7 @@ public:
                 replace (rack, slot, u);
                 openWindow (u);
             });
+        m.addSubMenu ("By signal flow  (preamps first, master last)", flowMenu (rack, slot, types));
         m.addItem ("VST3 plugin...", [this, &rack, slot] { chooseVst3 (rack, slot); });
         m.addItem ("Rescan plugins (new, moved, missing), then pick one", [this, &rack, slot] { rescanThen ([this, &rack, slot] { chooseVst3 (rack, slot); }); });
         if (recent.getNumItems() > 0) m.addSubMenu ("Recent VST3 plugins", recent);
@@ -274,6 +275,86 @@ public:
             m.addSubMenu ("500 modules", five);
         }
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor));
+    }
+
+    // The plugins by where they sit in a signal chain (Umberto, December 23), the order agreed on the call: preamps
+    // first, then noise cleanup and gate, drive pedals, amp preamps, power tubes, cabs, EQ, compression, modulation,
+    // delay and reverb, tape, master. Our own come first in each stage, other makers' VST3s under them. A VST3 is placed
+    // by the category it reports, or its name.
+    static constexpr int kStages = 14;
+    static const char* stageName (int i)
+    {
+        static const char* n[kStages] = { "DI and mic preamps", "Noise cleanup and gate", "Drive pedals", "Amp preamps and NAM captures",
+                                          "Power tubes", "Cabs and impulse responses", "EQ", "Compression", "Modulation",
+                                          "Delay and reverb", "Tape", "Master", "Utilities", "Others" };
+        return n[std::clamp (i, 0, kStages - 1)];
+    }
+    static bool ours (const juce::PluginDescription& d)
+    {
+        return d.manufacturerName.containsIgnoreCase ("Umberfield") || d.manufacturerName.containsIgnoreCase ("uFx");
+    }
+    static int stageOf (const juce::PluginDescription& d)
+    {
+        const auto n = d.name.toLowerCase(), c = d.category.toLowerCase();
+        auto has = [] (const juce::String& s, std::initializer_list<const char*> ws) { for (auto* w : ws) if (s.contains (w)) return true; return false; };
+        if (has (n, { "quiet on the set", "denois", "noise", "gate" }) || has (c, { "restoration" })) return 1;
+        if (has (n, { "preamp", "pre amp", "mic pre", " di", "preamble", "channel strip" })) return 0;
+        if (has (n, { "bulbs", "power amp", "power tube" })) return 4;
+        if (has (n, { "cabby", "cab", "impulse", "ir loader" })) return 5;
+        if (has (n, { "amp", "nam" })) return 3;
+        if (has (n, { "drive", "fuzz", "distortion", "overdrive", "boost" }) || has (c, { "distortion" })) return 2;
+        if (has (n, { "tape", "reel" })) return 10;
+        if (has (c, { "mastering" }) || has (n, { "master", "maximiz", "loudness" })) return 11;
+        if (has (c, { "eq" }) || has (c, { "filter" }) || has (n, { "eq" })) return 6;
+        if (has (c, { "dynamics" }) || has (n, { "comp", "limit", "dynamo" })) return 7;
+        if (has (c, { "modulation" }) || has (n, { "chorus", "flang", "phase", "trem", "vibrato", "rotary" })) return 8;
+        if (has (c, { "delay", "reverb", "spatial" }) || has (n, { "delay", "echo", "verb", "room", "hall", "plate", "spring" })) return 9;
+        if (has (c, { "analyzer", "tools", "utility" })) return 12;
+        return 13;
+    }
+    juce::PopupMenu flowMenu (InsertRack& rack, int slot, const juce::Array<juce::PluginDescription>& types)
+    {
+        std::array<juce::PopupMenu, kStages> stage;
+        auto built = [this, &rack, slot] (juce::PopupMenu& to, const juce::String& label, const char* kind, bool open)
+        {
+            to.addItem (label, [this, &rack, slot, k = juce::String (kind), open]
+            {
+                auto u = makeUtility (k);
+                replace (rack, slot, u);
+                if (open) openWindow (u);
+            });
+        };
+        if (kWith500) built (stage[0], "Ironline Pre (500 module)", "IronlinePre", false);
+        built (stage[1], "TheDynamo (its gate and expanders)", "Dynamo", true);
+        stage[3].addItem ("NAM capture...", [this, &rack, slot] { chooseFile (rack, slot, "nam"); });
+        stage[5].addItem ("Impulse response (IR)...", [this, &rack, slot] { chooseFile (rack, slot, "ir"); });
+        built (stage[6], "RaQ (12 outboard EQs)", "RaQ", true);
+        if (kWith500) built (stage[6], "Quad EQ (500 module)", "QuadEQ", false);
+        built (stage[7], "TheDynamo (23 compressors and limiters)", "Dynamo", true);
+        if (kWith500) built (stage[7], "Cascade Comp (500 module)", "CascadeComp", false);
+        built (stage[8], "UltimateFX (chorus, pitch, enhancer)", "UltimateFX", true);
+        built (stage[9], "UltimateFX (reverbs and delays)", "UltimateFX", true);
+        built (stage[12], "Tone generator", "Tone", false);
+        built (stage[12], "Phase / align", "Align", false);
+        // our VST3s, then a line, then everyone else's
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            std::array<bool, kStages> lined {};
+            for (int i = 0; i < types.size(); ++i)
+            {
+                const auto& d = types.getReference (i);
+                if (d.isInstrument || ours (d) != (pass == 0)) continue;
+                const int k = stageOf (d);
+                if (pass == 1 && ! lined[(size_t) k] && stage[(size_t) k].getNumItems() > 0) { stage[(size_t) k].addSeparator(); lined[(size_t) k] = true; }
+                stage[(size_t) k].addItem (d.name + "  (" + d.manufacturerName + ")", [this, &rack, slot, d] { loadPlugin (rack, slot, d); });
+            }
+        }
+        juce::PopupMenu m;
+        int n = 0;
+        for (int k = 0; k < kStages; ++k)
+            if (stage[(size_t) k].getNumItems() > 0) m.addSubMenu (juce::String (++n) + ".  " + stageName (k), stage[(size_t) k]);
+        if (types.isEmpty()) { m.addSeparator(); m.addItem ("(your VST3 plugins join these once they are scanned)", false, false, [] {}); }
+        return m;
     }
 
     // ---- instrument tracks ----

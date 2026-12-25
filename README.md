@@ -491,7 +491,10 @@ desk has it, pan centred, fader and trim at 0 dB, sends down. Plugins and cords 
 
 In an insert's menu, **Open** comes first (Open The Workshop, or the plugin's name). On a bypassed insert it turns it on
 as it opens. In a new session The Workshop waits in every slot one switched off, so it costs nothing until you open it.
-A plugin that won't load says why if it gave a reason, and what usually causes it.
+A plugin that won't load says why if it gave a reason, and what usually causes it. **By signal flow** in the same menu lists the plugins
+in the order of a signal chain: DI and mic preamps, noise cleanup and gate, drive pedals, amp preamps and NAM captures,
+power tubes, cabs and IRs, EQ, compression, modulation, delay and reverb, tape, master and utilities. Our own come first
+in each, and other makers' VST3s under a line, placed by the category they report or their name.
 
 A take that was trimmed so it starts or ends in the middle of its recording, with no fade there, gets 3 ms of fade at
 that edge, so it doesn't click (in playback and bounces). Pieces of a split that still meet carry straight on.
