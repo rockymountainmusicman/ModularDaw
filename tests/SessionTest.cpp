@@ -1063,6 +1063,7 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
             for (int k : { BounceFormat::wav16, BounceFormat::aiff24, BounceFormat::flac24, BounceFormat::mp3 })
             {
                 BounceFormat bf; bf.kind = k;
+                if (k == BounceFormat::mp3) bf.tags = { "The Band", "Song Title", "Swing", "1941", "big band" };
                 MixBounce fb (c, 24000, 72000, 0.0, dir.getChildFile (juce::String ("Bounces/area") + BounceFormat::extension (k)), bf);
                 juce::String e;
                 CHECK (fb.start (e) && fb.run() && fb.finish (e), "%s bounce: %s", BounceFormat::name (k), e.toRawUTF8());
@@ -1077,6 +1078,14 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
                 {
                     const auto bytes = fb.output().getSize();
                     CHECK (bytes > 30000 && bytes < 90000 && ! fb.output().getSiblingFile ("area (for mp3).wav").exists(), "MP3 at about 320 kbps (%lld bytes), the WAV it came from cleared away", (long long) bytes);
+                    juce::MemoryBlock mb; fb.output().loadFileAsData (mb);
+                    const juce::String artist16 = juce::String (juce::CharPointer_UTF16 ((const juce::CharPointer_UTF16::CharType*) u"The Band"));
+                    juce::MemoryOutputStream want; for (auto p = artist16.toUTF16(); *p != 0; ++p) want.writeShort ((short) *p);
+                    const bool hasTag = mb.getSize() > 10 && std::memcmp (mb.getData(), "ID3", 3) == 0;
+                    bool hasArtist = false;
+                    for (size_t i = 0; hasTag && i + want.getDataSize() < std::min<size_t> (mb.getSize(), 400); ++i)
+                        hasArtist = hasArtist || std::memcmp ((const char*) mb.getData() + i, want.getData(), want.getDataSize()) == 0;
+                    CHECK (hasTag && hasArtist, "MP3 details: an ID3 tag with the artist at the front");
                 }
             }
         }

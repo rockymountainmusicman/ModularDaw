@@ -11,7 +11,54 @@ extern "C"
 
 namespace mp3
 {
-    inline bool encode (const juce::File& wavIn, const juce::File& mp3Out, int kbps, juce::String& err)
+    // the details box (Umberto, December 23): what music players show for the song
+    struct Tags
+    {
+        juce::String artist, title, genre, year, style;
+        bool empty() const { return artist.isEmpty() && title.isEmpty() && genre.isEmpty() && year.isEmpty() && style.isEmpty(); }
+    };
+
+    // an ID3v2.3 tag for the front of the file: artist (TPE1), title (TIT2), genre (TCON), year (TYER) and the style
+    // as the comment (COMM), the text in UTF-16 so any name comes through
+    inline juce::MemoryBlock id3 (const Tags& t)
+    {
+        juce::MemoryOutputStream frames;
+        auto utf16 = [] (juce::MemoryOutputStream& o, const juce::String& s)
+        {
+            o.writeByte ((char) 0xff); o.writeByte ((char) 0xfe);   // little-endian BOM
+            for (auto p = s.toUTF16(); *p != 0; ++p) o.writeShort ((short) *p);
+        };
+        auto frame = [&] (const char* id, const juce::MemoryBlock& body)
+        {
+            frames.write (id, 4);
+            frames.writeIntBigEndian ((int) body.getSize());
+            frames.writeShort (0);
+            frames.write (body.getData(), body.getSize());
+        };
+        auto text = [&] (const char* id, const juce::String& v)
+        {
+            if (v.trim().isEmpty()) return;
+            juce::MemoryOutputStream b; b.writeByte (1); utf16 (b, v.trim());
+            frame (id, b.getMemoryBlock());
+        };
+        text ("TPE1", t.artist); text ("TIT2", t.title); text ("TCON", t.genre); text ("TYER", t.year);
+        if (t.style.trim().isNotEmpty())
+        {
+            juce::MemoryOutputStream b; b.writeByte (1); b.write ("eng", 3);
+            utf16 (b, {}); b.writeShort (0);                  // an empty description, ended
+            utf16 (b, "Style: " + t.style.trim());
+            frame ("COMM", b.getMemoryBlock());
+        }
+        juce::MemoryOutputStream tag;
+        if (frames.getDataSize() == 0) return {};
+        tag.write ("ID3", 3); tag.writeByte (3); tag.writeByte (0); tag.writeByte (0);
+        const auto n = (uint32_t) frames.getDataSize();
+        for (int sh : { 21, 14, 7, 0 }) tag.writeByte ((char) ((n >> sh) & 0x7f));   // size, 7 bits a byte
+        tag.write (frames.getData(), frames.getDataSize());
+        return tag.getMemoryBlock();
+    }
+
+    inline bool encode (const juce::File& wavIn, const juce::File& mp3Out, int kbps, juce::String& err, const Tags& tags = {})
     {
         juce::AudioFormatManager fm; fm.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (wavIn));
@@ -32,6 +79,7 @@ namespace mp3
         juce::FileOutputStream out (mp3Out);
         if (! out.openedOk()) { shine_close (enc); err = "Could not write " + mp3Out.getFullPathName(); return false; }
         out.setPosition (0); out.truncate();
+        if (! tags.empty()) { const auto t = id3 (tags); out.write (t.getData(), t.getSize()); }
 
         const int frame = shine_samples_per_pass (enc);
         const double ratio = inRate / (double) outRate;

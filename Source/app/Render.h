@@ -162,6 +162,7 @@ struct BounceFormat
     double rate = 0;         // 0: the session's rate; else 44100, 48000, 88200, 96000
     int channels = stereo;
     int mp3Kbps = 320;
+    mp3::Tags tags;          // MP3 only: the details players show (not kept in toString: a new bounce asks again)
 
     bool isWav() const { return kind == wav24 || kind == wav16; }
     // what the file can hold: AIFF and FLAC have no float, MP3 has no bit depth and runs at 44.1 or 48 kHz
@@ -427,7 +428,7 @@ private:
         if (mp3)
             for (size_t k = 0; k < outs.size(); ++k)
             {
-                const bool ok = mp3::encode (outs[k], finals[k], format.mp3Kbps, err);
+                const bool ok = mp3::encode (outs[k], finals[k], format.mp3Kbps, err, format.tags);
                 outs[k].deleteFile();
                 if (! ok) return false;
             }

@@ -528,7 +528,15 @@ struct Console
     // empty: a placeholder that passes the sound through and costs nothing until its window is opened (WorkshopUnit.h)
     void ensureWorkshops()
     {
-        auto fill = [] (InsertRack& r) { if (r.units()[0] == nullptr) r.set (0, makeUtility ("Workshop")); };
+        // it waits switched off (Umberto, December 23: a new session starts clean, and The Workshop runs only when
+        // someone turns it on); Open in the slot's menu turns it on. A bypassed unit costs nothing.
+        auto fill = [] (InsertRack& r)
+        {
+            if (r.units()[0] != nullptr) return;
+            auto u = makeUtility ("Workshop");
+            if (u != nullptr) u->bypassed = true;
+            r.set (0, u);
+        };
         for (auto& s : sections) for (auto& ch : s.channels) fill (*ch.rack);
         for (auto& t : instruments) fill (*t.rack);
         for (auto& b : buses) fill (*b.rack);

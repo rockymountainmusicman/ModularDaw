@@ -3376,6 +3376,8 @@ private:
         if (console.deck.isRolling()) { juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Bounce", "Stop the tape first."); return; }
         if (bounceWindow != nullptr) { bounceWindow->toFront (true); return; }
         BounceDialog::Choice c; c.area = lastBounceArea; c.tail = bounceTail; c.format = bounceFormat;
+        if (c.format.tags.title.isEmpty()) c.format.tags.title = bounceFolder().getParentDirectory().getFileName();   // the song's name
+        if (c.format.tags.year.isEmpty()) c.format.tags.year = juce::String (juce::Time::getCurrentTime().getYear());
         auto* d = new BounceDialog (c, console.deck.transport.hasArea(), console.deck.transport.sampleRate.load(), [this] (bool area) { return bounceCheck (area); });
         d->onBounce = [this] (const BounceDialog::Choice& ch)
         {

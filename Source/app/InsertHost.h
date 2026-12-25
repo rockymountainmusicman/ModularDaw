@@ -170,6 +170,26 @@ public:
         return d.name + " is no longer at " + d.fileOrIdentifier + ", and no file of that name is in the VST3 folders. "
                "Reinstall it, or pick its .vst3 file again with VST3 plugin... (Browse).";
     }
+    // why a plugin didn't load, in words (Umberto, December 25: Quiet on the Set wouldn't load and nothing said why).
+    // The reason from the plugin's file, if it gave one, then what the file is and what usually causes it.
+    juce::String whyNot (const juce::PluginDescription& d, const juce::String& err)
+    {
+        juce::String t = "Could not load " + d.name + ".\n\n";
+        t << (err.trim().isNotEmpty() ? "The reason given: " + err.trim() : juce::String ("The plugin gave no reason.")) << "\n\n";
+        t << "Its file: " << d.fileOrIdentifier << "\n";
+        juce::OwnedArray<juce::PluginDescription> found;
+        for (auto* fmt : formats.getFormats()) fmt->findAllTypesForFile (found, d.fileOrIdentifier);
+        if (found.isEmpty())
+            t << "\nThe file is there, but it would not open at all. That usually means it is for another kind of computer "
+                 "(32-bit, or a Mac or Linux build), a part it needs is missing (reinstalling it often brings that back), "
+                 "or the install did not finish.";
+        else
+            t << "\nThe file opens and holds " << found[0]->name << ", but the plugin stopped while starting. That usually "
+                 "means it is waiting for its licence or activation, it refuses a second copy, or it needs reinstalling.";
+        t << "\n\nAfter reinstalling it, pick it again with VST3 plugin... in an insert's menu.";
+        return t;
+    }
+
     // The Workshop as a VST3 (from an old list or session): the built-in one is the same thing, so that is used instead
     static bool isWorkshopVst3 (const juce::PluginDescription& d) { return d.name.equalsIgnoreCase ("The Workshop"); }
 
@@ -290,7 +310,7 @@ public:
         juce::String err;
         crashlog::step (d.name + ": creating the instrument (" + d.fileOrIdentifier + ")");
         auto inst = createInstance (d, node.sampleRate(), node.blockSize(), err);
-        if (inst == nullptr) { fail ("VST3", "Could not load " + d.name + ": " + err); return; }
+        if (inst == nullptr) { fail ("VST3", whyNot (d, err)); return; }
         auto unit = std::make_shared<Vst3Unit> (std::move (inst), &d);
         setInstrument (node, unit);
         openWindow (unit);
@@ -341,7 +361,7 @@ public:
         juce::VST3PluginFormat vst3;
         d = vst3find::resolve (d, known.getTypes(), vst3, [&] { return vst3.searchPathsForPlugins (vst3.getDefaultLocationsToSearch(), true, false); });
         auto inst = createInstance (d, sr, block, err);
-        if (inst == nullptr) { err = d.name + " (VST3): " + err; return nullptr; }
+        if (inst == nullptr) { err = d.name + " (VST3): " + (err.trim().isNotEmpty() ? err.trim() : juce::String ("it would not start and gave no reason (try reinstalling it)")); return nullptr; }
         juce::MemoryBlock state;
         if (state.fromBase64Encoding (x.getStringAttribute ("state"))) inst->setStateInformation (state.getData(), (int) state.getSize());
         auto u = std::make_shared<Vst3Unit> (std::move (inst), &d);
@@ -599,7 +619,7 @@ private:
         juce::String err;
         crashlog::step (d.name + ": creating the plugin (" + d.fileOrIdentifier + ")");
         auto inst = createInstance (d, rack.sampleRate(), rack.blockSize(), err);
-        if (inst == nullptr) { fail ("VST3", "Could not load " + d.name + ": " + err); return; }
+        if (inst == nullptr) { fail ("VST3", whyNot (d, err)); return; }
         auto unit = std::make_shared<Vst3Unit> (std::move (inst), &d);
         if (unit->isInstrument())
         {

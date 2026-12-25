@@ -37,6 +37,20 @@ public:
         kbps.setSelectedId (choice.format.mp3Kbps, juce::dontSendNotification);
         if (kbps.getSelectedId() == 0) kbps.setSelectedId (320, juce::dontSendNotification);
         for (auto* c : { &range, &type, &bits, &rate, &chans, &kbps }) { addAndMakeVisible (*c); c->onChange = [this] { update(); }; }
+        // MP3 only: the details box (artist, title, genre, year, style)
+        const juce::String tagNames[] = { "Artist", "Title", "Genre", "Year", "Style" };
+        const juce::String tagNow[] = { choice.format.tags.artist, choice.format.tags.title, choice.format.tags.genre, choice.format.tags.year, choice.format.tags.style };
+        for (int i = 0; i < 5; ++i)
+        {
+            label (tagL[i], tagNames[i]);
+            tagE[i].setText (tagNow[i], false);
+            tagE[i].setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff1b1d21));
+            tagE[i].setColour (juce::TextEditor::textColourId, juce::Colour (0xffe8ebef));
+            addAndMakeVisible (tagE[i]);
+        }
+        tagE[3].setInputRestrictions (4, "0123456789");
+        tagE[3].setTextToShowWhenEmpty ("such as 2026", juce::Colour (0xff6b7178));
+        tagE[4].setTextToShowWhenEmpty ("such as '40s swing, live band", juce::Colour (0xff6b7178));
         tailB.setButtonText ("Add 3 seconds after the end (reverb and delay tails)");
         tailB.setToggleState (choice.tail, juce::dontSendNotification);
         tailB.setColour (juce::ToggleButton::textColourId, juce::Colour (0xffc9ced4));
@@ -52,8 +66,8 @@ public:
         cancel.onClick = [this] { if (onCancel) onCancel(); };
         addAndMakeVisible (go); addAndMakeVisible (cancel);
         bits.setSelectedId (choice.format.bitsFor() == 32 ? 32 : choice.format.bitsFor(), juce::dontSendNotification);
-        update();
         setSize (560, 420);
+        update();
     }
 
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff24272b)); }
@@ -65,6 +79,8 @@ public:
         row (rangeL, range); row (typeL, type);
         { auto a = r.removeFromTop (28); bitsL.setBounds (a.removeFromLeft (100)); bits.setBounds (a.removeFromLeft (200)); a.removeFromLeft (8); kbps.setBounds (a.removeFromLeft (150)); r.removeFromTop (8); }
         row (rateL, rate); row (chanL, chans);
+        if (choice.format.kind == BounceFormat::mp3)
+            for (int i = 0; i < 5; ++i) { auto a = r.removeFromTop (24); tagL[i].setBounds (a.removeFromLeft (100)); tagE[i].setBounds (a); r.removeFromTop (5); }
         tailB.setBounds (r.removeFromTop (26)); r.removeFromTop (6);
         auto bottom = r.removeFromBottom (32);
         cancel.setBounds (bottom.removeFromRight (100)); bottom.removeFromRight (8); go.setBounds (bottom.removeFromRight (120));
@@ -80,6 +96,8 @@ private:
     juce::Label rangeL, typeL, bitsL, rateL, chanL, warn, summary;
     juce::ComboBox range, type, bits, rate, chans, kbps;
     juce::ToggleButton tailB;
+    juce::Label tagL[5];
+    juce::TextEditor tagE[5];
     juce::TextButton go, cancel;
 
     void read()
@@ -92,6 +110,8 @@ private:
         choice.format.rate = rate.getSelectedId() > 1 ? (double) rate.getSelectedId() : 0.0;
         choice.format.channels = juce::jlimit (0, 2, chans.getSelectedId() - 1);
         choice.format.mp3Kbps = kbps.getSelectedId() > 0 ? kbps.getSelectedId() : 320;
+        auto& tg = choice.format.tags;
+        tg.artist = tagE[0].getText(); tg.title = tagE[1].getText(); tg.genre = tagE[2].getText(); tg.year = tagE[3].getText(); tg.style = tagE[4].getText();
     }
 
     void update()
@@ -99,6 +119,9 @@ private:
         read();
         const bool mp3 = choice.format.kind == BounceFormat::mp3;
         bits.setVisible (! mp3); kbps.setVisible (mp3);
+        for (int i = 0; i < 5; ++i) { tagL[i].setVisible (mp3); tagE[i].setVisible (mp3); }
+        if (getHeight() > 0) setSize (560, mp3 ? 420 + 5 * 29 : 420);
+        resized();
         bitsL.setText (mp3 ? "Bit rate" : "Bit depth", juce::dontSendNotification);
         bits.setItemEnabled (32, choice.format.isWav());   // AIFF and FLAC have no float
         if (! choice.format.isWav() && bits.getSelectedId() == 32) bits.setSelectedId (24, juce::dontSendNotification);
