@@ -654,6 +654,11 @@ drums on one desk, vocals on another and mix them all here. There are two ways t
   lined up, its recordings are corrected for it) and keeps one CPU core busy while audio runs, but if it crashes or
   hangs it just goes quiet and everything else carries on.
 
+**Linked projects**: saving this desk's session (Save, Save as or auto save) also saves every open desk's session
+and writes the list of desks beside it (`Desks.xml`). A desk with no session of its own yet gets one in a folder inside
+the project ("Desk 2 Albion A"). Opening the project opens every desk again, each on its own console with its session.
+Close a desk and save, and the project opens without it.
+
 Both follow this desk's Play, Stop, Rec, loop and punch, and their own transport keys work this desk's tape. Rec
 starts every armed track on every desk together. The keyboard plays every desk. Only this desk's click is heard.
 

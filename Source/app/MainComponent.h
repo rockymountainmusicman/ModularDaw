@@ -1225,6 +1225,7 @@ private:
         if (sessionFile == juce::File()) sessionFile = session::folderFor (console).getChildFile (session::kFileName);
         juce::String err;
         if (! session::save (console, inserts, sessionFile, err)) { info ("Save", err); return; }
+        saveDeskList (sessionFile);   // a linked project: the desks open with it, each with its session
         lastSave = juce::Time::getMillisecondCounter();
         addRecent (sessionFile);
         flash ("Saved " + sessionFile.getParentDirectory().getFileName());
@@ -1445,6 +1446,7 @@ private:
             history.reset();
             sessionFile = file;
             sessionNamed = true;
+            saveDeskList (file);
             addRecent (file);
             lastSave = juce::Time::getMillisecondCounter();
             structureChanged();
@@ -1558,6 +1560,7 @@ private:
         juce::String err;
         if (session::save (console, inserts, sessionFile, err))
         {
+            saveDeskList (sessionFile);
             flash ("Auto saved at " + juce::Time::getCurrentTime().toString (false, true, false));
             if (auto* w = getTopLevelComponent()) w->setName (edition::title() + " - " + sessionFile.getParentDirectory().getFileName());
         }
@@ -1631,6 +1634,10 @@ private:
         structureChanged();
         if (auto* w = getTopLevelComponent()) w->setName (edition::title() + " - " + f.getParentDirectory().getFileName());
         if (! warnings.isEmpty()) info ("Opened with problems", warnings.joinIntoString ("\n"));
+        if (! deskMode()) juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this), f]
+        {
+            if (safe != nullptr) safe->reopenDesks (f);   // a linked project: its other desks open again
+        });
     }
 private:
 

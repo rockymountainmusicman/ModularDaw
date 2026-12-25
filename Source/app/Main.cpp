@@ -30,6 +30,17 @@ public:
         if (linkDeskSlot() >= 0)   // a linked desk: no splash, no crash report of the host's, straight to its console
         {
             window = std::make_unique<Window> (linkDeskSlot(), linkDeskModel());
+            const auto args = juce::StringArray::fromTokens (commandLine, true);
+            const int i = args.indexOf ("--desk-session");   // a linked project reopening: this desk's own session
+            if (i >= 0 && i + 1 < args.size())
+            {
+                const juce::File f (args[i + 1].unquoted());
+                juce::MessageManager::callAsync ([this, f]
+                {
+                    if (window != nullptr)
+                        if (auto* main = dynamic_cast<MainComponent*> (window->getContentComponent())) main->openDeskSession (f);
+                });
+            }
             return;
         }
         const auto last = crashlog::takeLastReport();

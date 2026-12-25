@@ -99,7 +99,7 @@ namespace desklink
     struct Shared
     {
         static constexpr uint32_t kMagic = 0x75467831;   // "uFx1"
-        uint32_t magic = 0, version = 2;
+        uint32_t magic = 0, version = 3;
         std::atomic<uint64_t> hostBeat { 0 };            // counts host callbacks; a desk whose host stops counting stops
         std::atomic<uint32_t> hostPid { 0 };
         std::atomic<float> hostCpu { 0 };                // host -> desks: the shared interface's CPU load, 0 to 1
@@ -123,6 +123,10 @@ namespace desklink
             std::atomic<bool> front { false };           // desk -> host: its app is the one in front
             std::atomic<bool> inUse { false };           // host -> desk: it is the desk in use (it gets the keyboard)
             char name[64];
+            // a linked project: host -> desk "save your session (to saveTo if it has none yet)"; desk -> host where it is
+            std::atomic<uint64_t> saveSeq { 0 }, savedSeq { 0 };
+            char saveTo[1024];
+            char savedAt[1024];
         };
         Slot slots[kAppSlots];
     };

@@ -83,6 +83,83 @@ public:
         session::save (console, inserts, sessionFile, err);
     }
 
+    // a linked app desk opening the session its host's project keeps for it, on this desk's own console
+    void openDeskSession (const juce::File& f) { if (f.existsAsFile()) openSessionOn (f, console.model); }
+
+    // a linked project: this desk's session saved now, made even when nothing is recorded yet (into `fresh` when
+    // it has no file of its own), so the host can reopen it with the project. Returns where it is.
+    juce::File saveForLink (const juce::File& fresh)
+    {
+        if (console.deck.isRecording()) return sessionFile;
+        if (sessionFile == juce::File())
+        {
+            if (console.deck.lastSample() > 0 || fresh == juce::File()) sessionFile = session::folderFor (console).getChildFile (session::kFileName);
+            else { fresh.getParentDirectory().createDirectory(); sessionFile = fresh; }
+        }
+        juce::String err;
+        if (! session::save (console, inserts, sessionFile, err)) return {};
+        lastSave = juce::Time::getMillisecondCounter();
+        return sessionFile;
+    }
+
+    // host: the desks open with this project, written beside its session (Desks.xml); gone when no desk is open,
+    // so the project reopens with just its own console
+    static juce::File deskListFile (const juce::File& sessionFile) { return sessionFile.getSiblingFile ("Desks.xml"); }
+    void saveDeskList (const juce::File& hostSession)
+    {
+        if (deskMode() || hostSession == juce::File()) return;
+        juce::XmlElement root ("LinkedDesks");
+        auto* sh = linkShared.load();
+        for (int k = 0; k < desklink::kMaxDesks; ++k)
+        {
+            auto& dp = deskList[(size_t) k];
+            if (dp == nullptr) continue;
+            auto& d = *dp;
+            const auto fresh = hostSession.getParentDirectory().getChildFile ("Desk " + juce::String (k + 2) + " " + modelName (d.model)).getChildFile (session::kFileName);
+            juce::File at;
+            if (d.inApp && d.main != nullptr) at = d.main->saveForLink (fresh);
+            else if (sh != nullptr && d.slot >= 0)
+            {
+                auto& s = sh->slots[d.slot];
+                const auto path = fresh.getFullPathName().toStdString();
+                std::snprintf (s.saveTo, sizeof (s.saveTo), "%s", path.c_str());
+                const auto want = s.saveSeq.load() + 1;
+                s.saveSeq = want;
+                const auto until = juce::Time::getMillisecondCounter() + 2500;   // it saves on its own timer
+                while (s.savedSeq.load() != want && juce::Time::getMillisecondCounter() < until) juce::Thread::sleep (10);
+                s.savedAt[sizeof (s.savedAt) - 1] = 0;
+                at = juce::File (juce::String::fromUTF8 (s.savedAt));
+            }
+            auto* x = root.createNewChildElement ("Desk");
+            x->setAttribute ("model", d.model);
+            x->setAttribute ("inApp", d.inApp);
+            if (at != juce::File()) x->setAttribute ("session", portable::stored (at, hostSession.getParentDirectory()));
+        }
+        const auto f = deskListFile (hostSession);
+        if (root.getNumChildElements() == 0) { f.deleteFile(); return; }
+        root.writeTo (f);
+    }
+
+    // host: after a project opens, its desks open again, each with its own session
+    void reopenDesks (const juce::File& hostSession)
+    {
+        if (deskMode()) return;
+        const auto f = deskListFile (hostSession);
+        if (! f.existsAsFile()) return;
+        auto root = juce::XmlDocument::parse (f);
+        if (root == nullptr || ! root->hasTagName ("LinkedDesks")) return;
+        for (int k = 0; k < desklink::kMaxDesks; ++k) if (deskList[(size_t) k] != nullptr) closeDesk (k);   // the last project's desks
+        int n = 0;
+        for (auto* x : root->getChildWithTagNameIterator ("Desk"))
+        {
+            const int model = juce::jlimit (0, mdaw::GraphiteStrip::kModels - 1, x->getIntAttribute ("model"));
+            const auto at = x->hasAttribute ("session") ? portable::find (hostSession.getParentDirectory(), x->getStringAttribute ("session")) : juce::File();
+            if (x->getBoolAttribute ("inApp", true)) openDeskWindow (model, at); else openDeskApp (model, at);
+            ++n;
+        }
+        if (n > 0) flash ("Opened the project with its " + juce::String (n) + (n == 1 ? " other desk" : " other desks"));
+    }
+
     static const char* modelName (int m)
     {
         static const char* names[] = { "E-Series", "Albion A", "Northgate 12", "Marlow 73", "Ridgeline 16", "Hartwell 80", "Cumberland 57", "Evenlode 95" };
@@ -212,6 +289,15 @@ private:
         setInUseMark (s->inUse.load());
         sharedCpu = sh->hostCpu.load();
         if (s->prepareSeq.load() > s->preparedSeq.load()) { const auto want = s->prepareSeq.load(); linkPrepareRecord(); s->preparedSeq = want; }
+        if (s->saveSeq.load() != s->savedSeq.load())   // the host is saving the linked project
+        {
+            const auto want = s->saveSeq.load();
+            s->saveTo[sizeof (s->saveTo) - 1] = 0;
+            const auto at = saveForLink (juce::File (juce::String::fromUTF8 (s->saveTo)));
+            const auto path = at.getFullPathName().toStdString();
+            std::snprintf (s->savedAt, sizeof (s->savedAt), "%s", path.c_str());
+            s->savedSeq = want;
+        }
         if (s->quit.load())
         {
             saveQuietly();
@@ -291,9 +377,9 @@ private:
     }
 
     // A: a desk window in this app
-    void openDeskWindow (int model)
+    void openDeskWindow (int model, juce::File session = {})
     {
-        if (! cpuRoomFor ([this, model] { openDeskWindow (model); })) return;
+        if (! cpuRoomFor ([this, model, session] { openDeskWindow (model, session); })) return;
         const int k = freeDesk();
         if (k < 0) { info ("Desks", "All " + juce::String (desklink::kMaxDesks) + " desks are in use."); return; }
         auto d = std::make_unique<Desk>();
@@ -314,13 +400,14 @@ private:
         { const juce::SpinLock::ScopedLockType sl (midiLock); deskMain[(size_t) k] = main; }
         deskList[(size_t) k] = std::move (d);
         desksOn = true;
+        if (session.existsAsFile()) main->openSessionOn (session, model);   // a linked project reopening
         showDesksPanel();
     }
 
     // B: a linked copy of the app
-    void openDeskApp (int model)
+    void openDeskApp (int model, juce::File session = {})
     {
-        if (! cpuRoomFor ([this, model] { openDeskApp (model); })) return;
+        if (! cpuRoomFor ([this, model, session] { openDeskApp (model, session); })) return;
         const int k = freeDesk();
         if (k < 0) { info ("Desks", "All " + juce::String (desklink::kMaxDesks) + " desks are in use."); return; }
         if (linkShared.load() == nullptr)
@@ -341,9 +428,12 @@ private:
         auto& s = sh->slots[slot];
         s.jobSeq = 0; s.doneSeq = 0; s.frames = 0; s.command = 0; s.prepareSeq = 0; s.preparedSeq = 0; s.quit = false;
         s.midiWrite = 0; s.midiRead = 0; s.deskBeat = 0; s.armed = false; s.latency = 0;
+        s.saveSeq = 0; s.savedSeq = 0; s.saveTo[0] = 0; s.savedAt[0] = 0;
         s.state = 1;
         const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-        if (! exe.startAsProcess ("--link-desk " + juce::String (slot) + " --model " + juce::String (model)))
+        juce::String args = "--link-desk " + juce::String (slot) + " --model " + juce::String (model);
+        if (session.existsAsFile()) args << " --desk-session " << session.getFullPathName().quoted();
+        if (! exe.startAsProcess (args))
         {
             s.state = 0;
             info ("Desks", "Could not start another copy of the app.");
