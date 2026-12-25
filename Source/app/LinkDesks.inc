@@ -590,7 +590,9 @@ private:
         if (cpu < 0.7) return true;
         juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Open another desk?",
             "The audio is using " + juce::String (juce::roundToInt (cpu * 100.0)) + "% of its time already. Another desk adds its own share, "
-            "and past 100% the sound breaks up and the screen can lag. A larger buffer in Settings gives it more room.",
+            "and past 100% the sound breaks up and the screen can lag. A larger buffer in Settings gives it more room.\n\n"
+            "Or bounce a reference mix of this song (Bounce), then open the other desk by itself "
+            "(close this one first), import the bounce there and work on that desk alone.",
             "Open it anyway", "Not now", nullptr,
             juce::ModalCallbackFunction::create ([this, open] (int r) { if (r == 1) { cpuOk = true; open(); } }));
         return false;
