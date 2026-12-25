@@ -2309,7 +2309,7 @@ static void fiveHundredAndTape (const juce::File& dir)
         InsertHost host; Console c;
         c.engine.prepare (48000.0, 256);
         const bool look = juce::SystemStats::getEnvironmentVariable ("MDAW_TAPE_PNG", {}).isNotEmpty();
-        for (int m : { 1, 5, 6, 7, 1 })
+        for (int m : { 1, 5, 6, 7, 8, 9, 10, 1 })
         {
             c.deck.transport.machine = m;
             ReelView v (c.deck);

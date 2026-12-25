@@ -46,9 +46,9 @@ namespace tape
     };
 
     // A session stores its machine by its place in this table, so new machines go at the end.
-    inline const std::array<Model, 8>& models()
+    inline const std::array<Model, 11>& models()
     {
-        static const std::array<Model, 8> m { {
+        static const std::array<Model, 11> m { {
             { "Direct (no tape)", "the takes as they were recorded", 0, 0, 0, 0, 0, 0, 0, 0, 0, -200 },
             { "Broadway 24", "2-inch, 24 tracks, 15 ips: big low end, warm, rounded peaks", 1.0f, 0.08f, 68.0f, 2.5f, 17000.0f, 0.5f, 0.05f, 6.5f, 0.012f, -74.0f },
             { "Meridian Half", "1/2-inch mastering, 30 ips: clear and tight, a touch of glue", 0.6f, 0.04f, 42.0f, 1.4f, 21000.0f, 0.4f, 0.025f, 8.0f, 0.006f, -80.0f },
@@ -60,6 +60,12 @@ namespace tape
               true, 21.0f, 112.0f, -0.8f, 3600.0f, 5.5f, "2 INCH  24 TRACK  15 IPS", 0xff23464f },
             { "Observatory 24", "2-inch, 24 tracks, 30 ips: clean and wide open, tight lows, quick peaks", 0.65f, 0.03f, 98.0f, 1.3f, 23000.0f, 0.4f, 0.030f, 8.5f, 0.0035f, -78.0f,
               true, 34.0f, 215.0f, -0.5f, 6500.0f, 3.0f, "2 INCH  24 TRACK  30 IPS", 0xff2c3557 },
+            { "Everglade 24", "2-inch, 24 tracks, 15 ips: thick, punchy lows, rounded peaks, a little hiss", 1.0f, 0.07f, 60.0f, 2.1f, 16500.0f, 0.6f, 0.050f, 7.0f, 0.0060f, -71.0f,
+              true, 27.0f, 128.0f, -0.4f, 4000.0f, 5.0f, "2 INCH  24 TRACK  15 IPS", 0xff36512f },
+            { "Harborlight 24", "2-inch, 24 tracks, 30 ips: the cleanest and steadiest, smooth and even", 0.6f, 0.02f, 84.0f, 1.2f, 24500.0f, 0.4f, 0.022f, 9.0f, 0.0025f, -79.0f,
+              true, 28.0f, 185.0f, -0.4f, 6200.0f, 3.2f, "2 INCH  24 TRACK  30 IPS", 0xff6b4a1c },
+            { "Night Express 24", "2-inch, 24 tracks, 15 ips: lows that reach right down, firm and quick, a clear top", 0.85f, 0.04f, 48.0f, 1.6f, 19000.0f, 0.5f, 0.038f, 7.6f, 0.0045f, -74.0f,
+              true, 17.0f, 105.0f, -0.6f, 4600.0f, 4.2f, "2 INCH  24 TRACK  15 IPS", 0xff4f2440 },
         } };
         return m;
     }
