@@ -362,7 +362,7 @@ namespace umbrella::look
     class Plate final : public juce::Component
     {
     public:
-        juce::TextButton before { "As recorded" }, after { "Lined up" }, listen { "Listen" };
+        juce::TextButton before { "As recorded" }, after { "Lined up" }, listen { "Listen" }, trim { "Trim overlap" };
 
         Plate()
         {
@@ -370,12 +370,17 @@ namespace umbrella::look
             after.setToggleState (true, juce::dontSendNotification);
             before.setTooltip ("How the mics heard it: each at its own distance and polarity");
             after.setTooltip ("Moved so that all of them hear it at the same moment, the same way up");
-            for (auto* b : { &before, &after, &listen }) addAndMakeVisible (*b);
+            trim.setClickingTogglesState (true); trim.setToggleState (true, juce::dontSendNotification);
+            trim.setColour (juce::TextButton::buttonOnColourId, yellow); trim.setColour (juce::TextButton::textColourOnId, ink);
+            trim.setTooltip ("Where the mics say the same thing they pile up. This finds those frequencies and brings them down in the blend. Switch it while you listen.");
+            for (auto* b : { &before, &after, &listen, &trim }) addAndMakeVisible (*b);
         }
 
         bool lined() const { return after.getToggleState(); }
+        bool trims() const { return trim.getToggleState(); }
+        const XRay::Curve& trimmed() const { return cut; }   // in dB, as last shown
 
-        void show (std::shared_ptr<const XRay> x, const std::vector<LayerSetting>& s)
+        void show (std::shared_ptr<const XRay> x, const std::vector<LayerSetting>& s, bool twoSides)
         {
             ray = std::move (x); set = s;
             curves.clear(); waves.clear();
@@ -384,10 +389,13 @@ namespace umbrella::look
             on = 0;
             for (auto& q : set) on += q.on ? 1 : 0;
             sum = ray->together (set, true); raw = ray->together (set, false);
+            full = sum;
+            cut.fill (0.0f); if (trims()) cut = ray->pileUp (set, twoSides);
+            for (size_t p = 0; p < sum.size(); ++p) sum[p] += cut[p];
             common = ray->shared (set); who = ray->leaders (set);
             top = -100;
             for (size_t i = 0; i < curves.size(); ++i) if (set[i].on) for (float v : curves[i]) top = std::max (top, v);
-            if (on > 1) for (float v : sum) top = std::max (top, v);
+            if (on > 1) for (float v : full) top = std::max (top, v);
             top = std::ceil ((top + 2) / 6) * 6;
             repaint();
         }
@@ -395,9 +403,10 @@ namespace umbrella::look
         void resized() override
         {
             auto r = getLocalBounds().reduced (16, 14).removeFromTop (26);
-            before.setBounds (r.removeFromLeft (100)); r.removeFromLeft (6);
-            after.setBounds (r.removeFromLeft (80)); r.removeFromLeft (6);
-            listen.setBounds (r.removeFromLeft (70));
+            before.setBounds (r.removeFromLeft (88)); r.removeFromLeft (4);
+            after.setBounds (r.removeFromLeft (68)); r.removeFromLeft (4);
+            trim.setBounds (r.removeFromLeft (92)); r.removeFromLeft (4);
+            listen.setBounds (r.removeFromLeft (58));
         }
         void mouseMove (const juce::MouseEvent& e) override { at = e.getPosition(); repaint(); }
         void mouseExit (const juce::MouseEvent&) override { at = { -1, -1 }; repaint(); }
@@ -423,6 +432,8 @@ namespace umbrella::look
         std::vector<Mono> waves;
         XRay::Curve sum {}, raw {}, common {};
         std::array<int, XRay::kPoints> who {};
+        XRay::Curve full {}, cut {};
+        bool trimming() const { return lined() && on > 1 && *std::min_element (cut.begin(), cut.end()) < -0.5f; }
         int on = 0;
         float top = 0;
         juce::Point<int> at { -1, -1 };
@@ -478,6 +489,7 @@ namespace umbrella::look
             {
                 key ("Shared", 66, [&] (juce::Rectangle<float> b) { hatch (g, b, [&] { juce::Path p; p.addRectangle (b); return p; }()); });
                 key ("Before", 72, [&] (juce::Rectangle<float> b) { const float d[] = { 4, 3 }; g.setColour (glow.withAlpha (0.8f)); g.drawDashedLine ({ b.getX(), b.getCentreY(), b.getRight(), b.getCentreY() }, d, 2, 1.4f); });
+                if (trimming()) key ("Trimmed", 80, [&] (juce::Rectangle<float> b) { g.setColour (yellow.withAlpha (0.55f)); g.fillRect (b); });
                 key ("Together", 84, [&] (juce::Rectangle<float> b) { g.setColour (glow); g.fillRect (b.withSizeKeepingCentre (18, 3)); });
             }
             auto feet = r.removeFromBottom (16);
@@ -513,6 +525,13 @@ namespace umbrella::look
                 const float dash[] = { 5, 4 }; juce::Path d;
                 juce::PathStrokeType (1.4f).createDashedStroke (d, line (raw), dash, 2);
                 g.setColour (glow.withAlpha (0.75f)); g.fillPath (d);
+                if (trimming())   // what was taken out of the sum
+                {
+                    auto p = line (full);
+                    for (int k = XRay::kPoints - 1; k >= 0; --k) p.lineTo (X (k), Y (sum[(size_t) k]));
+                    p.closeSubPath();
+                    g.setColour (yellow.withAlpha (0.55f)); g.fillPath (p);
+                }
                 g.setColour (glow); g.strokePath (line (lined() ? sum : raw), juce::PathStrokeType (2.6f));
 
                 // who is the strongest where

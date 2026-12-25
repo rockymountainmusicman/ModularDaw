@@ -250,6 +250,11 @@ static void panel (const juce::File& signal, const juce::File& namFile)
             p->after.setToggleState (true, juce::dontSendNotification); p->after.onClick();
             p->listen.onClick(); runFor (2500);
             check (router.io.active(), "the mix can be heard");
+            const auto was = p->trimmed();
+            p->trim.setToggleState (false, juce::dontSendNotification); p->trim.onClick(); runFor (1500);
+            check (router.io.active() && *std::min_element (was.begin(), was.end()) < -0.05f && *std::min_element (p->trimmed().begin(), p->trimmed().end()) == 0.0f, "the overlap is trimmed by up to " + juce::String (-*std::min_element (was.begin(), was.end()), 1) + " dB, and that can be switched off while it plays");
+            picture (v, "10b not trimmed");
+            p->trim.setToggleState (true, juce::dontSendNotification); p->trim.onClick();
             p->listen.onClick(); runFor (100);
             check (! router.io.active(), "and stopped");
         }
@@ -345,6 +350,98 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         check (went && waitFor (v, "Play", 30) && ir::home().getNumberOfChildFiles (juce::File::findFiles, "*.wav") == 12, "a cabinet's ring is saved as a stereo IR, its two sides, the mono mix and eight mics");
         picture (v, "29 ring IR");
         ir::home().deleteRecursively();
+    }
+    {
+        // the signal goes out as a file, through a rig in another program, and comes back as files
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        const auto bounced = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("umbrella-daw");
+        bounced.deleteRecursively(); bounced.createDirectory();
+        // what a DAW would write: `lead` seconds before it, `late` samples after that, and an amp that distorts
+        auto bounce = [&] (const Mono& sent, const juce::String& name, double lead, int late, float drive, double rate, int room = 0)
+        {
+            Mono y (at (lead) + (size_t) late, 0.0f);
+            float low = 0;
+            for (float x : sent) { const float a = drive > 0 ? std::tanh (drive * x) : x; low += 0.4f * (a - low); y.push_back (0.5f * low); }
+            if (room > 0)   // reflections of its own: the highs differ from mic to mic, the lows agree
+            {
+                const Mono dry = y; juce::Random rng (room); float was = 0;
+                Mono high (dry.size()); for (size_t i = 0; i < dry.size(); ++i) { was += 0.1f * (dry[i] - was); high[i] = dry[i] - was; }
+                for (int t = 0; t < 8; ++t) { const auto d = (size_t) (40 + rng.nextInt (400)); const float g = t % 2 == 0 ? 0.4f : -0.4f; for (size_t i = d; i < y.size(); ++i) y[i] += g * high[i - d]; }
+                const float top = peakOf (y); for (auto& s : y) s *= 0.5f / top;
+            }
+            y.resize (y.size() + at (1.0), 0.0f);
+            if (rate != kRate) y = resample (y, kRate, rate);
+            juce::WavAudioFormat wav;
+            const auto f = bounced.getChildFile (name + ".wav"); f.deleteFile();
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (f.createOutputStream().release(), rate, 2u, 24, {}, 0));
+            const float* ch[] { y.data(), y.data() };
+            w->writeFromFloatArrays (ch, 2, (int) y.size());
+            return f;
+        };
+        v.setFrom (From::daw); runFor (100);
+        picture (v, "40 from a DAW");
+        const auto out = bounced.getChildFile ("signal.wav");
+        v.saveSignalTo (out); waitFor (v, "Bring it in...", 20);
+        const auto sent = TestSignal::load (out);
+        check (sent.size() == (size_t) kSignalLength, "the signal is saved for a DAW, sample for sample");
+        const auto before = Package::all().size();
+        v.bringIn ({ bounce (sent, "Rig", 2.0, 300, 4.0f, 48000.0) });
+        check (waitFor (v, "Load the .nam", 90) && Package::all().size() == before + 1, "a stereo bounce that starts two seconds in is a capture");
+        const auto notes = Package::all()[0].notes().loadFileAsString();
+        check (notes.contains ("recorded in a DAW") && notes.contains ("Rig.wav") && notes.contains ("\"delayRemoved\": 963"), "with where it started, and what it came from");
+        Package::all()[0].folder.deleteRecursively();
+        press (v, "New capture"); waitFor (v, "Bring it in...", 20);
+        v.bringIn ({ bounce (sent, "Rig 44", 0.0, 0, 4.0f, 44100.0) });
+        check (waitFor (v, "Load the .nam", 90) && Package::all()[0].notes().loadFileAsString().contains ("44.1 kHz"), "one at 44.1 kHz is converted, and it says so");
+        Package::all()[0].folder.deleteRecursively();
+        press (v, "New capture"); waitFor (v, "Bring it in...", 20);
+        const auto none = Package::all().size();
+        v.bringIn ({ bounce (Mono (sent.rbegin(), sent.rend()), "Backwards", 1.0, 0, 0, 48000.0) });
+        runFor (200);
+        check (waitFor (v, "Bring it in...", 90) && Package::all().size() == none, "a file that isn't the signal is refused");
+        picture (v, "41 wrong file");
+        v.bringIn ({ bounce (sent, "Mic 10", 1.0, 340, 4.0f, 48000.0), bounce (sent, "Mic 2", 1.0, 300, 3.0f, 48000.0) });
+        const bool met = waitFor (v, "Save the mix", 90);
+        const auto* x = v.xray();
+        check (met && x != nullptr && x->size() == 2 && x->all()[0]->name == "Mic 2" && x->all()[0]->timed && std::abs (x->lateness (1) - 40) < 0.5, "two mics from one session meet on the X-ray, with their distance");
+        picture (v, "42 two from a DAW");
+        press (v, "Save the mix");
+        check (waitFor (v, "Load the .nam", 90), "and their mix is saved");
+        Package::all()[0].folder.deleteRecursively();
+        press (v, "New capture"); waitFor (v, "Bring it in...", 20);
+
+        v.setRing (true, 1); runFor (100);
+        picture (v, "43 ring from a DAW");
+        juce::Array<juce::File> eight;
+        for (int i = 0; i < 8; ++i) eight.add (bounce (sent, juce::String (i + 1), 1.0, 300 + 15 * i, 3.0f + 0.2f * (float) i, 48000.0, i + 1));
+        auto three = eight; three.removeRange (3, 5);
+        v.bringIn (three);
+        check (waitFor (v, "To the X-ray", 90), "three spots of a ring come in first");
+        picture (v, "44 three spots");
+        eight.removeRange (0, 3);
+        v.bringIn (eight);
+        const bool all = waitFor (v, "Save the pair", 120);
+        x = v.xray();
+        check (all && x != nullptr && x->size() == 8 && x->all()[7]->spot == 7 && std::abs (x->lateness (7) - 105) < 0.5, "then the other five, each on its own spot and as far away as it was");
+        for (auto* c : v.getChildren()) if (auto* p = dynamic_cast<look::Plate*> (c))
+            check (*std::min_element (p->trimmed().begin(), p->trimmed().end()) < -2.0f, "where they agree is trimmed, by up to " + juce::String (-*std::min_element (p->trimmed().begin(), p->trimmed().end()), 1) + " dB");
+        picture (v, "45 ring from a DAW x-ray");
+        press (v, "Save the pair");
+        check (waitFor (v, "Load the .nam", 120), "and the left and right are saved");
+        for (auto& p : Package::all()) if (p.partner().folder != juce::File()) { const auto other = p.partner(); other.folder.deleteRecursively(); p.folder.deleteRecursively(); break; }
+        press (v, "New capture"); waitFor (v, "Bring it in...", 20);
+        v.setRing (false, 1);
+
+        v.setMake (View::Make::cabinet);
+        const auto sweepOut = bounced.getChildFile ("sweep.wav");
+        v.saveSignalTo (sweepOut); waitFor (v, "Bring it in...", 20);
+        double rate = 0;
+        const auto swept = readWav (sweepOut, rate);
+        v.bringIn ({ bounce (swept, "Cab", 1.5, 100, 0.0f, 48000.0) });
+        check (waitFor (v, "Play", 60), "a sweep recorded in a DAW becomes an IR");
+        picture (v, "46 ir from a DAW");
+        bounced.deleteRecursively(); ir::home().deleteRecursively();
     }
     {
         // templates, and a cabinet as an IR
@@ -471,6 +568,49 @@ static void around (const Mono& x)
     const auto wide = mixPair (r, set, true);
     const double far = errorRatio (wide.left, at (20), wide.right, at (20), at (20));
     check (far > near * 2, "the real distances set the two sides further apart: " + juce::String (100 * near, 1) + "% different, then " + juce::String (100 * far, 1) + "%");
+    // what piles up is trimmed: the blend's own build-up, measured on the recordings, comes out even
+    for (auto& s : set) s.apart = 0;
+    {
+        // four mics that share the lows and go their own ways above 1 kHz: they pile up below it
+        Layers four;
+        for (int i = 0; i < 4; ++i)
+        {
+            auto l = std::make_shared<Layer> (*eight[0]);
+            Mono own (l->audio.size());
+            float low = 0, low2 = 0;
+            const Mono other = l->audio;
+            const size_t late = i == 0 ? 0 : 900 + 1100 * (size_t) i;   // its own highs: the same sound at another time doesn't agree with the others
+            for (size_t s = 0; s < own.size(); ++s)
+            {
+                low += 0.12f * (l->audio[s] - low);
+                const float o = s >= late ? other[s - late] : 0.0f; low2 += 0.12f * (o - low2);
+                own[s] = low + (o - low2);
+            }
+            l->audio = own; l->spot = -1; four.push_back (l);
+        }
+        const XRay q (x, four);
+        const std::vector<LayerSetting> flat (4);
+        const auto cut = q.pileUp (flat, false);
+        auto over = [&] (const XRay::Curve& c, double from, double to) { double s = 0; int n = 0; for (int p = 0; p < XRay::kPoints; ++p) if (XRay::hz (p) >= from && XRay::hz (p) <= to) { s += c[(size_t) p]; ++n; } return s / n; };
+        check (over (cut, 100, 300) < -3 && over (cut, 4000, 8000) > -1.5, "mics that agree in the lows pile up there, and are trimmed there: " + juce::String (over (cut, 100, 300), 1) + " dB, and " + juce::String (over (cut, 4000, 8000), 1) + " above 4 kHz");
+        auto tone = [&] (const Mono& v) { auto l = std::make_shared<Layer>(); l->audio = v; return XRay (x, { l }).curve (0, {}); };
+        const auto plain = tone (mix (q, flat, true)), trimmed = tone (mix (q, flat, true, 0, 1e9, true));
+        const double got = (over (trimmed, 100, 300) - over (trimmed, 4000, 8000)) - (over (plain, 100, 300) - over (plain, 4000, 8000)), want = over (cut, 100, 300) - over (cut, 4000, 8000);
+        check (std::abs (got - want) < 0.3, "and the saved blend is trimmed by what the X-ray says: " + juce::String (got, 2) + " and " + juce::String (want, 2) + " dB");
+        const auto t = mix (q, flat, true, 0, 1e9, true);
+        check (analyse (x, t, From::outboard).delay == analyse (x, mix (q, flat, true), From::outboard).delay, "without moving it in time");
+        check (*std::max_element (cut.begin(), cut.end()) <= 0.0f, "and nothing is ever turned up");
+    }
+    {
+        // the same mic twice agrees everywhere alike: that is only loudness
+        const XRay q (x, { eight[0], std::make_shared<Layer> (*eight[0]) });
+        const auto cut = q.pileUp (std::vector<LayerSetting> (2), false);
+        check (*std::min_element (cut.begin(), cut.end()) > -0.1f, "two mics that agree everywhere build up evenly, and nothing is trimmed");
+        const auto a = mixPair (r, set, true), b = mixPair (r, set, true, 0, 1e9, true);
+        const auto back = [&] (const Pair& p) { return toDb (rmsOf (p.left)) - toDb (rmsOf (p.right)); };
+        check (std::abs (back (a) - back (b)) < 0.3 && offset (b.left, b.right) == 0, "a trimmed pair keeps its balance and stays in step");
+    }
+    for (auto& s : set) s.apart = 1.0;
     bool same = true;
     for (size_t i = 0; i < 8; ++i) same = same && std::abs (r.delayOf (i, set[i], true) - (double) eight[i]->late) < 1e-9 && std::abs (r.lateness (i) - late[i]) < 6;
     check (same, "with all of the distance back, each mic is exactly as late as it was heard");

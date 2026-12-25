@@ -258,7 +258,7 @@ namespace umbrella
         }
 
         // the mics a mix was made of, each lined up and full length so it can be trained by itself too, and how they were set
-        bool saveMics (const XRay& x, const std::vector<LayerSetting>& set) const
+        bool saveMics (const XRay& x, const std::vector<LayerSetting>& set, const XRay::Curve& trimmed = {}) const
         {
             juce::Array<juce::var> list;
             bool ok = true;
@@ -279,7 +279,12 @@ namespace umbrella
                 ok &= writeWav (micsFolder().getChildFile (file), v);
             }
             auto info = juce::JSON::parse (notes());
-            if (auto* o = info.getDynamicObject()) o->setProperty ("mics", list);
+            if (auto* o = info.getDynamicObject()) {
+                o->setProperty ("mics", list);
+                juce::Array<juce::var> cut;   // what was taken out of the mix where the mics pile up; the separate mics are untouched
+                for (int p = 0; p < XRay::kPoints; p += 6) { auto* c = new juce::DynamicObject(); c->setProperty ("hz", juce::roundToInt (XRay::hz (p))); c->setProperty ("db", juce::roundToInt (trimmed[(size_t) p] * 10) / 10.0); cut.add (juce::var (c)); }
+                o->setProperty ("overlapTrimmed", cut);
+            }
             return ok && notes().replaceWithText (juce::JSON::toString (info));
         }
 
@@ -298,7 +303,7 @@ namespace umbrella
             juce::var v (o);
             o->setProperty ("name", wanted);
             o->setProperty ("made", juce::Time::getCurrentTime().toISO8601 (true));
-            o->setProperty ("from", from == From::outboard ? "outboard" : "plugin chain");
+            o->setProperty ("from", from == From::outboard ? "outboard" : from == From::daw ? "recorded in a DAW" : "plugin chain");
             o->setProperty ("source", source);
             o->setProperty ("testSignal", "NAM v3_0_0");
             o->setProperty ("delayRemoved", r.delay);

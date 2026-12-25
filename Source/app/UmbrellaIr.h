@@ -81,14 +81,14 @@ namespace umbrella::ir
     {
         Report r;
         const bool loop = from == From::outboard;
-        if (! checkLevel (r, rec, loop, false)) return r;
+        if (! checkLevel (r, rec, from, false)) return r;
         const auto h = divide (rec, sent);
         long peak = 0;
         for (long i = 0; i < (long) at (1.5); ++i) if (std::abs (h[(size_t) i]) > std::abs (h[(size_t) peak])) peak = i;
         // a sound that isn't the sweep is smeared evenly over all of it
         if (rmsAround (h, peak - (long) at (0.01), peak + (long) at (0.1)) < 5.0 * rmsAround (h, peak - (long) at (5.0), peak - (long) at (3.5)))
         {
-            r.add (Check::problem, "Delay", "Not found", loop ? "What came back doesn't match the sweep. Is another sound on this input?" : "The chain changes the sound too much. Turn off any modulation or pitch effect.");
+            r.add (Check::problem, "Delay", "Not found", from == From::daw ? "This recording doesn't match the sweep. Is it the right file, and the same kind of IR as the sweep was saved for?" : loop ? "What came back doesn't match the sweep. Is another sound on this input?" : "The chain changes the sound too much. Turn off any modulation or pitch effect.");
             return r;
         }
         r.delay = (int) peak; r.inverted = h[(size_t) peak] < 0;

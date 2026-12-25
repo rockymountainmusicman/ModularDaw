@@ -187,6 +187,45 @@ namespace umbrella
             });
         }
 
+        // Where the layers pile up. Sounds that agree add up to more than their energy (eight that agree fully, 9 dB more),
+        // and mics agree most in the lows, so a blend grows thick there. This is what to take out, in dB and never above 0,
+        // to have every range build up as little as the ones that do so least. An even build-up is only loudness, and
+        // cancellations aren't filled in. `twoSides`: for a ring's left and right, one answer for both, so they keep their balance.
+        Curve pileUp (const std::vector<LayerSetting>& set, bool twoSides) const
+        {
+            Curve c; c.fill (0.0f);
+            const size_t n = size();
+            std::vector<size_t> on; for (size_t i = 0; i < n; ++i) if (set[i].on) on.push_back (i);
+            if (on.size() < 2) return c;
+            auto weight = [&] (size_t i, size_t j)
+            {
+                if (! twoSides) return 1.0;
+                const auto a = ring::sidesOf (layers[i]->spot), b = ring::sidesOf (layers[j]->spot);
+                return (double) (a.left * b.left + a.right * b.right);
+            };
+            std::vector<double> sum ((size_t) kBins, 0.0), apart ((size_t) kBins, 0.0);
+            for (size_t a = 0; a < on.size(); ++a) for (size_t b = a; b < on.size(); ++b)
+            {
+                const size_t i = on[a], j = on[b];
+                const double g = gainOf (i, set[i]) * gainOf (j, set[j]) * weight (i, j) * (a == b ? 1.0 : 2.0);
+                for (size_t k = 1; k < (size_t) kBins; ++k) { const double e = g * pair (i, j, k, set, true); sum[k] += e; if (a == b) apart[k] += e; }
+            }
+            std::vector<float> usual;
+            for (int p = 0; p < kPoints; ++p)   // over a third of an octave
+            {
+                const double f = hz (p);
+                const int lo = bin (f * 0.891), hi = std::max (lo + 2, bin (f * 1.122));
+                double s = 0, e = 0;
+                for (int k = lo; k <= std::min (hi, kBins - 1); ++k) { s += sum[(size_t) k]; e += apart[(size_t) k]; }
+                c[(size_t) p] = (float) (10.0 * std::log10 (std::max (1e-12, s) / std::max (1e-12, e)));
+                if (f >= 100 && f <= 6000) usual.push_back (c[(size_t) p]);
+            }
+            std::sort (usual.begin(), usual.end());
+            const float least = std::max (0.0f, usual[usual.size() / 10]);
+            for (auto& v : c) v = -std::max (0.0f, v - least);
+            return c;
+        }
+
         // the level every layer that is on reaches: what they share
         Curve shared (const std::vector<LayerSetting>& set) const
         {
@@ -340,9 +379,58 @@ namespace umbrella
         }
     };
 
-    // the layers that are on, summed; peak at -6 dB. All of them whole recordings.
+    // a tone curve as a filter with no delay and nothing ahead of the sound, so that a NAM can learn it (minimum phase)
+    inline Mono toneFilter (const XRay::Curve& dB)
+    {
+        constexpr int order = 14, n = 1 << order, taps = 4096;
+        juce::dsp::FFT fft (order);
+        std::vector<std::complex<float>> a ((size_t) n), b ((size_t) n);
+        for (int k = 0; k <= n / 2; ++k)
+        {
+            const double f = juce::jlimit (XRay::kLow, XRay::kHigh, k * kRate / n), at = std::log (f / XRay::kLow) / std::log (XRay::kHigh / XRay::kLow) * (XRay::kPoints - 1);
+            const int i = std::min (XRay::kPoints - 2, (int) at);
+            const double v = dB[(size_t) i] + (at - i) * (dB[(size_t) i + 1] - dB[(size_t) i]);
+            a[(size_t) k] = a[(size_t) ((n - k) % n)] = (float) (v * std::log (10.0) / 20.0);
+        }
+        fft.perform (a.data(), b.data(), true);
+        for (int i = 1; i < n / 2; ++i) { b[(size_t) i] *= 2.0f; b[(size_t) (n - i)] = 0.0f; }
+        fft.perform (b.data(), a.data(), false);
+        for (auto& v : a) v = std::exp (v);
+        fft.perform (a.data(), b.data(), true);
+        Mono h ((size_t) taps);
+        for (int i = 0; i < taps; ++i) h[(size_t) i] = b[(size_t) i].real() * (i < taps / 2 ? 1.0f : 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) (i - taps / 2) / (float) (taps / 2)));
+        return h;
+    }
+    // v through h, a block at a time; as long as v
+    inline void filter (Mono& v, const Mono& h)
+    {
+        constexpr int order = 15; constexpr size_t n = (size_t) 1 << order;
+        const size_t step = n - h.size();
+        juce::dsp::FFT fft (order);
+        std::vector<float> H (2 * n, 0.0f), b (2 * n);
+        std::copy (h.begin(), h.end(), H.begin());
+        fft.performRealOnlyForwardTransform (H.data());
+        Mono out (v.size() + n, 0.0f);
+        for (size_t p = 0; p < v.size(); p += step)
+        {
+            std::fill (b.begin(), b.end(), 0.0f);
+            std::copy_n (v.begin() + (long) p, std::min (step, v.size() - p), b.begin());
+            fft.performRealOnlyForwardTransform (b.data());
+            for (size_t k = 0; k < n; ++k)
+            {
+                const auto y = std::complex<float> (b[2 * k], b[2 * k + 1]) * std::complex<float> (H[2 * k], H[2 * k + 1]);
+                b[2 * k] = y.real(); b[2 * k + 1] = y.imag();
+            }
+            fft.performRealOnlyInverseTransform (b.data());
+            for (size_t i = 0; i < n; ++i) out[p + i] += b[i];
+        }
+        out.resize (v.size());
+        v = std::move (out);
+    }
+
+    // the layers that are on, summed; peak at -6 dB. All of them whole recordings. `trim`: without what piles up.
     struct Pair { Mono left, right; };
-    inline Pair sum (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from, double to, bool twoSides)
+    inline Pair sum (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from, double to, bool twoSides, bool trim = false)
     {
         Pair out;
         for (size_t i = 0; i < x.size(); ++i)
@@ -357,10 +445,15 @@ namespace umbrella
             add (out.left, twoSides ? g * side.left : g);
             if (twoSides) add (out.right, g * side.right);
         }
+        if (trim)
+        {
+            const auto cut = x.pileUp (set, twoSides);
+            if (*std::min_element (cut.begin(), cut.end()) < -0.05f) { const auto h = toneFilter (cut); filter (out.left, h); if (twoSides) filter (out.right, h); }
+        }
         if (const float top = std::max (peakOf (out.left), peakOf (out.right)); top > 0) for (auto* m : { &out.left, &out.right }) for (auto& v : *m) v *= 0.5f / top;
         return out;
     }
-    inline Mono mix (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from = 0, double to = 1e9) { return sum (x, set, linedUp, from, to, false).left; }
+    inline Mono mix (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from = 0, double to = 1e9, bool trim = false) { return sum (x, set, linedUp, from, to, false, trim).left; }
     // the ring as a left and a right recording, in step with each other and at one common gain
-    inline Pair mixPair (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from = 0, double to = 1e9) { return sum (x, set, linedUp, from, to, true); }
+    inline Pair mixPair (const XRay& x, const std::vector<LayerSetting>& set, bool linedUp, double from = 0, double to = 1e9, bool trim = false) { return sum (x, set, linedUp, from, to, true, trim); }
 }

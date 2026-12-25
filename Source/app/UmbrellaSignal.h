@@ -47,13 +47,11 @@ namespace umbrella
     }
 
     // ---- files ----
-    // a WAV's samples, the louder side if it is stereo; empty if it can't be read
+    // a recording's samples (WAV, AIFF or FLAC), the louder side if it is stereo; empty if it can't be read
     inline Mono readWav (const juce::File& f, double& rate)
     {
-        juce::WavAudioFormat wav;
-        auto stream = f.createInputStream();
-        if (stream == nullptr) return {};   // moved or deleted
-        std::unique_ptr<juce::AudioFormatReader> r (wav.createReaderFor (stream.release(), true));
+        juce::AudioFormatManager formats; formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (f));   // null when it was moved or deleted
         if (r == nullptr || r->lengthInSamples <= 0 || r->lengthInSamples > (int64_t) (600 * 192000)) return {};
         rate = r->sampleRate;
         const int n = (int) r->lengthInSamples, ch = (int) std::max (1u, r->numChannels);
@@ -234,7 +232,7 @@ namespace umbrella
         const Check* find (const char* n) const { for (auto& c : checks) if (c.name == n) return &c; return nullptr; }
     };
 
-    enum class From { outboard, plugins };
+    enum class From { outboard, plugins, daw };   // daw: the signal was played and recorded in another program
 
     // where `other` matches `ref` when every frequency's phase has the same say. A held note matches a cycle away nearly as
     // well as in place, but its attack and its upper harmonics don't, so this settles which it is.
@@ -265,12 +263,13 @@ namespace umbrella
     inline constexpr double kQuickFrom = 9.0, kQuickTo = 21.0;
 
     // how loud a recording came back. False: there is nothing in it.
-    inline bool checkLevel (Report& r, const Mono& rec, bool loop, bool whole)
+    inline bool checkLevel (Report& r, const Mono& rec, From from, bool whole)
     {
+        const bool loop = from == From::outboard, daw = from == From::daw;
         r.peakDb = toDb (peakOf (rec));
         if (r.peakDb < -70.0f)
         {
-            r.add (Check::problem, "Level", "Nothing", loop ? "Nothing came back. Check the cables, the output and input you chose, and that the gear is on."
+            r.add (Check::problem, "Level", "Nothing", daw ? "The recording is silent. Was the right track bounced?" : loop ? "Nothing came back. Check the cables, the output and input you chose, and that the gear is on."
                                                             : "The chain is silent. Check that nothing in it is muted or gated shut.");
             return false;
         }
@@ -281,7 +280,10 @@ namespace umbrella
             const float top = peakOf (rec) * 0.999f;
             for (float x : rec) { run = std::abs (x) >= top ? run + 1 : 0; longest = std::max (longest, run); }
             const auto v = juce::String (r.peakDb, 1) + " dB";
-            if (! loop) r.add (Check::good, "Level", v, r.peakDb > 0 ? "Louder than a file can hold, so it is turned down to fit." : "Fine for a plugin chain.");
+            if (daw && r.peakDb < 0.01f && r.peakDb > -0.1f && longest >= 4) r.add (Check::problem, "Level", "Clipping", "The recording is clipped. Turn it down in the DAW and bounce it again.");
+            else if (daw && r.peakDb < -36.0f) r.add (Check::note, "Level", v, "Quiet. It works, but -12 to -3 dB is best.");
+            else if (daw) r.add (Check::good, "Level", v, r.peakDb > 0 ? "Louder than a file can hold, so it is turned down to fit." : "Loud enough, and no clipping.");
+            else if (! loop) r.add (Check::good, "Level", v, r.peakDb > 0 ? "Louder than a file can hold, so it is turned down to fit." : "Fine for a plugin chain.");
             else if (r.peakDb > -0.1f && longest >= 4) r.add (Check::problem, "Level", "Clipping", "The return is clipping. Turn the input or the gear's output down.");
             else if (r.peakDb > -3.0f) r.add (whole ? Check::note : Check::problem, "Level", v, "Very close to clipping. Aim for -12 to -3 dB.");
             else if (r.peakDb < -30.0f) r.add (Check::problem, "Level", v, "Too quiet. Turn the input up until it reads -12 to -3 dB.");
@@ -297,7 +299,7 @@ namespace umbrella
     {
         Report r;
         const bool whole = signal.size() == (size_t) kSignalLength && start <= 0.0, loop = from == From::outboard;
-        if (! checkLevel (r, rec, loop, whole)) return r;
+        if (! checkLevel (r, rec, from, whole)) return r;
 
         // delay: matched over the blips, chirps, noise and first playing (or all there is of it)
         auto piece = [&] (const Mono& v, double a, double b) { const size_t n = v.size(), i = std::min (n, at (a)), j = std::min (n, at (b)); return Mono (v.begin() + (long) i, v.begin() + (long) j); };
@@ -305,7 +307,8 @@ namespace umbrella
         const auto m = latency::correlate (piece (signal, lead, lead + 27.0), piece (rec, lead, lead + 29.0), 0, (int) at (1.5));
         if (m.score < 0.03f)
         {
-            r.add (Check::problem, "Delay", "Not found", loop ? "What came back doesn't match the test signal. Is another sound on this input?"
+            r.add (Check::problem, "Delay", "Not found", from == From::daw ? "This recording doesn't match the test signal. Is it the right file, with NAM or IR chosen as it was for the signal?"
+                                                              : loop ? "What came back doesn't match the test signal. Is another sound on this input?"
                                                               : "The chain changes the sound too much to line it up. Turn off any reverb, delay or pitch effect.");
             return r;
         }
@@ -370,5 +373,19 @@ namespace umbrella
         }
         r.usable = ! r.anyProblem();
         return r;
+    }
+
+    // A recording from another program can begin anywhere: this finds where `sent` starts in it, and gives the recording from a
+    // tenth of a second before that. `begin`: where that is in `rec`, below 0 if it was cut off. `from`, `to`: the part of
+    // `sent` to look for, in seconds.
+    inline Mono fromItsStart (const Mono& rec, const Mono& sent, double from, double to, long& begin)
+    {
+        const Mono part (sent.begin() + (long) std::min (sent.size(), at (from)), sent.begin() + (long) std::min (sent.size(), at (to)));
+        const Mono there (rec.begin(), rec.begin() + (long) std::min (rec.size(), at (to + 120.0)));   // up to two minutes in
+        const auto m = latency::correlate (part, there, 0, (int) std::max ((size_t) 1, there.size()) - 1);
+        begin = (long) m.lag - (long) at (from) - (long) at (0.1);
+        Mono v ((size_t) std::max (0L, -begin), 0.0f);
+        if (begin < (long) rec.size()) v.insert (v.end(), rec.begin() + std::max (0L, begin), rec.end());
+        return v;
     }
 }

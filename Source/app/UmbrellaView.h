@@ -47,11 +47,16 @@ namespace umbrella
             templatesB.onClick = [this] { templateMenu(); };
             addAndMakeVisible (templatesB);
 
-            for (auto* b : { &outboardB, &pluginsB }) { b->setClickingTogglesState (true); b->setRadioGroupId (1); addAndMakeVisible (*b); }
+            for (auto* b : { &outboardB, &pluginsB, &dawB }) { b->setClickingTogglesState (true); b->setRadioGroupId (1); addAndMakeVisible (*b); }
             outboardB.setTooltip ("Real gear: out of the interface, through your amp or pedal, and back in");
             pluginsB.setTooltip ("Plugins, NAMs and IRs, played through inside the app");
             outboardB.onClick = [this] { if (outboardB.getToggleState()) setFrom (From::outboard); };
             pluginsB.onClick = [this] { if (pluginsB.getToggleState()) setFrom (From::plugins); };
+            dawB.setTooltip ("Play the signal through anything in any DAW, record it there, and bring the recording in here");
+            dawB.onClick = [this] { if (dawB.getToggleState()) setFrom (From::daw); };
+            signalB.setTooltip ("A 48 kHz, 24-bit mono WAV to put on a track in your DAW");
+            signalB.onClick = [this] { chooseSignalCopy(); };
+            addChildComponent (signalB);
 
             sendC.onChange = [this] { changed(); };
             addChildComponent (sendC);
@@ -138,6 +143,7 @@ namespace umbrella
 
             addChildComponent (plate);
             plate.before.onClick = plate.after.onClick = [this] { io.choose (plate.lined()); drawPlate(); };
+            plate.trim.onClick = [this] { drawPlate(); tellFinding(); remix = io.active() ? 1 : 0; };
             plate.listen.setTooltip ("Plays ten seconds of the mix. Switch between the two while it plays.");
             plate.listen.onClick = [this] { if (io.active()) { io.stop(); refresh(); } else playMix (0.0); };
             for (size_t i = 0; i < rows.size(); ++i)
@@ -195,7 +201,8 @@ namespace umbrella
         void setFrom (From f)
         {
             from = f;
-            (f == From::outboard ? outboardB : pluginsB).setToggleState (true, juce::dontSendNotification);
+            if (f == From::daw && kept.empty()) { ringMics = 1; ringC.setSelectedId (1, juce::dontSendNotification); }   // one recording for each spot
+            (f == From::outboard ? outboardB : f == From::daw ? dawB : pluginsB).setToggleState (true, juce::dontSendNotification);
             changed();
             resized();
             repaint();
@@ -263,7 +270,7 @@ namespace umbrella
         // the ones that come with it
         static std::vector<std::unique_ptr<juce::XmlElement>> templates()
         {
-            struct T { const char* name; int make; bool outboard; double send; std::vector<const char*> mics; const char* hint; bool ring = false; };
+            struct T { const char* name; int make; bool outboard; double send; std::vector<const char*> mics; const char* hint; bool ring = false, daw = false; };
             const std::vector<const char*> four { "SM57", "Vin Vet", "TLM102", "Tube condenser" };
             const std::vector<T> all {
                 { "Amp into a load box", 0, true, -20, { "Line" }, "Output to the amp's input, amp to the load box, its line out to your input. A tube amp must always have a load or a speaker." },
@@ -272,19 +279,22 @@ namespace umbrella
                 { "Amp in a ring of eight mics", 0, true, -20, { "SM57" }, "Output to the amp's input. Keep the mic at the same height and distance at every spot, pointing at the amp.", true },
                 { "Pedal or preamp", 0, true, -20, { "Line" }, "Output to the pedal's input, and its output to your input. A reamp box helps if it sounds thin or too bright." },
                 { "Plugin chain", 0, false, 0, {}, edition::umbrella ? "Load the plugins above. Turn off reverb, delay and modulation." : "Load the plugins above, or copy them from a track. Turn off reverb, delay and modulation." },
+                { "A rig in any DAW", 0, false, 0, {}, "Leave reverb, delay and modulation off on the track.", false, true },
                 { "Cabinet, one mic", 1, true, -20, { "SM57" }, "Output to a clean power amp, that to the cabinet, a mic on the speaker. Keep it clean and not too loud." },
                 { "Cabinet, four mics", 1, true, -20, four, "Output to a clean power amp, that to the cabinet, four mics on the speaker. Each gets its own IR, and so does the mix." },
                 { "Cabinet in a ring of eight mics", 1, true, -20, { "SM57" }, "Output to a clean power amp, that to the cabinet. Keep the mic at the same height and distance at every spot.", true },
                 { "Cabinet or EQ plugin", 1, false, 0, {}, "Load a cabinet or an EQ. Leave out amps and drives: an IR can't hold distortion." },
+                { "Cabinet or EQ in any DAW", 1, false, 0, {}, "Only the cabinet or EQ on the track, no amp or drive.", false, true },
                 { "Reverb unit, plate or spring", 2, true, -20, { "Line" }, "Output to the unit's input, its output to your input. Set the unit fully wet." },
                 { "Room", 2, true, -20, { "TLM102" }, "Output to a speaker in the room, a mic where you would listen. Keep still and quiet while it plays." },
-                { "Reverb plugin", 2, false, 0, {}, "Load a reverb, fully wet, with its modulation off." } };
+                { "Reverb plugin", 2, false, 0, {}, "Load a reverb, fully wet, with its modulation off." },
+                { "Reverb in any DAW", 2, false, 0, {}, "Only the reverb on the track, fully wet, modulation off.", false, true } };
             std::vector<std::unique_ptr<juce::XmlElement>> v;
             for (auto& t : all)
             {
                 auto x = std::make_unique<juce::XmlElement> ("UmbrellaTemplate");
                 x->setAttribute ("name", t.name); x->setAttribute ("make", t.make); x->setAttribute ("outboard", t.outboard);
-                x->setAttribute ("sendDb", t.send); x->setAttribute ("hint", t.hint); if (t.ring) x->setAttribute ("ring", 1);
+                x->setAttribute ("sendDb", t.send); x->setAttribute ("hint", t.hint); if (t.ring) x->setAttribute ("ring", 1); if (t.daw) x->setAttribute ("daw", 1);
                 for (size_t i = 0; i < t.mics.size(); ++i) { auto* m = x->createNewChildElement ("Mic"); m->setAttribute ("name", t.mics[i]); m->setAttribute ("index", (int) i); }
                 v.push_back (std::move (x));
             }
@@ -297,7 +307,7 @@ namespace umbrella
             setMake ((Make) juce::jlimit (0, 2, x.getIntAttribute ("make")));
             const bool out = x.getBoolAttribute ("outboard", true);
             juce::StringArray problems;
-            const int around = out ? x.getIntAttribute ("ring") : 0;   // how many mics go round it; 0 is no ring
+            const int around = out || x.getBoolAttribute ("daw") ? x.getIntAttribute ("ring") : 0;   // how many mics go round it; 0 is no ring
             if (around > 0) clearLayers();
             if (kept.empty()) setRing (around > 0, around == 2 || around == 4 || around == 8 ? around : 1);
             if (out)
@@ -329,7 +339,7 @@ namespace umbrella
                 chain.collect();
             }
             hint = x.getStringAttribute ("hint");
-            setFrom (out ? From::outboard : From::plugins);
+            setFrom (out ? From::outboard : x.getBoolAttribute ("daw") ? From::daw : From::plugins);
             if (! problems.isEmpty()) fail (problems.joinIntoString (" "));
         }
 
@@ -338,7 +348,7 @@ namespace umbrella
         {
             auto x = std::make_unique<juce::XmlElement> ("UmbrellaTemplate");
             x->setAttribute ("name", nameE.getText()); x->setAttribute ("make", (int) make); x->setAttribute ("outboard", from == From::outboard);
-            x->setAttribute ("sendDb", sendDb.getValue()); x->setAttribute ("send", sendC.getText()); x->setAttribute ("hint", hint); if (ringOn) x->setAttribute ("ring", ringMics);
+            x->setAttribute ("sendDb", sendDb.getValue()); x->setAttribute ("send", sendC.getText()); x->setAttribute ("hint", hint); if (ringOn) x->setAttribute ("ring", ringMics); if (from == From::daw) x->setAttribute ("daw", 1);
             for (auto i : micsOn())
             {
                 auto* m = x->createNewChildElement ("Mic");
@@ -425,7 +435,7 @@ namespace umbrella
                 const bool rug = onRing() && step <= Step::capture;
                 if (rug) look::rug (g, m.toFloat(), spots()); else look::engraving (g, m.toFloat(), report.bands);
                 g.setColour (look::ink); g.setFont (look::text (14.0f));
-                g.drawText (rug ? juce::String (ringPass() * ringMics >= ring::kSpots ? "All eight spots are in." : "Seen from above. Yellow: where " + juce::String (ringMics == 1 ? "the mic goes" : "the mics go") + " now.") : report.bands != Bands {} ? "What comes back, by frequency (Hz). Yellower is stronger." : "The canopy lights up with what comes back.", caption, juce::Justification::centred);
+                g.drawText (rug ? juce::String (ringPass() * ringMics >= ring::kSpots ? "All eight spots are in." : from == From::daw ? juce::String ("Seen from above. Your recordings fill the spots in order, from 1.") : "Seen from above. Yellow: where " + juce::String (ringMics == 1 ? "the mic goes" : "the mics go") + " now.") : report.bands != Bands {} ? "What comes back, by frequency (Hz). Yellower is stronger." : "The canopy lights up with what comes back.", caption, juce::Justification::centred);
             }
             paintRight (g);
             paintFoot (g);
@@ -442,16 +452,17 @@ namespace umbrella
                 makeB[1].setBounds (row.removeFromLeft (row.getWidth() / 2 - 3)); row.removeFromLeft (6); makeB[2].setBounds (row);
                 l.removeFromTop (6);
             }
-            const bool out = from == From::outboard;
+            const bool out = from == From::outboard, daw = from == From::daw, plug = from == From::plugins;
             auto pick = l.removeFromTop (28);
-            outboardB.setBounds (pick.removeFromLeft (pick.getWidth() / 2).withTrimmedRight (4));
-            pluginsB.setBounds (pick.withTrimmedLeft (4));
+            outboardB.setBounds (pick.removeFromLeft (pick.getWidth() / 3 - 6)); pick.removeFromLeft (6);
+            pluginsB.setBounds (pick.removeFromLeft (pick.getWidth() / 2 - 3)); pick.removeFromLeft (6);
+            dawB.setBounds (pick);
             l.removeFromTop (8);
             for (auto* x : std::initializer_list<juce::Component*> { &sendC, &sendDb }) x->setVisible (out);
             for (auto& m : mics) { m.name.setVisible (out); m.input.setVisible (out); }
-            ringB.setVisible (out); ringC.setVisible (out && ringOn);
-            for (auto& b : slots) b.setVisible (! out);
-            copyB.setVisible (! out && ! edition::umbrella); settingsB.setVisible (edition::umbrella); rights.setVisible (! out);
+            signalB.setVisible (daw); ringB.setVisible (out || daw); ringC.setVisible (out && ringOn);
+            for (auto& b : slots) b.setVisible (plug);
+            copyB.setVisible (plug && ! edition::umbrella); settingsB.setVisible (edition::umbrella); rights.setVisible (plug);
             if (out)
             {
                 settingsB.setBounds (l.withHeight (22).removeFromRight (124).translated (0, -6));
@@ -468,6 +479,14 @@ namespace umbrella
                     m.input.setBounds (r.removeFromRight (108)); m.name.setBounds (ringOn ? r.withTrimmedRight (5).withLeft (left().getX()) : r.withTrimmedRight (5));
                 }
                 if (ringOn) { l.removeFromTop (20); ringC.setBounds (l.removeFromTop (28)); l.removeFromTop (6); }
+            }
+            else if (daw)
+            {
+                l.removeFromTop (4);
+                signalB.setBounds (l.removeFromTop (30)); l.removeFromTop (12);
+                dawSteps = l.removeFromTop (178); l.removeFromTop (4);
+                auto row = l.removeFromTop (26);
+                ringB.setBounds (row.removeFromLeft (108)); settingsB.setBounds (row.removeFromRight (124));
             }
             else
             {
@@ -558,7 +577,7 @@ namespace umbrella
 
         std::array<juce::TextButton, 3> makeB { juce::TextButton ("NAM"), juce::TextButton ("Cabinet IR"), juce::TextButton ("Reverb IR") };
         juce::TextButton templatesB { "Templates..." };
-        juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, copyB { "Copy from a track..." }, settingsB { "Audio settings..." }, mainB, otherB,
+        juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, dawB { "From a DAW" }, signalB { "Save the signal..." }, copyB { "Copy from a track..." }, settingsB { "Audio settings..." }, mainB, otherB,
                          colabB { "Open Google Colab" }, filesB { "Show the files" }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
         struct Mic { juce::ComboBox name, input; juce::Rectangle<int> disc; };
@@ -573,13 +592,14 @@ namespace umbrella
         juce::TextButton ringB { "Ring of eight" }, pairB { "Left and right" }, monoB { "One, in mono" };
         juce::ComboBox ringC;
         juce::Slider depth { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
-        bool onRing() const { return ringOn && from == From::outboard; }
+        bool onRing() const { return ringOn && from != From::plugins; }
         int ringPass() const { return (int) kept.size() / ringMics; }
         bool wantsPair() const { return ringOn && pairB.getToggleState(); }
         std::array<look::Spot, ring::kSpots> spots() const
         {
             std::array<look::Spot, ring::kSpots> v; v.fill (look::Spot::later);
-            if (ringPass() * ringMics < ring::kSpots) for (int m = 0; m < ringMics; ++m) v[(size_t) ring::spotOf (m, ringPass(), ringMics)] = look::Spot::now;
+            if (from == From::daw) v.fill (look::Spot::now);
+            else if (ringPass() * ringMics < ring::kSpots) for (int m = 0; m < ringMics; ++m) v[(size_t) ring::spotOf (m, ringPass(), ringMics)] = look::Spot::now;
             for (auto& l : kept) if (l->spot >= 0) v[(size_t) l->spot] = look::Spot::done;
             return v;
         }
@@ -617,7 +637,7 @@ namespace umbrella
         juce::ToggleButton rights { "Its license lets me capture it" };
         juce::TextEditor nameE;
         std::unique_ptr<juce::FileChooser> chooser;
-        juce::Rectangle<int> nameLabel, hintArea, footText, markArea;
+        juce::Rectangle<int> dawSteps, nameLabel, hintArea, footText, markArea;
 
         // ---- layout ----
         juce::Rectangle<int> body() const { return getLocalBounds().withTrimmedTop (look::kHead + 18).withTrimmedBottom (look::kFoot + 32).reduced (look::kMargin, 0); }
@@ -679,6 +699,11 @@ namespace umbrella
                 if (ringOn) label (ringC.getBounds(), "How many of it do you have?");
                 else for (size_t i = 0; i < mics.size(); ++i) { const bool open = step <= Step::capture && kept.size() + i < (size_t) kMaxLayers; look::disc (g, mics[i].disc.toFloat(), open ? kept.size() + i : i, open && inputOf (i) >= 0); }
             }
+            if (from == From::daw)
+                paragraph (g, dawSteps, juce::String ("1. Put the signal on a track in a 48 kHz session, at 0 dB, with no fades.\n"
+                                                      "2. Run it through your plugins, or out to your amp and back.\n"
+                                                      "3. Bounce or record all of it, plus a second, with no limiter, normalizing or fades.\n")
+                                                      + (ringOn ? "4. One recording for each spot, all from the same start. Name them 1 to 8, then bring them in together." : "4. Bring it in here. Several mics can come in together, if they all start at the same point."), look::soft, 13.5f);
             g.setColour (look::soft); g.setFont (look::text (13.5f));
             g.drawText ("Capture name", nameLabel, juce::Justification::centredLeft);
             if (from == From::outboard && sendC.getSelectedItemIndex() >= 0 && sendC.getSelectedItemIndex() < 2)
@@ -776,7 +801,7 @@ namespace umbrella
             if (report.checks.empty())
             {
                 paragraph (g, r, busy == Busy::no || busy == Busy::loading || busy == Busy::downloading
-                                     ? (isIr() ? "Press Check to play a sweep. Level, delay, noise and distortion show up here." : "Press Check to play twelve seconds of the test signal. Level, delay and noise show up here.")
+                                     ? (from == From::daw ? "Bring a recording in, and its level, where it starts and its noise show up here." : isIr() ? "Press Check to play a sweep. Level, delay, noise and distortion show up here." : "Press Check to play twelve seconds of the test signal. Level, delay and noise show up here.")
                                      : "The results show up here as soon as the signal has played.");
                 return;
             }
@@ -850,7 +875,7 @@ namespace umbrella
 
         void clearLayers() { depth.setValue (0.0, juce::dontSendNotification); kept.clear(); ray = keptRay = nullptr; settings.clear(); takes.clear(); }
 
-        void drawPlate() { plate.show (ray, settings); }
+        void drawPlate() { plate.show (ray, settings, wantsPair()); }
 
         void fillRows()
         {
@@ -880,10 +905,24 @@ namespace umbrella
             const auto t = ray->twins (settings);
             if (on > 1) v.add (ray->all()[t.a]->name + " and " + ray->all()[t.b]->name + " are " + juce::String (juce::roundToInt (t.alike * 100)) + "% alike"
                                + (t.alike > 0.9 && ! ringOn ? ", so one of them could go." : "."));
+            if (on > 1 && plate.trims())
+            {
+                const auto& c = plate.trimmed();
+                const auto low = std::min_element (c.begin(), c.end());
+                if (*low > -1.0f) v.insert (0, "The mics don't pile up in one place, so there is next to nothing to trim.");
+                else
+                {
+                    int a = (int) std::distance (c.begin(), low), b = a;   // around the deepest point, down to half of it
+                    while (a > 0 && c[(size_t) a - 1] < *low / 2) --a;
+                    while (b < XRay::kPoints - 1 && c[(size_t) b + 1] < *low / 2) ++b;
+                    const double f = XRay::hz (a), t = XRay::hz (b);
+                    v.insert (0, "The mics pile up most " + (f < 45 ? "below " + hertz (t) : t > 15500 ? "above " + hertz (f) : "from " + hertz (f) + " to " + hertz (t)) + ", so up to " + juce::String (-*low, 1) + " dB is trimmed there.");
+                }
+            }
             juce::StringArray adds;
             for (size_t i = 0; i < ray->size() && on > 1; ++i) if (settings[i].on)
                 if (const auto a = ray->adds (i, settings); a.first > 0) adds.add (ray->all()[i]->name + " is strongest " + (a.first < 45 ? "below " + hertz (a.second) : a.second > 15500 ? "above " + hertz (a.first) : "from " + hertz (a.first) + " to " + hertz (a.second)));
-            if (! adds.isEmpty()) { while (adds.size() > 3) adds.remove (adds.size() - 1); v.add (adds.joinIntoString ("; ") + "."); }
+            if (! adds.isEmpty()) { while (adds.size() > (plate.trims() ? 2 : 3)) adds.remove (adds.size() - 1); v.add (adds.joinIntoString ("; ") + "."); }
             message = v.isEmpty() ? juce::String ("Only one layer is on.") : v.joinIntoString (" ");
             repaint (foot());
         }
@@ -910,7 +949,7 @@ namespace umbrella
 
         void placeGuitar()
         {
-            if (step == Step::xray) guitarC.setBounds (plate.getRight() - 16 - 212, plate.getY() + 14, 212, 26);
+            if (step == Step::xray) guitarC.setBounds (plate.getRight() - 16 - 146, plate.getY() + 14, 146, 26);
             else guitarC.setBounds (right().withTrimmedBottom (88).removeFromBottom (30));
         }
         void guitarLabel (juce::Graphics& g)
@@ -999,15 +1038,15 @@ namespace umbrella
             if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
             if (stopTape) stopTape();
             const int turn = ++mixing;
-            worker.addJob ([this, turn, from, x = ray, set = settings, picked = dry, guitar = signal, swept = sweep, space = make == Make::space, two = wantsPair(), rate = d->getCurrentSampleRate(), safe = juce::Component::SafePointer<View> (this)]
+            worker.addJob ([this, turn, from, x = ray, set = settings, picked = dry, guitar = signal, swept = sweep, space = make == Make::space, two = wantsPair(), trim = plate.trims(), rate = d->getCurrentSampleRate(), safe = juce::Component::SafePointer<View> (this)]
             {
                 if (turn != mixing.load()) return;
                 // the last passage, which every whole capture has; both ways equally loud, so it is the tone that is compared
                 auto heard = [&] (bool lined)
                 {
-                    if (swept == nullptr) return std::make_shared<Pair> (sum (*x, set, lined, 181, 189, two));
+                    if (swept == nullptr) return std::make_shared<Pair> (sum (*x, set, lined, 181, 189, two, trim && lined));
                     const Mono plain = dryGuitar (picked, guitar);
-                    const auto recs = sum (*x, set, lined, 0, 1e9, two);
+                    const auto recs = sum (*x, set, lined, 0, 1e9, two, trim && lined);
                     if (! two) return std::make_shared<Pair> (Pair { ir::convolve (plain, ir::impulse (recs.left, *swept, space).sound), {} });
                     const auto h = ir::impulses (recs, *swept, space);
                     return std::make_shared<Pair> (Pair { ir::convolve (plain, h.left), ir::convolve (plain, h.right) });
@@ -1043,6 +1082,7 @@ namespace umbrella
             }
             const bool room = kept.size() < (size_t) kMaxLayers;
             m.addItem ("Record more mics on the same gear", room, false, [this] { io.stop(); setFrom (From::outboard); step = Step::source; report = {}; refresh(); });
+            m.addItem ("Recordings from a DAW...", room, false, [this] { io.stop(); setFrom (From::daw); chooseRecordings(); });
             juce::PopupMenu saved;
             if (! isIr()) for (auto& p : Package::all())
             {
@@ -1067,7 +1107,7 @@ namespace umbrella
             { if (fc.getResult() != juce::File()) addNam (fc.getResult()); });
         }
 
-        void goOn() { io.stop(); setFrom (From::outboard); step = Step::source; report = {}; refresh(); }
+        void goOn() { io.stop(); if (from == From::plugins) setFrom (From::outboard); step = Step::source; report = {}; refresh(); }
 
         void saveMix()
         {
@@ -1076,9 +1116,9 @@ namespace umbrella
             for (size_t i = 0; i < kept.size(); ++i) if (settings[i].on) names.add (kept[i]->name);
             if (isIr()) { saveIr (nullptr); return; }
             if (wantsPair()) { savePair (names.joinIntoString (" + ")); return; }
-            later (Busy::analysing, "Mixing " + names.joinIntoString (", ") + "...", [this, x = ray, set = settings, name = nameE.getText(), what = names.joinIntoString (" + "), f = from]
+            later (Busy::analysing, "Mixing " + names.joinIntoString (", ") + "...", [this, x = ray, set = settings, name = nameE.getText(), what = names.joinIntoString (" + "), f = from, trim = plate.trims()]
             {
-                auto r = std::make_shared<Report> (analyse (*signal, mix (*x, set, true), From::outboard));
+                auto r = std::make_shared<Report> (analyse (*signal, mix (*x, set, true, 0, 1e9, trim), From::outboard));
                 juce::String err;
                 Package p;
                 if (! r->usable)
@@ -1089,7 +1129,7 @@ namespace umbrella
                 else
                 {
                     p = Package::save (Package::home(), name, *r, f, what, err);
-                    if (err.isEmpty() && ! p.saveMics (*x, set)) err = "The mix is saved, but its separate mics couldn't be. Is the disk full?";
+                    if (err.isEmpty() && ! p.saveMics (*x, set, trim ? x->pileUp (set, false) : XRay::Curve {})) err = "The mix is saved, but its separate mics couldn't be. Is the disk full?";
                 }
                 return [this, r, p, err]
                 {
@@ -1106,9 +1146,9 @@ namespace umbrella
         // the ring as a left and a right capture
         void savePair (const juce::String& what)
         {
-            later (Busy::analysing, "Mixing the left and the right...", [this, x = ray, set = settings, name = nameE.getText(), what, f = from]
+            later (Busy::analysing, "Mixing the left and the right...", [this, x = ray, set = settings, name = nameE.getText(), what, f = from, trim = plate.trims()]
             {
-                auto two = mixPair (*x, set, true);
+                auto two = mixPair (*x, set, true, 0, 1e9, trim);
                 auto l = std::make_shared<Report> (analyse (*signal, two.left, From::outboard)), r = std::make_shared<Report> (analyse (*signal, two.right, From::outboard));
                 juce::String err;
                 Package p;
@@ -1121,7 +1161,7 @@ namespace umbrella
                     r->delay = l->delay;
                     p = Package::savePair (Package::home(), name, *l, *r, f, what, err);
                 }
-                if (err.isEmpty() && ! p.saveMics (*x, set)) err = "The pair is saved, but its separate mics couldn't be. Is the disk full?";
+                if (err.isEmpty() && ! p.saveMics (*x, set, trim ? x->pileUp (set, true) : XRay::Curve {})) err = "The pair is saved, but its separate mics couldn't be. Is the disk full?";
                 if (err.isEmpty())
                 {
                     // both side by side under their own names, to be picked together in Colab
@@ -1145,11 +1185,11 @@ namespace umbrella
         // an IR of one take, or of the mix on the X-ray
         void saveIr (std::shared_ptr<const Mono> take)
         {
-            later (Busy::analysing, "Working out the IR...", [this, take, x = take == nullptr ? ray : nullptr, set = settings, name = nameE.getText(), two = take == nullptr && wantsPair()]
+            later (Busy::analysing, "Working out the IR...", [this, take, x = take == nullptr ? ray : nullptr, set = settings, name = nameE.getText(), two = take == nullptr && wantsPair(), trim = plate.trims()]
             {
-                const Mono rec = take != nullptr ? *take : mix (*x, set, true);
+                const Mono rec = take != nullptr ? *take : mix (*x, set, true, 0, 1e9, trim);
                 juce::String err;
-                const auto f = ir::save (ir::home(), name, rec, *sweep, make == Make::space, x.get(), set, err, two ? std::make_unique<Pair> (mixPair (*x, set, true)).get() : nullptr);
+                const auto f = ir::save (ir::home(), name, rec, *sweep, make == Make::space, x.get(), set, err, two ? std::make_unique<Pair> (mixPair (*x, set, true, 0, 1e9, trim)).get() : nullptr);
                 auto s = std::make_shared<Score>(), t = std::make_shared<Score>();
                 const auto bands = bandsOf (rec, at (ir::kFrom - ir::kStart), rec.size());
                 if (err.isEmpty()) 
@@ -1188,14 +1228,14 @@ namespace umbrella
         int inputOf (size_t mic) const { const int id = mics[mic].input.getSelectedId(); return id > 0 && id != kOff ? id - 1 : -1; }
         std::vector<size_t> micsOn() const { std::vector<size_t> v; for (size_t i = 0; i < mics.size(); ++i) if (inputOf (i) >= 0) v.push_back (i); return v; }
         bool deviceReady() const { return devices.getCurrentAudioDevice() != nullptr && sendC.getSelectedItemIndex() >= 0 && ! wanted().empty() && enoughInputs(); }
-        bool sourceReady() const { return from == From::outboard ? deviceReady() : ! chain.empty() && rights.getToggleState(); }
+        bool sourceReady() const { return from == From::daw || (from == From::outboard ? deviceReady() : ! chain.empty() && rights.getToggleState()); }
 
         void refresh()
         {
             const bool free = busy == Busy::no, setup = free && step <= Step::capture;
-            for (auto* c : std::initializer_list<juce::Component*> { &outboardB, &pluginsB, &sendC, &sendDb, &copyB, &rights, &nameE, &templatesB }) c->setEnabled (setup);
+            for (auto* c : std::initializer_list<juce::Component*> { &signalB, &sendC, &sendDb, &copyB, &rights, &nameE, &templatesB }) c->setEnabled (setup);
             const bool fresh = setup && ! (ringOn && ! kept.empty());   // a ring that has begun keeps its setup
-            for (auto* c : std::initializer_list<juce::Component*> { &outboardB, &pluginsB, &templatesB }) c->setEnabled (fresh);
+            for (auto* c : std::initializer_list<juce::Component*> { &outboardB, &pluginsB, &dawB, &templatesB }) c->setEnabled (fresh);
             for (auto* c : std::initializer_list<juce::Component*> { &ringB, &ringC }) c->setEnabled (setup && kept.empty());
             for (auto& b : makeB) b.setEnabled (fresh);
             for (auto& b : slots) b.setEnabled (setup);
@@ -1205,7 +1245,7 @@ namespace umbrella
             nameE.setEnabled (setup || (free && step == Step::xray));
             const bool seen = ray != nullptr && ray->size() > 0 && ! (onRing() && step != Step::xray) && step <= Step::xray && (ray->size() > 1 || step == Step::xray);
             plate.setVisible (seen);
-            plate.listen.setVisible (step == Step::xray); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
+            plate.listen.setVisible (step == Step::xray); plate.trim.setVisible (step == Step::xray); plate.trim.setEnabled (free); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
             if (seen) drawPlate();
             for (auto& w : rows) w.setEnabled (true);
             fillRows();
@@ -1228,11 +1268,11 @@ namespace umbrella
                 bool any = false; for (auto& q : settings) any = any || q.on;
                 mainB.setButtonText (kept.size() > 1 ? (wantsPair() ? "Save the pair" : "Save the mix") : "Save"); mainB.setEnabled (any && kept.size() > 1); otherB.setButtonText (ringOn ? "The ring..." : "Add a layer...");
             }
-            else if (step == Step::source && onRing() && ! kept.empty()) { mainB.setButtonText ("Check"); mainB.setEnabled (sourceReady()); otherB.setButtonText (kept.size() > 1 ? "To the X-ray" : "Start again"); }
+            else if (step == Step::source && onRing() && ! kept.empty()) { mainB.setButtonText (startWord()); mainB.setEnabled (sourceReady() && kept.size() < (size_t) ring::kSpots); otherB.setButtonText (kept.size() > 1 ? "To the X-ray" : "Start again"); }
             else if (step == Step::train) { mainB.setButtonText ("Load the .nam"); otherB.setButtonText ("New capture"); }
             else if (step == Step::listen) { mainB.setButtonText (io.active() ? "Stop" : "Play"); mainB.setEnabled (heard); otherB.setButtonText ("New capture"); }
             else if (! ready()) { mainB.setButtonText ("Get the signal"); otherB.setButtonText ("Choose the file..."); }
-            else if (step == Step::source) { mainB.setButtonText ("Check"); mainB.setEnabled (sourceReady()); otherB.setButtonText (isIr() ? "Show the IRs" : "Earlier captures..."); }
+            else if (step == Step::source) { mainB.setButtonText (startWord()); mainB.setEnabled (sourceReady()); otherB.setButtonText (isIr() ? "Show the IRs" : "Earlier captures..."); }
             else { mainB.setButtonText ("Capture"); mainB.setEnabled (sourceReady()); otherB.setButtonText ("Check again"); }
 
             if (free && ! bad)
@@ -1244,7 +1284,10 @@ namespace umbrella
                 else if (step == Step::listen) message = (side.original.empty() ? package.name() : leftOf().name() + " and " + rightOf().name()) + (dry == nullptr ? ": the capture against the original." : ": the guitar dry, and through the capture.");
                 else if (! ready()) message = "First, NAM's test signal: a 27 MB download, once. After that, capturing needs no internet.";
                 else if (step == Step::source)
-                    message = from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? "Turn on your interface in Audio settings first."
+                    message = from == From::daw ? (! kept.empty() ? juce::String ((int) kept.size()) + (onRing() ? " of 8 are in. The next ones go on from there." : " on the X-ray. The next ones join them.")
+                                                     : onRing() ? "Save the signal, record it at each spot in your DAW, then bring the recordings in."
+                                                                : "Save the signal, play it through your rig in any DAW, then bring the recording in.")
+                            : from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? "Turn on your interface in Audio settings first."
                                                        : onRing() && inputOf (0) >= 0 && ! enoughInputs() ? juce::String (ringMics) + " mics need " + juce::String (ringMics) + " inputs in a row, and there are " + juce::String (inputsOn() - inputOf (0)) + " from " + mics[0].input.getText() + " on. Fewer mics can go round in more passes."
                                                        : onRing() && deviceReady() ? ringWords()
                                                        : deviceReady() ? (kept.empty() ? "Plug the output into your gear and your gear, or a mic on it, into an input. Then Check." : "Move the mics, leave the gear as it was, and Check. These join the " + juce::String (kept.size()) + " on the X-ray.")
@@ -1258,6 +1301,7 @@ namespace umbrella
             repaint();
         }
 
+        juce::String startWord() const { return from == From::daw ? "Bring it in..." : "Check"; }
         juce::String ringWords() const
         {
             const int p = ringPass(); const auto next = juce::String (ringMics == 1 ? "spot " : "spots ") + spotNumbers (p);
@@ -1281,6 +1325,7 @@ namespace umbrella
             else if (step == Step::train) chooseModel();
             else if (step == Step::listen) togglePlay();
             else if (! ready()) download();
+            else if (from == From::daw) chooseRecordings();
             else run (step != Step::source);
         }
 
@@ -1354,10 +1399,91 @@ namespace umbrella
             });
         }
 
+        // ---- by way of another DAW ----
+        void chooseSignalCopy()
+        {
+            if (! ready()) { fail ("Get NAM's test signal first, with the button on the left below."); return; }
+            const char* names[] { "TheUmbrella NAM signal.wav", "TheUmbrella cabinet sweep.wav", "TheUmbrella reverb sweep.wav" };
+            chooser = std::make_unique<juce::FileChooser> ("Save the signal for your DAW", juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile (names[(int) make]), "*.wav");
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting, [this] (const juce::FileChooser& fc)
+            { if (fc.getResult() != juce::File()) saveSignalTo (fc.getResult().withFileExtension ("wav")); });
+        }
+        void chooseRecordings()
+        {
+            chooser = std::make_unique<juce::FileChooser> (ringOn ? "The recordings, one for each spot" : "The recording, or several mics of it", juce::File::getSpecialLocation (juce::File::userHomeDirectory), "*.wav;*.aif;*.aiff;*.flac");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems, [this] (const juce::FileChooser& fc)
+            { if (! fc.getResults().isEmpty()) bringIn (fc.getResults()); });
+        }
+
+    public:
+        void saveSignalTo (const juce::File& f)
+        {
+            later (Busy::loading, "Saving the signal...", [this, f, s = isIr() ? sweep : signal]
+            {
+                // NAM's own file as it is: the trainer knows it by its samples
+                const bool ok = isIr() ? writeWav (f, *s) : f == TestSignal::file() || ((! f.existsAsFile() || f.deleteFile()) && TestSignal::file().copyFileTo (f));
+                return [this, f, ok] { if (! ok) { fail ("Couldn't save to " + f.getFullPathName()); return; } busy = Busy::no; refresh(); message = f.getFileName() + " is saved. Put it on a track in your DAW, in a 48 kHz session."; repaint(); };
+            });
+        }
+
+        // recordings of the signal that another program made: one is a capture, several are layers, and in a ring they are its spots
+        void bringIn (juce::Array<juce::File> files)
+        {
+            struct ByName { static int compareElements (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()); } } byName;   // 2 before 10
+            files.sort (byName);
+            const int room = kMaxLayers - (int) kept.size();
+            if (files.size() > room) { fail (room == 0 ? "All eight places are taken." : "There is room for " + juce::String (room) + (room == 1 ? " more recording, and " : " more recordings, and ") + juce::String (files.size()) + " were picked."); return; }
+            io.stop(); step = Step::source; report = {}; takes.clear();
+            juce::StringArray names; for (auto& f : files) names.add (f.getFileName());
+            broughtIn = names.joinIntoString (", ");
+            later (Busy::analysing, files.size() == 1 ? "Looking at " + names[0] + "..." : "Looking at the " + juce::String (files.size()) + " recordings...",
+                   [this, files, first = kept.empty(), zero = ringDelay, around = ringOn, start = isIr() ? ir::kStart : 0.0]() -> std::function<void()>
+            {
+                auto h = std::make_shared<Heard>();
+                h->all = kept;
+                std::vector<int> open;
+                for (int s = 0; s < ring::kSpots; ++s) if (std::none_of (kept.begin(), kept.end(), [s] (auto& l) { return l->spot == s; })) open.push_back (s);
+                const auto& sent = isIr() ? *sweep : *signal;
+                bool usable = true;
+                for (int i = 0; i < files.size(); ++i)
+                {
+                    progress = (double) i / files.size();
+                    double rate = 0;
+                    auto rec = readWav (files[i], rate);
+                    if (rec.empty()) return [this, f = files[i]] { fail (f.getFileName() + " can't be read. Bounce it as a WAV, AIFF or FLAC."); };
+                    const bool other = std::abs (rate - kRate) > 0.01;
+                    if (other) rec = resample (rec, rate, kRate);
+                    long begin = 0;
+                    rec = fromItsStart (rec, sent, isIr() ? 0.0 : 10.0, isIr() ? 20.0 : 37.0, begin);
+                    auto r = examine (sent, rec, From::daw, start);
+                    r.delay += (int) begin;
+                    for (auto& c : r.checks) if (c.name == "Delay" && c.state == Check::good) { c.value = juce::String (r.delay / kRate, 3) + " s in"; c.text = "Where the signal starts in the file. It is lined up for you."; }
+                    if (other) r.add (Check::note, "Sample rate", juce::String (rate / 1000.0, 1) + " kHz", "Converted to 48 kHz. A 48 kHz session is best.");
+                    usable = usable && r.usable;
+                    auto l = std::make_shared<Layer>();
+                    l->spot = around ? open[(size_t) i] : -1;
+                    l->name = around ? juce::String (ring::names[(size_t) l->spot]) : files[i].getFileNameWithoutExtension();
+                    l->start = start;
+                    if (i == 0) h->delay = r.delay;
+                    l->late = r.delay - (first ? h->delay : zero);
+                    l->timed = std::abs (l->late) < (double) at (0.1);   // from the same point in the session, so the distances are real
+                    l->audio = files.size() + (int) kept.size() > 1 || around ? r.aligned : Mono();
+                    h->all.push_back (l);
+                    h->takes.emplace_back (l->name, std::move (r));
+                }
+                layOver (*h, usable);
+                return [this, h, usable, first] { heard (*h, true, usable, first); };
+            });
+        }
+
+    private:
+        juce::String broughtIn;   // the files' names
+
         // ---- checking and capturing ----
         juce::String sourceText() const
         {
             if (from == From::plugins) return chain.names().joinIntoString (" > ");
+            if (from == From::daw) return broughtIn;
             if (ringOn) return sendC.getText() + " at " + juce::String (sendDb.getValue(), 1) + " dB, a ring of eight with " + mics[0].name.getText();
             juce::StringArray v; for (auto i : micsOn()) v.add (mics[i].name.getText() + " on " + mics[i].input.getText());
             return sendC.getText() + " at " + juce::String (sendDb.getValue(), 1) + " dB, back: " + v.joinIntoString (", ");
@@ -1408,6 +1534,32 @@ namespace umbrella
         double playingStart = 0;
         bool playingWhole = false, started = false;
 
+        struct Heard { std::vector<std::pair<juce::String, Report>> takes; Layers all; std::shared_ptr<const XRay> ray; int delay = 0; };
+        void layOver (Heard& h, bool usable) const
+        {
+            std::stable_sort (h.all.begin(), h.all.end(), [] (auto& a, auto& b) { return a->spot < b->spot; });   // the front one, from the first pass, sets the time
+            if (usable && h.all.size() > 1) h.ray = std::make_shared<const XRay> (*timeline(), h.all);
+        }
+        // what a pass, or a DAW, brought back, once it was looked at
+        void heard (Heard& h, bool whole, bool usable, bool first)
+        {
+            if (h.all.size() == 1 && h.all[0]->spot < 0) { done (h.takes[0].second, whole); return; }
+            // more than one: all of them have to be right, and then they meet on the X-ray
+            takes = std::move (h.takes);
+            for (auto& t : takes) t.second.aligned = {};
+            if (! usable) { done (takes, whole); return; }
+            ray = h.ray; if (! onRing()) settings.resize (h.all.size());
+            busy = Busy::no;
+            if (whole)
+            {
+                if (first) ringDelay = h.delay;
+                setLayers (h.all, h.ray); takes.clear();
+                step = onRing() && ringPass() * ringMics < ring::kSpots ? Step::source : Step::xray;   // on to the next spots
+            }
+            else step = Step::capture;
+            refresh();
+        }
+
         void deviceFinished()
         {
             started = false;
@@ -1416,7 +1568,6 @@ namespace umbrella
             later (Busy::analysing, "Looking at what came back...", [this, play = playing, start = playingStart, whole = playingWhole, ins = playingIns, lost, first = kept.empty(), zero = ringDelay,
                                                                               steady = onRing() && sameStream && (d == nullptr || std::max (0, d->getXRunCount()) == ringDropouts)]
             {
-                struct Heard { std::vector<std::pair<juce::String, Report>> takes; Layers all; std::shared_ptr<const XRay> ray; int delay = 0; };
                 auto h = std::make_shared<Heard>();
                 h->all = kept;
                 const auto got = io.results();
@@ -1440,26 +1591,8 @@ namespace umbrella
                     h->all.push_back (l);
                     h->takes.emplace_back (ins[i].name, std::move (r));
                 }
-                std::stable_sort (h->all.begin(), h->all.end(), [] (auto& a, auto& b) { return a->spot < b->spot; });   // the front one, from the first pass, sets the time
-                if (usable && h->all.size() > 1) h->ray = std::make_shared<const XRay> (*timeline(), h->all);
-                return [this, h, whole, usable, first]
-                {
-                    if (h->all.size() == 1 && h->all[0]->spot < 0) { done (h->takes[0].second, whole); return; }
-                    // more than one: all of them have to be right, and then they meet on the X-ray
-                    takes = std::move (h->takes);
-                    for (auto& t : takes) t.second.aligned = {};
-                    if (! usable) { done (takes, whole); return; }
-                    ray = h->ray; if (! onRing()) settings.resize (h->all.size());
-                    busy = Busy::no;
-                    if (whole)
-                    {
-                        if (first) ringDelay = h->delay;
-                        setLayers (h->all, h->ray); takes.clear();
-                        step = onRing() && ringPass() * ringMics < ring::kSpots ? Step::source : Step::xray;   // on to the next spots
-                    }
-                    else step = Step::capture;
-                    refresh();
-                };
+                layOver (*h, usable);
+                return [this, h, whole, usable, first] { heard (*h, whole, usable, first); };
             });
         }
 
@@ -1480,7 +1613,7 @@ namespace umbrella
                 for (auto& c : r.checks) if (c.state == Check::problem) names.addIfNotAlreadyThere (takes.empty() ? c.name.toLowerCase() : c.name);
                 step = Step::source;
                 const auto last = names[names.size() - 1]; names.remove (names.size() - 1);
-                fail ("Not yet: look at " + (names.isEmpty() ? last : names.joinIntoString (", ") + " and " + last) + " on the right, fix it, and check again.");
+                fail ("Not yet: look at " + (names.isEmpty() ? last : names.joinIntoString (", ") + " and " + last) + " on the right, fix it, and " + (from == From::daw ? "bring it in" : "check") + " again.");
                 return;
             }
             if (! whole) { step = Step::capture; refresh(); return; }
