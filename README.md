@@ -733,7 +733,10 @@ Ridgeline 16 desk.
 **Each desk's own bus compressor** (December 25). The main output shows the compressor that belongs with the desk in
 use (`Source/app/PeriodCompViews.h`), each an original design in the '30s and '40s look of the house (hammertone
 enamel, a cream meter in a brass bezel, Bakelite knobs):
-- **Graphite E**, **Northgate 12**: the stereo bus compressor above.
+- **Graphite E**: the stereo bus compressor above.
+- **Northgate 12**: a **Zener limiter** (`Source/engine/ZenerBusComp.h`), in the manner of the late-'60s British
+  studio limiters: no threshold, you DRIVE the mix into it (0 to +20 dB) and set the OUTPUT; RECOVERY 0.1 to 2 s;
+  MODE Compress (a gentle 3:1) or Limit (a fast 20:1).
 - **Marlow 73** and **Hartwell 80**: a diode-bridge **limiter-compressor** (`Source/engine/DiodeBusComp.h`), in the
   manner of the British console limiter-compressors of the late '60s and '70s. THRESHOLD, RATIO (1.5 to 6:1),
   RECOVERY (100 ms to 1.5 s, and two auto settings), LIMIT (a fast limiter after it, +4 to +16, off at the top), GAIN,
@@ -745,6 +748,10 @@ enamel, a cream meter in a brass bezel, Bakelite knobs):
 A desk's own one runs only on that desk. A session with the stereo bus compressor in keeps showing and hearing it on
 any desk, so a song mixed with it sounds the same; switch it out and the desk's own one comes up. Sessions from
 before these load with them out.
+
+**Northgate 12's lustre box.** Every Northgate 12 channel has a presence box under its tone, in the manner of the
+outboard presence boxes British studios patched into single sources in the '60s: POINT (Out, 2.7, 3.5, 8 or
+10 kHz) and LIFT (-10 to +10 dB). It is out by default, so saved songs sound as they did.
 
 **Opening screen.** Every desk opens on just the console, the Reel and the main output. The patchbay, the rack and
 the lunchbox stay put away until called (their keys on the transport bar), and keep their places when they are.
