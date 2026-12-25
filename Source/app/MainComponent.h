@@ -82,6 +82,21 @@ namespace deviceinputs
     }
 }
 
+// for a strip's SENDS panel: the name of aux bus k (empty if there is none yet), and making the next bus
+inline void wireSendsPanel (StripView& st, Console& c, juce::Component* owner, std::function<void()>* onChange)
+{
+    st.busName = [&c] (int k) -> juce::String
+    {
+        if (k < 0 || k >= (int) c.buses.size()) return {};
+        return c.buses[(size_t) k].name.empty() ? "Aux " + juce::String (k + 1) : juce::String (c.buses[(size_t) k].name);
+    };
+    st.onAddBus = [&c, safe = juce::Component::SafePointer<juce::Component> (owner), onChange]
+    {
+        if (c.deck.isRolling()) return;
+        if (c.addBus() && safe != nullptr && onChange != nullptr && *onChange) juce::MessageManager::callAsync (*onChange);
+    };
+}
+
 class SectionView final : public juce::Component
 {
 public:
@@ -115,6 +130,7 @@ public:
             strips.push_back (std::make_unique<StripView> (juce::String ((int) k + 1), *ch.strip, *ch.rack, *ch.dsp, ch.tape.get(), ch.sends.get()));
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
             strips.back()->onTrackMenu = [this, k] (juce::Component& anchor) { trackMenu ((int) k, anchor); };
+            wireSendsPanel (*strips.back(), console, this, &onChange);
             strips.back()->setTitleTooltip ("Click to copy this track's settings, paste them here, or freeze the track");
             strips.back()->setInput ([this, k] { return deviceinputs::shortText (console.inputsOf (firstChannel() + (int) k)); },
                                      [this, k] (juce::Component& anchor) { inputMenu ((int) k, anchor); });
@@ -356,6 +372,7 @@ public:
             const auto label = unit != nullptr ? unit->name().substring (0, 9) : "Inst " + juce::String ((int) k + 1);
             strips.push_back (std::make_unique<StripView> (label, *t.strip, *t.rack, *t.dsp, nullptr, t.sends.get()));
             strips.back()->onInsert = [this] (InsertRack& r, int slot, juce::Component& anchor) { host.showMenu (r, slot, anchor); };
+            wireSendsPanel (*strips.back(), console, this, &onChange);
             strips.back()->onTrackMenu = [this, k] (juce::Component& anchor)
             {
                 host.showInstrumentMenu (*console.instruments[k].src, anchor, [this, k] (juce::PopupMenu& m)

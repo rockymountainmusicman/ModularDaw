@@ -154,7 +154,8 @@ namespace mdaw
     class SendNode final : public Processor
     {
     public:
-        static constexpr int kSends = 4;
+        static constexpr int kSends = 8;       // send k feeds aux bus k (Umberto, December 23: eight sends per channel)
+        static constexpr int kKnobs = 4;       // the strip has knobs for the first four; all eight are in its SENDS panel
         std::array<std::atomic<float>, kSends> levelDb;     // -90 (off) .. +6
         std::array<std::atomic<bool>, kSends> pre;          // true = before the fader
         std::atomic<bool>* mute = nullptr;                  // the channel's mute cuts every send

@@ -432,6 +432,8 @@ public:
     }
 
     std::function<void (juce::Component& anchor)> onTrackMenu;   // right-click (or click) on the track name: copy / paste settings
+    std::function<juce::String (int bus)> busName;               // the name of aux bus k, empty if there is none yet
+    std::function<void()> onAddBus;                              // make the next aux bus (from the SENDS panel)
 
     // the masking tape at the bottom: what it says, and what writing on it does (tracks and instruments only)
     void setScribble (std::function<juce::String()> text, std::function<void (const juce::String&)> write)
@@ -555,11 +557,11 @@ public:
 
         // aux sends: level knobs, and switches that take a send from before the fader
         if (sn != nullptr)
-            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+            for (int k = 0; k < mdaw::SendNode::kKnobs; ++k)
                 knob (sn->levelDb[(size_t) k], th.auxCap, -90, 6, -90, "Aux " + juce::String (k + 1) + " send (fully left = off)",
                       [] (double v) { return v <= -89.5 ? juce::String ("Off") : graphite::db (v); }, -12);
         if (sn != nullptr)
-            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+            for (int k = 0; k < mdaw::SendNode::kKnobs; ++k)
                 sw (juce::String (k + 1), sn->pre[(size_t) k], yellow, "Aux " + juce::String (k + 1) + " send before the fader (off: after)");
 
         // tape, mute, pan, fader
@@ -612,6 +614,9 @@ public:
                               "pre and post fader. For a track you only want heard through a reverb, a cue mix or a parallel bus.");
         sendsOnly.onClick = [this] { channel.sendsOnly = sendsOnly.getToggleState(); };
         if (sn != nullptr) addAndMakeVisible (sendsOnly);
+        sendsB.setTooltip ("All eight sends: click for each one's level, before or after the fader, and the bus it goes to by name");
+        sendsB.onClick = [this] { showSends(); };
+        if (sn != nullptr) addAndMakeVisible (sendsB);
 
         if (model == mdaw::GraphiteStrip::evenlode95)
         {
@@ -934,7 +939,12 @@ private:
             knobRow ({ 19, 20 }, mid);
             knobRow ({ 21, 22 }, mid);
             switchRow ({ 9, 10, 11, 12 });
-            put (sendsOnly, row (16).reduced (2, 0)); row (2);
+            {
+                auto line = row (16);
+                put (sendsB, line.removeFromRight (line.getWidth() * 2 / 5).reduced (1, 0));
+                put (sendsOnly, line.reduced (2, 0));
+            }
+            row (2);
         }
         else if (! place) used += 13 + 2 * (top + mid + lab) + 2 * 18;     // as tall as if it had them
         {
@@ -1133,7 +1143,82 @@ private:
     std::vector<std::unique_ptr<graphite::Switch>> switches;
     graphite::Knob* panKnob = nullptr;
     std::array<juce::TextButton, InsertRack::kSlots> slotButtons;
-    juce::TextButton arm { "REC" }, dir { "DIR" }, mute { "CUT" }, solo { "SOLO" }, sendsOnly { "SENDS ONLY" };
+    juce::TextButton arm { "REC" }, dir { "DIR" }, mute { "CUT" }, solo { "SOLO" }, sendsOnly { "SENDS ONLY" }, sendsB { "1-8" };
+
+    // the SENDS panel: all eight sends, each with its bus's name, a level fader and PRE (Umberto, December 23: click a
+    // send, see where it goes, a small fader to set it). The first four are the strip's AUX knobs too.
+    struct SendsPanel final : juce::Component, private juce::Timer
+    {
+        mdaw::SendNode& sn;
+        std::function<juce::String (int)> busName;
+        std::function<void()> onAddBus;
+        struct Row { juce::Label name; juce::Slider level; juce::ToggleButton pre { "PRE" }; };
+        std::array<Row, mdaw::SendNode::kSends> rows;
+        juce::TextButton addBus { "Add an aux bus" };
+        explicit SendsPanel (mdaw::SendNode& s, std::function<juce::String (int)> names, std::function<void()> add)
+            : sn (s), busName (std::move (names)), onAddBus (std::move (add))
+        {
+            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+            {
+                auto& r = rows[(size_t) k];
+                r.name.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebef));
+                r.name.setFont (juce::FontOptions (12.0f));
+                addAndMakeVisible (r.name);
+                r.level.setSliderStyle (juce::Slider::LinearHorizontal);
+                r.level.setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 18);
+                r.level.setRange (-90.0, 6.0, 0.1);
+                r.level.setSkewFactorFromMidPoint (-12.0);
+                r.level.setDoubleClickReturnValue (true, 0.0);
+                r.level.textFromValueFunction = [] (double v) { return v <= -89.5 ? juce::String ("Off") : juce::String (v, 1) + " dB"; };
+                r.level.onValueChange = [this, k] { sn.levelDb[(size_t) k] = (float) rows[(size_t) k].level.getValue(); };
+                addAndMakeVisible (r.level);
+                r.pre.setTooltip ("Before the fader (off: after it)");
+                r.pre.onClick = [this, k] { sn.pre[(size_t) k] = rows[(size_t) k].pre.getToggleState(); };
+                addAndMakeVisible (r.pre);
+            }
+            addBus.onClick = [this] { if (onAddBus) onAddBus(); refresh(); };
+            addAndMakeVisible (addBus);
+            refresh();
+            setSize (380, 8 + mdaw::SendNode::kSends * 28 + 34);
+            startTimerHz (10);
+        }
+        void refresh()
+        {
+            bool missing = false;
+            for (int k = 0; k < mdaw::SendNode::kSends; ++k)
+            {
+                auto& r = rows[(size_t) k];
+                const auto n = busName ? busName (k) : juce::String();
+                missing = missing || n.isEmpty();
+                r.name.setText (juce::String (k + 1) + "  " + (n.isNotEmpty() ? n : juce::String ("(no bus yet)")), juce::dontSendNotification);
+                r.name.setAlpha (n.isNotEmpty() ? 1.0f : 0.5f);
+                r.level.setEnabled (n.isNotEmpty()); r.pre.setEnabled (n.isNotEmpty());
+                if (! r.level.isMouseButtonDown()) r.level.setValue (sn.levelDb[(size_t) k].load(), juce::dontSendNotification);
+                r.pre.setToggleState (sn.pre[(size_t) k].load(), juce::dontSendNotification);
+            }
+            addBus.setEnabled (missing && onAddBus != nullptr);
+        }
+        void timerCallback() override { refresh(); }
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (6, 4);
+            addBus.setBounds (r.removeFromBottom (24).removeFromLeft (160));
+            r.removeFromBottom (6);
+            for (auto& row : rows)
+            {
+                auto line = r.removeFromTop (28).reduced (0, 3);
+                row.name.setBounds (line.removeFromLeft (120));
+                row.pre.setBounds (line.removeFromRight (52));
+                row.level.setBounds (line);
+            }
+        }
+    };
+    void showSends()
+    {
+        if (sends == nullptr) return;
+        auto p = std::make_unique<SendsPanel> (*sends, busName, onAddBus);
+        juce::CallOutBox::launchAsynchronously (std::move (p), sendsB.getScreenBounds(), nullptr);
+    }
     juce::Slider fader;
     juce::Rectangle<int> meterArea, grArea, vuArea;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, knobText;
