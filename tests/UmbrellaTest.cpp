@@ -671,6 +671,34 @@ int main()
         const auto e = host.restoreUnit (track, 0, n, {}) + host.restoreUnit (track, 1, c, {});
         check (e.isEmpty(), "a track with a NAM and an IR " + e);
     }
+    // ---- the NAM insert's EQ in sessions, and its panel ----
+    {
+        auto nam = std::dynamic_pointer_cast<NamUnit> (track.units()[0]);
+        check (nam != nullptr && (int) nam->place.load() == NamControls::eqBoth && nam->tone[0].load() == 0.0f, "a NAM saved before its EQ was there opens with the EQ flat");
+        InsertRack other;
+        other.prepare (48000.0, 512);
+        nam->place = (float) NamControls::eqAfter; nam->tone[1] = -3.5f; nam->tone[5] = 4.0f; nam->inDb = 2.0f; nam->eqFolded = true;
+        const auto e = host.restoreUnit (other, 0, *host.saveUnit (*nam, {}), {});
+        auto back = std::dynamic_pointer_cast<NamUnit> (other.units()[0]);
+        check (e.isEmpty() && back != nullptr && (int) back->place.load() == NamControls::eqAfter && back->tone[1].load() == -3.5f && back->tone[5].load() == 4.0f
+                 && back->inDb.load() == 2.0f && back->eqFolded.load() && ! back->levelsFolded.load(), "the NAM's EQ and its folded section come back with a session");
+        if (back != nullptr)
+        {
+            InsertHost::WithBypass window (host.makeEditor (*back), back, [] {});
+            window.setVisible (true);
+            auto* editor = window.editor.get();
+            const int folded = window.getHeight();
+            back->eqFolded = false; back->place = (float) NamControls::eqBoth;      // as undo does: from outside the panel
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+            check (window.getHeight() > folded + 100 && editor->getBottom() == window.getHeight(), "the window grows when a section opens: " + juce::String (folded) + " to " + juce::String (window.getHeight()));
+            if (const auto to = juce::SystemStats::getEnvironmentVariable ("MDAW_NAM_PICTURE", {}); to.isNotEmpty())
+            {
+                juce::File (to).deleteFile(); juce::FileOutputStream o ((juce::File (to)));
+                juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds(), true, 1.5f), o);
+            }
+        }
+        nam->place = (float) NamControls::eqBoth; nam->tone[1] = nam->tone[5] = 0.0f; nam->inDb = 0.0f; nam->eqFolded = false;
+    }
     {
         Chain chain;
         check (chain.empty(), "a new chain is empty");

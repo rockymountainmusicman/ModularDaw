@@ -107,7 +107,12 @@ private:
         InsertHost::AutoGainButton autoGain { [this] { return owner.unit(); } };
         juce::Viewport view;
         std::unique_ptr<juce::Component> editor;
-        juce::Component holder;   // the editor sits in this, so the viewport can scroll it
+        struct Holder final : juce::Component   // the editor sits in this, so the viewport can scroll it
+        {
+            void childBoundsChanged (juce::Component*) override { if (onChild) onChild(); }
+            std::function<void()> onChild;
+        };
+        Holder holder;
 
         explicit Panel (MasterInsert& o) : owner (o)
         {
@@ -118,6 +123,7 @@ private:
             minimise.setTooltip ("Put the plugin back in the master section");
             minimise.onClick = [this] { juce::MessageManager::callAsync ([&o = owner] { o.setExpanded (false); }); };
             view.setViewedComponent (&holder, false);
+            holder.onChild = [this] { resized(); };   // an editor that changes its own size
             for (auto* c : std::initializer_list<juce::Component*> { &name, &bypass, &autoGain, &minimise, &view }) addAndMakeVisible (*c);
         }
         void paint (juce::Graphics& g) override

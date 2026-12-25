@@ -3,7 +3,7 @@
 
 // Insert slots. Every channel has an insert point after its EQ and dynamics with two slots, and each slot holds one of:
 //   VST3   a plugin, run in the console's process (its editor opens in its own window)
-//   NAM    a Neural Amp Modeler capture, mono in and out, with input and output level, run at its own rate
+//   NAM    a Neural Amp Modeler capture, mono in and out, with input and output level and an EQ before and after, run at its own rate
 //   IR     an impulse response (cabinet, room, reverb), mono or stereo, with a wet / dry mix
 // Slots report their latency, and the graph delays every other path to the mix to match.
 // Units are created and destroyed on the message thread; the audio thread only processes them.
@@ -14,6 +14,7 @@
 #include "engine/ConsoleModules.h"
 #include "engine/Resampler.h"
 #include "NAM/get_dsp.h"
+#include "nam/NamFace.h"   // The Workshop's effects folder
 
 #include <array>
 
@@ -291,71 +292,223 @@ private:
 };
 
 // ----------------------------------------------------------------------------------------------------------------- NAM
+// Its panel is NAM Input's, from The Workshop (nam/NamFace.h): input and output with meters, and a Baxandall EQ (bass,
+// middle, treble) before the amp, after it, or both, each place with its own knobs. Knobs at 0 leave the sound untouched.
+// Another capture can be loaded from the panel: the settings stay, and the audio thread takes it over between blocks.
 struct NamUnit final : InsertUnit
 {
-    NamUnit (std::unique_ptr<nam::DSP> m, juce::File f) : model (std::move (m)), source (std::move (f))
+    NamUnit (std::unique_ptr<nam::DSP> m, juce::File f) : source (std::move (f)) { captures.publish (std::make_shared<Capture> (std::move (m))); }
+
+    // reads a .nam file; nullptr and why not if it can't
+    static std::unique_ptr<nam::DSP> open (const juce::File& f, juce::String& err)
     {
-        // captures are levelled to -18 dB so swapping models does not jump in volume
-        if (model->HasLoudness()) normalise = mdaw::dbToGain (-18.0f - (float) model->GetLoudness());
+        try
+        {
+           #if JUCE_WINDOWS
+            auto m = nam::get_dsp (std::filesystem::path (f.getFullPathName().toWideCharPointer()));
+           #else
+            auto m = nam::get_dsp (std::filesystem::path (f.getFullPathName().toStdString()));
+           #endif
+            if (m == nullptr) err = "could not load";
+            return m;
+        }
+        catch (const std::exception& e) { err = e.what(); }
+        return nullptr;
     }
 
     juce::String kind() const override { return "NAM"; }
     std::vector<UnitParam> params() override
     {
+        std::vector<UnitParam> v = panelParams();
+        const float most = (float) baxandall::kMaxDb;
+        v.push_back ({ "eqplace", "EQ place", &place, 0, 3, NamControls::eqBoth, 0, {} });
+        const char* keys[] = { "prebass", "premid", "pretreble", "postbass", "postmid", "posttreble" };
+        const char* names[] = { "Before: Bass", "Before: Middle", "Before: Treble", "After: Bass", "After: Middle", "After: Treble" };
+        for (size_t i = 0; i < tone.size(); ++i) v.push_back ({ keys[i], names[i], &tone[i], -most, most, 0, 0, unittext::db });
+        return v;
+    }
+    std::vector<UnitParam> panelParams() override   // the rack's faceplate
+    {
         return { { "in", "Input", &inDb, -24, 24, 0, 0, unittext::db }, { "out", "Output", &outDb, -24, 24, 0, 0, unittext::db } };
     }
     juce::String name() const override { return source.getFileNameWithoutExtension(); }
     juce::File file() const override { return source; }
+    bool hasOwnEditor() const override { return true; }
+    std::unique_ptr<juce::Component> createEditor() override { return std::make_unique<Editor> (*this); }
 
-    double trainedRate() const { return model->GetExpectedSampleRate(); }
-    bool isResampling() const { return bridged; }
+    double trainedRate() const { return captures.published()->model->GetExpectedSampleRate(); }
+    bool isResampling() const { return captures.published()->bridged; }
 
-    // A capture runs at the rate it was trained at (usually 48 kHz). At any other session rate it is resampled in and
-    // out (Resampler.h), which adds a few dozen samples of latency that the graph compensates.
-    void prepare (double sr, int block) override
+    // message thread: another capture in this one's place, with the same settings. Empty, or why not.
+    juce::String load (const juce::File& f)
     {
-        const double trained = trainedRate();
-        bridged = trained > 0 && std::abs (trained - sr) > 1.0;
-        int inner = block;
-        if (bridged)
-        {
-            bridge.init (sr, trained, block);
-            inner = bridge.innerMaxBlock();
-            runModel = [this] (float* in, float* out, int n) { float* i[1] = { in }; float* o[1] = { out }; model->process (i, o, n); };
-        }
-        model->Reset (bridged ? trained : sr, inner);
-        mono.assign ((size_t) block, 0.0f);
-        wet.assign ((size_t) block, 0.0f);
-        lat.store (bridged ? bridge.latency() : 0);
+        juce::String err;
+        auto m = open (f, err);
+        if (m == nullptr) return f.getFileName() + ": " + err;
+        auto c = std::make_shared<Capture> (std::move (m));
+        c->prepare (rate, block);
+        source = f;
+        lat.store (c->latency());
+        captures.publish (std::move (c));
+        if (onLoaded) onLoaded();
+        return {};
+    }
+    void collect() { captures.collect(); }
+    std::function<void()> onLoaded;   // the host: the name and maybe the latency are new
+
+    void prepare (double sr, int maxBlock) override
+    {
+        rate = sr; block = maxBlock;
+        captures.collect();
+        captures.published()->prepare (sr, maxBlock);
+        mono.assign ((size_t) maxBlock, 0.0f);
+        wet.assign ((size_t) maxBlock, 0.0f);
+        lat.store (captures.published()->latency());
+        preEq.prepare (sr, settings (0, NamControls::eqBefore));
+        postEq.prepare (sr, settings (3, NamControls::eqAfter));
     }
 
     void process (float* l, float* r, int n) override
     {
-        if ((size_t) n > mono.size()) return;
-        const float gi = mdaw::dbToGain (inDb.load()), go = mdaw::dbToGain (outDb.load()) * normalise;
+        auto* c = captures.current();
+        if (c == nullptr || (size_t) n > mono.size()) return;
+        const float gi = mdaw::dbToGain (inDb.load()), go = mdaw::dbToGain (outDb.load()) * c->normalise;
         for (int i = 0; i < n; ++i) mono[(size_t) i] = 0.5f * (l[i] + r[i]) * gi;
-        if (bridged)
+        equalise (preEq, settings (0, NamControls::eqBefore), mono.data(), n);
+        loudest (inPeak, mono.data(), n);
+
+        float* y = mono.data();
+        if (c->bridged) c->bridge.process (y, n, c->run);
+        else
         {
-            bridge.process (mono.data(), n, runModel);
-            for (int i = 0; i < n; ++i) l[i] = r[i] = mono[(size_t) i] * go;
-            return;
+            float* ins[1] = { mono.data() };
+            float* outs[1] = { wet.data() };
+            c->model->process (ins, outs, n);
+            y = wet.data();
         }
-        float* ins[1] = { mono.data() };
-        float* outs[1] = { wet.data() };
-        model->process (ins, outs, n);
-        for (int i = 0; i < n; ++i) l[i] = r[i] = wet[(size_t) i] * go;
+        equalise (postEq, settings (3, NamControls::eqAfter), y, n);
+        for (int i = 0; i < n; ++i) l[i] = r[i] = y[i] * go;
+        loudest (outPeak, l, n);
     }
 
     int latency() const override { return lat.load(); }
 
+    std::atomic<float> place { (float) NamControls::eqBoth };                  // NamControls::EqPlace
+    std::array<std::atomic<float>, 6> tone {};                                 // before: bass, middle, treble; after: the same
+    std::atomic<bool> levelsFolded { false }, eqFolded { false };              // the panel's sections
+    std::atomic<float> inPeak { 0.0f }, outPeak { 0.0f };                      // for the panel's meters
+
 private:
-    std::unique_ptr<nam::DSP> model;
+    // A capture and what it needs to run. It runs at the rate it was trained at (usually 48 kHz). At any other session rate it
+    // is resampled in and out (Resampler.h), which adds a few dozen samples of latency that the graph compensates.
+    struct Capture
+    {
+        explicit Capture (std::unique_ptr<nam::DSP> m) : model (std::move (m))
+        {
+            // captures are levelled to -18 dB so swapping models does not jump in volume
+            if (model->HasLoudness()) normalise = mdaw::dbToGain (-18.0f - (float) model->GetLoudness());
+        }
+        void prepare (double sr, int maxBlock)
+        {
+            const double trained = model->GetExpectedSampleRate();
+            bridged = trained > 0 && std::abs (trained - sr) > 1.0;
+            int inner = maxBlock;
+            if (bridged)
+            {
+                bridge.init (sr, trained, maxBlock);
+                inner = bridge.innerMaxBlock();
+                run = [this] (float* in, float* out, int n) { float* i[1] = { in }; float* o[1] = { out }; model->process (i, o, n); };
+            }
+            model->Reset (bridged ? trained : sr, inner);
+        }
+        int latency() const { return bridged ? bridge.latency() : 0; }
+
+        std::unique_ptr<nam::DSP> model;
+        float normalise = 1.0f;
+        bool bridged = false;
+        mdaw::RateBridge bridge;
+        mdaw::RateBridge::Process run;
+    };
+
+    struct Editor final : juce::Component, NamControls
+    {
+        explicit Editor (NamUnit& u) : unit (u)
+        {
+            face = std::make_unique<NamFace> (*this, 0.9f);   // it sizes itself, and this follows
+            addAndMakeVisible (*face);
+            setSize (face->getWidth(), face->getHeight());
+        }
+        void childBoundsChanged (juce::Component* c) override { if (c == face.get()) setSize (c->getWidth(), c->getHeight()); }
+
+        std::atomic<float>* value (int id) const
+        {
+            if (id == inGain) return &unit.inDb;
+            if (id == outGain) return &unit.outDb;
+            if (id == NamControls::place) return &unit.place;
+            return id >= preBass && id <= postTreble ? &unit.tone[(size_t) (id - preBass)] : nullptr;
+        }
+        float get (int id) const override
+        {
+            if (id == NamControls::levelsFolded) return unit.levelsFolded.load() ? 1.0f : 0.0f;
+            if (id == NamControls::eqFolded) return unit.eqFolded.load() ? 1.0f : 0.0f;
+            auto* v = value (id);
+            return v != nullptr ? v->load() : 0.0f;
+        }
+        void set (int id, float x) override
+        {
+            if (id == NamControls::levelsFolded) unit.levelsFolded = x > 0.5f;
+            else if (id == NamControls::eqFolded) unit.eqFolded = x > 0.5f;
+            else if (auto* v = value (id)) *v = x;
+        }
+        juce::String captureName() const override { return unit.name(); }
+        juce::String problem() const override { return failed; }
+        juce::String hint() const override { return "The capture is brought to its usual level. Auto gain, above, matches it to the bypassed sound."; }
+        void choose() override
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Choose a NAM capture", unit.file().getParentDirectory(), "*.nam");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) load (fc.getResult()); });
+        }
+        void load (const juce::File& f) override { failed = unit.load (f); face->refresh(); }
+        float takeInPeak() override { unit.collect(); return unit.inPeak.exchange (0.0f); }
+        float takeOutPeak() override { return unit.outPeak.exchange (0.0f); }
+
+        NamUnit& unit;
+        juce::String failed;
+        std::unique_ptr<NamFace> face;
+        std::unique_ptr<juce::FileChooser> chooser;
+    };
+
+    baxandall::Settings settings (size_t first, int where) const
+    {
+        if (((int) place.load() & where) == 0) return {};
+        return { tone[first].load(), tone[first + 1].load(), tone[first + 2].load() };
+    }
+    static void equalise (baxandall::ToneControl& eq, const baxandall::Settings& to, float* x, int n)
+    {
+        eq.setTarget (to);
+        if (eq.isIdle()) return;
+        constexpr int kGlide = 16;   // the knobs move in steps of this many samples
+        float none = 0.0f;           // the EQ is stereo, the amp is mono
+        for (int i = 0; i < n; ++i)
+        {
+            if ((i % kGlide) == 0) eq.glide (std::min (kGlide, n - i));
+            eq.process (x[i], none);
+        }
+    }
+    static void loudest (std::atomic<float>& peak, const float* x, int n)
+    {
+        float p = 0.0f;
+        for (int i = 0; i < n; ++i) p = std::max (p, std::abs (x[i]));
+        if (p > peak.load()) peak = p;
+    }
+
+    mdaw::Handoff<Capture> captures;
     juce::File source;
-    float normalise = 1.0f;
+    double rate = 48000.0;
+    int block = mdaw::kMaxBlock;
     std::vector<float> mono, wet;
-    bool bridged = false;
-    mdaw::RateBridge bridge;
-    mdaw::RateBridge::Process runModel;
+    baxandall::ToneControl preEq, postEq;
     std::atomic<int> lat { 0 };
 };
 

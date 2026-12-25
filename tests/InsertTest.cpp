@@ -79,6 +79,40 @@ int main()
         CHECK (finite && peak > 1e-4f, "resampled NAM should make sound");
     }
 
+    // the NAM's EQ: before and after the amp are different places, and knobs at 0 or a switch at Off change nothing
+    {
+        auto nam = [&] { juce::String e; return std::make_shared<NamUnit> (NamUnit::open (model, e), model); };
+        auto play = [&] (NamUnit& u)
+        {
+            u.prepare (sr, N);
+            std::vector<float> all;
+            for (int k = 0; k < 100; ++k)
+            {
+                fill (k); auto l = il, r = ir;
+                u.process (l.data(), r.data(), N);
+                all.insert (all.end(), l.begin(), l.end());
+            }
+            return all;
+        };
+        auto plain = nam(), off = nam(), before = nam(), after = nam();
+        const auto x = play (*plain);
+        off->tone[0] = 9.0f; off->tone[5] = -9.0f; off->place = (float) NamControls::eqOff;
+        CHECK (play (*off) == x, "the NAM's EQ switched off should change nothing");
+        off->place = (float) NamControls::eqAfter; off->tone[5] = 0.0f;
+        CHECK (play (*off) == x, "a Before knob should do nothing with the EQ after the amp only");
+        before->tone[0] = 12.0f; after->tone[3] = 12.0f;      // bass
+        const auto b = play (*before), a = play (*after);
+        CHECK (b != x && a != x && a != b, "bass before and after the amp should each change the sound, differently");
+        CHECK (before->inPeak.load() > plain->inPeak.load() * 1.3f && std::abs (after->inPeak.load() - plain->inPeak.load()) < 1e-6f, "only the EQ before the amp should change what goes into it");
+
+        // another capture from the panel: settings stay, a bad file changes nothing
+        juce::TemporaryFile junk (".nam");
+        junk.getFile().replaceWithText ("not a capture");
+        CHECK (before->load (junk.getFile()).isNotEmpty() && before->name() == model.getFileNameWithoutExtension(), "a file that is no capture should be refused");
+        CHECK (before->load (model).isEmpty() && before->tone[0].load() == 12.0f, "loading a capture from the panel should keep the settings");
+        CHECK (play (*before) == b, "and it should play");
+    }
+
     // swap and clear while processing
     rack.set (0, nullptr);
     for (int k = 0; k < 5; ++k) { rack.collect(); fill (k); rack.process (&in, &out, N); }
