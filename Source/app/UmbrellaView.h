@@ -390,7 +390,7 @@ namespace umbrella
             {
                 label (sendC.getBounds(), "Send to your gear"); label (sendDb.getBounds(), "Send level");
                 label (left().withY (mics[0].name.getY()), "What comes back, and on which input");
-                for (size_t i = 0; i < mics.size(); ++i) look::disc (g, mics[i].disc.toFloat(), kept.size() + i, inputOf (i) >= 0);
+                for (size_t i = 0; i < mics.size(); ++i) { const bool open = step <= Step::capture && kept.size() + i < (size_t) kMaxLayers; look::disc (g, mics[i].disc.toFloat(), open ? kept.size() + i : i, open && inputOf (i) >= 0); }
             }
             g.setColour (look::soft); g.setFont (look::text (13.5f));
             g.drawText ("Capture name", nameLabel, juce::Justification::centredLeft);
@@ -549,7 +549,7 @@ namespace umbrella
                                + (t.alike > 0.9 ? ", so one of them could go." : "."));
             juce::StringArray adds;
             for (size_t i = 0; i < ray->size() && on > 1; ++i) if (settings[i].on)
-                if (const auto a = ray->adds (i, settings); a.first > 0) adds.add (ray->all()[i]->name + " adds " + (a.first < 45 ? "up to " + hertz (a.second) : a.second > 15500 ? hertz (a.first) + " and up" : hertz (a.first) + " to " + hertz (a.second)));
+                if (const auto a = ray->adds (i, settings); a.first > 0) adds.add (ray->all()[i]->name + " is strongest " + (a.first < 45 ? "below " + hertz (a.second) : a.second > 15500 ? "above " + hertz (a.first) : "from " + hertz (a.first) + " to " + hertz (a.second)));
             if (! adds.isEmpty()) { while (adds.size() > 3) adds.remove (adds.size() - 1); v.add (adds.joinIntoString ("; ") + "."); }
             message = v.isEmpty() ? juce::String ("Only one layer is on.") : v.joinIntoString (" ");
             repaint (foot());
@@ -675,6 +675,7 @@ namespace umbrella
             plate.setVisible (seen);
             plate.listen.setVisible (step == Step::xray); plate.listen.setEnabled (free); plate.listen.setButtonText (io.active() && step == Step::xray ? "Stop" : "Listen");
             if (seen) drawPlate();
+            for (auto& w : rows) w.setEnabled (true);
             fillRows();
             for (auto& w : rows) w.setEnabled (free);
             colabB.setVisible (step == Step::train);

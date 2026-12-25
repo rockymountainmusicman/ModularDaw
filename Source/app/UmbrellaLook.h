@@ -524,6 +524,7 @@ namespace umbrella::look
         void show (size_t i, const juce::String& n, const juce::String& w, const LayerSetting& s)
         {
             index = i; name = n; where = w; now = s;
+            for (auto* c : std::initializer_list<juce::Component*> { &level, &nudge, &flip }) c->setEnabled (true);   // a disabled button doesn't take a new state
             onB.setToggleState (s.on, juce::dontSendNotification); flip.setToggleState (s.flip, juce::dontSendNotification);
             onB.setButtonText (s.on ? "On" : "Off");
             level.setValue (s.levelDb, juce::dontSendNotification); nudge.setValue (s.nudge * 1000.0 / kRate, juce::dontSendNotification);
