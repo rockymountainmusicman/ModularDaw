@@ -200,8 +200,11 @@ public:
 
         if (unit != nullptr)
         {
+            // Open comes first: one click opens it, and turns it on if it was bypassed (Umberto, December 23)
+            const bool off = unit->bypassed.load();
+            const juce::String open = unit->kind() == "Workshop" ? juce::String ("Open The Workshop") : "Open " + unit->name();
+            m.addItem (off ? open + "  (turns it on)" : open, [this, unit, off] { if (off) { unit->bypassed = false; changed(); } openWindow (unit); });
             m.addSectionHeader (unit->kind() + ": " + unit->name());
-            m.addItem (unit->kind() == "VST3" ? "Open editor" : unit->kind() == "Workshop" ? "Open The Workshop" : "Settings", [this, unit] { openWindow (unit); });
             m.addItem ("Bypass", true, unit->bypassed.load(), [this, unit] { unit->bypassed = ! unit->bypassed.load(); changed(); });
             m.addItem ("Remove", [this, &rack, slot] { replace (rack, slot, nullptr); });
             if (rack.takesKey() || rack.keyBus.load() >= 0)

@@ -221,6 +221,13 @@ private:
         m.addSeparator();
         m.addItem (9, "Paste all to every track in " + juce::String (console.sections[(size_t) section].name), have);
         m.addItem (10, "Paste all to every track", have);
+        m.addSeparator();
+        // Umberto, December 23: duplicate and add from the track's own menu, and one reset for the whole strip
+        const juce::String where = console.sections[(size_t) section].name;
+        m.addItem (11, "Duplicate track, with its recordings  (added at the end of " + where + ")", console.room() > 0);
+        m.addItem (12, "Duplicate track, settings only", console.room() > 0);
+        m.addItem (13, "Add a track  (at the end of " + where + ")", console.room() > 0);
+        m.addItem (14, "Reset this strip to its defaults  (plugins and cords stay; Ctrl Z brings it back)");
         freezeui::addItems (m, console, { Console::FreezeRef::channel, firstChannel() + k }, onFreeze, [this] { changed(); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [this, k] (int r)
         {
@@ -228,6 +235,9 @@ private:
             auto& chans = console.sections[(size_t) section].channels;
             if (k >= (int) chans.size()) return;
             if (r == 1) { clipboard() = copy (console, chans[(size_t) k], host); return; }
+            if (r == 11 || r == 12) { duplicate (k, r == 11); return; }
+            if (r == 13) { if (! busy() && console.addChannels (section, 1)) changed(); return; }
+            if (r == 14) { resetStrip (chans[(size_t) k]); changed(); return; }
             if (clipboard() == nullptr) return;
             const auto src = std::make_unique<juce::XmlElement> (*clipboard());   // the paste may rebuild this view
             static constexpr int parts[] = { 0, 0, all, filters, dynamics, eq, inserts, sends, routing, all, all };
@@ -242,6 +252,53 @@ private:
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Paste", problems.joinIntoString ("\n"));
             changed();
         });
+    }
+
+    // a copy of track k at the end of its section: the strip, pan, fader, plugins, sends and cords, and if asked the
+    // takes too (the same recordings, each with its own reader; the files are shared, never copied)
+    void duplicate (int k, bool recordings)
+    {
+        if (busy()) return;
+        auto& before = console.sections[(size_t) section].channels;
+        if (k >= (int) before.size()) return;
+        auto settings = trackcopy::copy (console, before[(size_t) k], host);
+        const float fader = before[(size_t) k].dsp->faderDb.load(), trim = before[(size_t) k].dsp->trimDb.load();
+        const bool mute = before[(size_t) k].dsp->mute.load();
+        const auto label = before[(size_t) k].label;
+        std::vector<TapeDeck::TakePtr> takes;
+        if (recordings) for (auto& t : before[(size_t) k].tape->takes->takes) if (auto c = console.deck.copyOf (*t, true); c->reader != nullptr) takes.push_back (c);
+        if (! console.addChannels (section, 1)) return;
+        auto& chans = console.sections[(size_t) section].channels;   // the list may have moved
+        auto& ch = chans.back();
+        auto problems = trackcopy::paste (console, ch, host, *settings, trackcopy::all);
+        ch.dsp->faderDb = fader; ch.dsp->trimDb = trim; ch.dsp->mute = mute;
+        if (! takes.empty())
+        {
+            auto list = std::make_shared<TakeList>();
+            list->takes = std::move (takes);
+            ch.tape->publish (list);
+        }
+        const int at = firstChannel() + (int) chans.size() - 1;
+        console.deck.rename (false, at, (label.empty() ? console.sections[(size_t) section].name + " " + std::to_string (k + 1) : label) + " copy");
+        if (! problems.isEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Duplicate track", problems.joinIntoString ("\n"));
+        changed();
+    }
+
+    // every control of the strip as a new one of the same desk has it, pan in the middle, the fader and trim at 0 dB,
+    // mute off and the sends down; the plugins and the cords stay
+    void resetStrip (Console::Channel& ch)
+    {
+        mdaw::GraphiteStrip fresh;
+        fresh.model = ch.strip->model.load();
+        juce::XmlElement x ("TrackSettings");
+        fresh.visit (session::Writer { *x.createNewChildElement ("Strip") });
+        x.setAttribute ("pan", 0.0);
+        auto* sx = x.createNewChildElement ("Sends");
+        for (int i = 0; i < mdaw::SendNode::kSends; ++i) { sx->setAttribute ("level" + juce::String (i + 1), -90.0); sx->setAttribute ("pre" + juce::String (i + 1), false); }
+        trackcopy::paste (console, ch, host, x, trackcopy::filters | trackcopy::dynamics | trackcopy::eq | trackcopy::sends);
+        ch.dsp->faderDb = 0.0f; ch.dsp->trimDb = 0.0f; ch.dsp->mute = false; ch.dsp->solo = false;
+        console.recountSolos();
     }
 
     void forgetFrom (int first)
