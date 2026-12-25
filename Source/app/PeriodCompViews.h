@@ -3,6 +3,7 @@
 // The period bus compressors on screen, and the main output's panel that shows the one the desk in use carries:
 //   Marlow 73, Hartwell 80   the diode-bridge limiter-compressor (DiodeBusComp.h), with its '69 / '78 TYPE key
 //   Albion A                 the FET bus limiter (FetBusComp.h)
+//   Cumberland 57            the tube bus limiter (TubeLimiter.h, drawn in TubeLimiterView.h)
 //   Evenlode 95              its wide-band bus compressor (NineBusComp.h)
 //   Ridgeline 16             its US-style bus compressor (RidgeBusComp.h, the same one its own program has)
 //   the other desks          the stereo bus compressor (BusCompView, StripView.h)
@@ -11,6 +12,7 @@
 // enamel, a cream meter in a brass bezel, Bakelite knobs and engraved capitals. Drawn as shapes, sharp at any size.
 #include "StripView.h"
 #include "RidgeCompView.h"
+#include "TubeLimiterView.h"
 #include "Console.h"
 #include "engine/DiodeBusComp.h"
 #include "engine/FetBusComp.h"
@@ -456,23 +458,23 @@ private:
 class MasterCompPanel final : public juce::Component, private juce::Timer
 {
 public:
-    explicit MasterCompPanel (Console& c) : console (c), ssl (*c.busComp), diode (*c.diodeComp), fet (*c.fetComp), nine (*c.nineComp), ridge (*c.ridgeComp)
+    explicit MasterCompPanel (Console& c) : console (c), ssl (*c.busComp), diode (*c.diodeComp), fet (*c.fetComp), tube (*c.tubeComp), nine (*c.nineComp), ridge (*c.ridgeComp)
     {
         for (auto* v : all()) addChildComponent (*v);
-        ssl.onPopOut = diode.onPopOut = fet.onPopOut = nine.onPopOut = ridge.onPopOut = [this] { if (onPopOut) onPopOut(); };
+        ssl.onPopOut = diode.onPopOut = fet.onPopOut = tube.onPopOut = nine.onPopOut = ridge.onPopOut = [this] { if (onPopOut) onPopOut(); };
         choose();
         startTimerHz (5);
     }
 
     std::function<void()> onPopOut;
-    void setPopOutTip (const juce::String& t) { ssl.setPopOutTip (t); diode.setPopOutTip (t); fet.setPopOutTip (t); nine.setPopOutTip (t); ridge.setPopOutTip (t); }
-    void setPopOutShown (bool b) { ssl.setPopOutShown (b); diode.setPopOutShown (b); fet.setPopOutShown (b); nine.setPopOutShown (b); ridge.setPopOutShown (b); }
-    void refresh() { ssl.refresh(); diode.refresh(); fet.refresh(); nine.refresh(); ridge.refresh(); choose(); }
+    void setPopOutTip (const juce::String& t) { ssl.setPopOutTip (t); diode.setPopOutTip (t); fet.setPopOutTip (t); tube.setPopOutTip (t); nine.setPopOutTip (t); ridge.setPopOutTip (t); }
+    void setPopOutShown (bool b) { ssl.setPopOutShown (b); diode.setPopOutShown (b); fet.setPopOutShown (b); tube.setPopOutShown (b); nine.setPopOutShown (b); ridge.setPopOutShown (b); }
+    void refresh() { ssl.refresh(); diode.refresh(); fet.refresh(); tube.refresh(); nine.refresh(); ridge.refresh(); choose(); }
     // the height the one showing looks best at; onSwap says when another one comes up, so the main output lays out anew
     int idealHeight (int width) const
     {
         const auto* c = current();
-        return c == &ssl ? BusCompView::idealHeight (width) : c == &ridge ? RidgeCompView::idealHeight (width) : periodcomp::View::idealHeight (width);
+        return c == &ssl ? BusCompView::idealHeight (width) : c == &ridge ? RidgeCompView::idealHeight (width) : c == &tube ? TubeLimiterView::idealHeight (width) : periodcomp::View::idealHeight (width);
     }
     std::function<void()> onSwap;
     void resized() override { for (auto* v : all()) v->setBounds (getLocalBounds()); }
@@ -485,6 +487,7 @@ public:
         if (console.ridgeComp->in.load() || console.model == mdaw::GraphiteStrip::ridgeline16) return const_cast<RidgeCompView*> (&ridge);
         if (Console::hasDiodeComp (console.model)) return const_cast<DiodeCompView*> (&diode);
         if (Console::hasFetComp (console.model)) return const_cast<FetCompView*> (&fet);
+        if (Console::hasTubeComp (console.model)) return const_cast<TubeLimiterView*> (&tube);
         if (Console::hasNineComp (console.model)) return const_cast<NineCompView*> (&nine);
         return const_cast<BusCompView*> (&ssl);
     }
@@ -494,9 +497,10 @@ private:
     BusCompView ssl;
     DiodeCompView diode;
     FetCompView fet;
+    TubeLimiterView tube;
     NineCompView nine;
     RidgeCompView ridge;
-    std::array<juce::Component*, 5> all() { return { &ssl, &diode, &fet, &nine, &ridge }; }
+    std::array<juce::Component*, 6> all() { return { &ssl, &diode, &fet, &tube, &nine, &ridge }; }
     void choose()
     {
         auto* want = current();
