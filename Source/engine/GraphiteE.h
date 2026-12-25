@@ -17,6 +17,7 @@
 #include "Graph.h"
 #include "ConsoleModules.h"
 #include "Adaa.h"
+#include "WideDesk.h"
 
 #include <cmath>
 #include <algorithm>
@@ -77,6 +78,8 @@ namespace mdaw
         {
             b0 = nb0 / na0; b1 = nb1 / na0; b2 = nb2 / na0; a1 = na1 / na0; a2 = na2 / na0;
         }
+
+        void set (const wide::Coefs& c) { b0 = c[0]; b1 = c[1]; b2 = c[2]; a1 = c[3]; a2 = c[4]; }
 
         // RBJ cookbook shapes
         void lowPass (double sr, double f, double q)
@@ -153,8 +156,18 @@ namespace mdaw
         //                frequencies on every band, a high and a low Q on both mids, shelves that can switch to a peak,
         //                a stepped 18 dB/oct high-pass, transformer weight a touch lighter than the Marlow's, no dynamics
         //                (a working name; Umberto picks the real one)
-        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3, ridgeline16 = 4, hartwell80 = 5 };
-        static constexpr int kModels = 6;
+        //   Cumberland 57  an American tube desk of the 1950s, in the style of the broadcast desks that studios recorded
+        //                on: no filters and no mids, only a Low and a High shelf (8 dB either way, full at 50 Hz and
+        //                12 kHz, in 2 dB steps), single-ended tube stages that add a round second harmonic, transformers
+        //                that ease off at both ends, and a Push key that drives the tubes harder at the same loudness.
+        //                Its bus limiter is TubeLimiter.h
+        //   Evenlode 95  the wide-band British desk that followed the Graphite E's kind in the 1990s: a direct path with next
+        //                to no colour of its own, an EQ that stays open to the top of the band (WideDesk.h) in two
+        //                characters, Taper (the mids narrow as they go further, the shelves dip before they lift) and Even
+        //                (constant width, plain shelves or bells), and gentle averaging dynamics with a peak switch. Its
+        //                bus compressor is NineBusComp.h
+        enum Model { graphiteE = 0, albionA = 1, northgate12 = 2, marlow73 = 3, ridgeline16 = 4, hartwell80 = 5, cumberland57 = 6, evenlode95 = 7 };
+        static constexpr int kModels = 8;
         std::atomic<int> model { graphiteE };
 
         // the stepped switch positions of the models that have them
@@ -173,6 +186,7 @@ namespace mdaw
         static constexpr std::array<float, 3> kHartHfHz { 10000, 12000, 16000 };
         static constexpr std::array<float, 4> kHartHpfHz { 45, 70, 160, 360 };
         static float hartStep (float db) { return std::clamp (2.0f * std::round (db / 2.0f), -16.0f, 16.0f); }   // 2 dB detents
+        static float cumbStep (float db) { return std::clamp (2.0f * std::round (db / 2.0f), -8.0f, 8.0f); }      // 2 dB detents, 8 dB at most
         template <size_t N> static float nearest (const std::array<float, N>& a, float v)
         {
             float best = a[0];
@@ -180,8 +194,9 @@ namespace mdaw
             return best;
         }
         // whether this model has the part at all (the panel hides what it doesn't have)
-        static bool hasDynamics (int m) { return m == graphiteE || m == northgate12; }
-        static bool hasGate (int m) { return m == graphiteE; }
+        static bool hasDynamics (int m) { return m == graphiteE || m == northgate12 || m == evenlode95; }
+        static bool hasGate (int m) { return m == graphiteE || m == evenlode95; }
+        static bool hasFilters (int m) { return m != cumberland57; }
 
         // input
         std::atomic<float> inputDb { 0.0f };            // -20 .. +20
@@ -199,6 +214,8 @@ namespace mdaw
         std::atomic<float> gateRangeDb { 20.0f };       // 0 .. 40
         std::atomic<float> gateReleaseS { 0.2f };       // 0.05 .. 4
         std::atomic<bool>  expander { false };          // 2:1 downward expander instead of a gate
+        std::atomic<bool>  compPeak { false };          // Evenlode: the compressor listens to peaks, with a hard knee
+        std::atomic<float> gateHoldS { 0.02f };         // Evenlode: how long the gate stays open, 0 .. 4
         // EQ
         std::atomic<bool>  eqIn { true };
         std::atomic<int>   voicing { soft };
@@ -209,7 +226,7 @@ namespace mdaw
         std::atomic<float> hmfDb { 0 }, hmfHz { 3000 }, hmfQ { 1.0f };   // 600 .. 7k
         std::atomic<float> hfDb { 0 }, hfHz { 10000 };   // 1.5k .. 16k
         std::atomic<bool>  hfBell { false };
-        std::atomic<bool>  weight { false };            // Ridgeline: the input transformer's extra weight and push
+        std::atomic<bool>  weight { false };            // Ridgeline: the input transformer's extra weight and push. Cumberland: its Push key
         // Northgate: the lustre box, an outboard presence box patched into the channel (in the manner of the British
         // studio presence boxes of the '60s): a broad lift or cut at one of four points, out by default
         static constexpr std::array<float, 4> kLustreHz { 2700, 3500, 8000, 10000 };
@@ -228,7 +245,7 @@ namespace mdaw
             v ("expander", expander); v ("eq", eqIn); v ("voicing", voicing); v ("dynPreEq", dynPreEq);
             v ("lfDb", lfDb); v ("lfHz", lfHz); v ("lfBell", lfBell); v ("lmfDb", lmfDb); v ("lmfHz", lmfHz); v ("lmfQ", lmfQ);
             v ("hmfDb", hmfDb); v ("hmfHz", hmfHz); v ("hmfQ", hmfQ); v ("hfDb", hfDb); v ("hfHz", hfHz); v ("hfBell", hfBell);
-            v ("weight", weight); v ("lustre", lustre); v ("lustreDb", lustreDb);
+            v ("weight", weight); v ("compPeak", compPeak); v ("gateHold", gateHoldS); v ("lustre", lustre); v ("lustreDb", lustreDb);
         }
 
         void prepare (double sampleRate, int) override
@@ -236,7 +253,7 @@ namespace mdaw
             sr = sampleRate;
             for (auto* b : allFilters()) b->reset();
             dirty = true;
-            compEnv = gateEnv = 0; compGain = gateGain = 1; holdLeft = 0;
+            compEnv = gateEnv = 0; compGain = gateGain = 1; holdLeft = 0; wideDyn.reset();
             driveL.reset(); driveR.reset();
             lastModel = -1; dcL = dcR = 0; lastLustre = 0;
         }
@@ -262,10 +279,10 @@ namespace mdaw
             if (lpfOn) lp.run (l, r, n);
 
             const bool eq = eqIn.load(), dyn = dynIn.load() && hasDynamics (m);
-            if (dyn && dynPreEq.load()) dynamics (l, r, n);
+            if (dyn && dynPreEq.load()) runDynamics (m, l, r, n);
             if (eq) { lf.run (l, r, n); lmf.run (l, r, n); hmf.run (l, r, n); hf.run (l, r, n); }
-            if (dyn && ! dynPreEq.load()) dynamics (l, r, n);
-            if (! dyn) { compGrDb.store (0); gateGrDb.store (0); }
+            if (dyn && ! dynPreEq.load()) runDynamics (m, l, r, n);
+            if (! dyn) { if (m == evenlode95) wideDyn.reset(); compGrDb.store (0); gateGrDb.store (0); }
             // Northgate's lustre box, after the channel's own tone and limiter (it is out unless a point is chosen)
             {
                 const int pt = lustreIndex();
@@ -286,24 +303,39 @@ namespace mdaw
             // console drive: a gentle curve that only shows near full scale (drive (x, k)), alias-suppressed
             const bool heavy = m == ridgeline16 && weight.load();
             const float k = m == albionA ? 0.12f : m == northgate12 ? 0.16f : m == marlow73 ? 0.14f : m == hartwell80 ? 0.13f
-                          : m == ridgeline16 ? (heavy ? 0.2f : 0.13f)
+                          : m == ridgeline16 ? (heavy ? 0.2f : 0.13f) : m == cumberland57 ? 0.15f : m == evenlode95 ? 0.01f
                           : voicing.load() == hard ? 0.10f : 0.06f;
             for (auto* d : { &driveL, &driveR })
                 if (d->curve.k != (double) k) { d->curve.k = k; d->curveChanged(); }
+            const bool tubes = m == cumberland57;
+            const float push0 = push, push1 = weight.load() ? kPush : 1.0f;
+            if (tubes)                                  // Push: more level into the tubes, taken off again after them
+            {
+                push = push1;
+                if (push0 != 1.0f || push1 != 1.0f)
+                    for (int i = 0; i < n; ++i) { const float g = ramp (push0, push1, i, n); l[i] *= g; r[i] *= g; }
+            }
             for (int i = 0; i < n; ++i)
             {
                 l[i] += (float) driveL.process (l[i]);
                 r[i] += (float) driveR.process (r[i]);
             }
             // the transformer models: a little even-harmonic lean (with its DC taken out) and their fixed tone
-            if (m != graphiteE)
+            if (m != graphiteE && m != evenlode95)      // Evenlode has no transformers: nothing is added, down to DC
             {
-                const float a = m == marlow73 ? 0.07f : m == hartwell80 ? 0.055f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f) : 0.015f;
+                const float a = m == marlow73 ? 0.07f : m == hartwell80 ? 0.055f : m == albionA ? 0.045f : m == ridgeline16 ? (heavy ? 0.05f : 0.02f)
+                              : tubes ? 0.085f : 0.015f;
                 for (int i = 0; i < n; ++i)
                 {
                     const float yl = l[i] + a * l[i] * l[i], yr = r[i] + a * r[i] * r[i];
                     dcL += (yl - dcL) * dcCoef; dcR += (yr - dcR) * dcCoef;
                     l[i] = yl - dcL; r[i] = yr - dcR;
+                }
+                if (tubes)
+                {
+                    if (push0 != 1.0f || push1 != 1.0f)
+                        for (int i = 0; i < n; ++i) { const float g = 1.0f / ramp (push0, push1, i, n); l[i] *= g; r[i] *= g; }
+                    tubeTop.run (l, r, n);
                 }
                 tone.run (l, r, n);
                 if (heavy) weightTone.run (l, r, n);
@@ -323,6 +355,10 @@ namespace mdaw
         Biquad lustreEq;                  // Northgate's lustre box
         int lastLustre = 0; float lastLustreDb = 0;
         int lustreIndex() const { return std::clamp ((int) std::lround (lustre.load()), 0, (int) kLustreHz.size()); }
+        Biquad tubeTop;                   // Cumberland's output transformer easing off at the top (tone is its bottom end)
+        static constexpr float kPush = 2.0f;                 // Cumberland's Push: 6 dB more into the tubes
+        float push = 1.0f;
+        static float ramp (float a, float b, int i, int n) { return a + (b - a) * (float) (i + 1) / (float) n; }
         float dcL = 0, dcR = 0, dcCoef = 0.0007f;
 
         void setTone (int m)
@@ -334,7 +370,11 @@ namespace mdaw
             else if (m == northgate12) tone.lowPass (sr, std::min (19000.0, sr * 0.45), 0.6);
             else if (m == ridgeline16) tone.lowShelf (sr, 90.0, 0.8, 0.4);   // a touch of punch low down
             else if (m == hartwell80) tone.lowShelf (sr, 55.0, 0.8, 0.5);    // weight from its transformers, lighter than the Marlow's
+            else if (m == cumberland57) tone.highPass (sr, 18.0, 0.8);
             else tone.setIdentity();
+            tubeTop.reset();
+            tubeTop.lowPass (sr, std::min (20500.0, sr * 0.45), 0.6);
+            push = weight.load() ? kPush : 1.0f;
             weightTone.reset();
             weightTone.lowShelf (sr, 60.0, 0.9, 1.6);
         }
@@ -358,13 +398,13 @@ namespace mdaw
             bool moved = dirty;
             dirty = false;
             const int v = voicing.load();
-            const bool bells = v == hard || model.load() == ridgeline16;   // Ridgeline's outer bands switch peak / shelf
+            const bool bells = v == hard || model.load() == ridgeline16 || model.load() == evenlode95;   // Ridgeline's outer bands switch peak / shelf
             const bool lb = lfBell.load() && bells, hb = hfBell.load() && bells;
             if (v != lastVoicing || lb != lastLfBell || hb != lastHfBell) { moved = true; lastVoicing = v; lastLfBell = lb; lastHfBell = hb; }
 
             const int m = std::clamp (model.load(), 0, kModels - 1);
-            float hpf = hpfHz.load();
-            const float lpf = lpfHz.load();
+            float hpf = hasFilters (m) ? hpfHz.load() : 0.0f;   // a filter set on another desk is not heard on one without filters
+            const float lpf = hasFilters (m) ? lpfHz.load() : 0.0f;
             if (m == marlow73 && hpf > 0) hpf = nearest (kMarlowHpfHz, hpf);
             if (m == ridgeline16 && hpf > 0) hpf = nearest (kRidgeHpfHz, hpf);
             if (m == hartwell80 && hpf > 0) hpf = nearest (kHartHpfHz, hpf);
@@ -398,6 +438,15 @@ namespace mdaw
             {
                 lfF = nearest (kHartLfHz, lfF); lmfF = nearest (kHartLmfHz, lmfF); hmfF = nearest (kHartHmfHz, hmfF); hfF = nearest (kHartHfHz, hfF);
                 lfG = hartStep (lfG); lmfG = hartStep (lmfG); hmfG = hartStep (hmfG); hfG = hartStep (hfG);
+            }
+            else if (m == cumberland57)
+            {
+                lfG = cumbStep (lfG); hfG = cumbStep (hfG); lmfG = hmfG = 0;
+            }
+            else if (m == evenlode95 && v == soft)      // Taper: the outer bands' keys move the mids' ranges instead
+            {
+                if (hfBell.load()) hmfF *= 3.0f;
+                if (lfBell.load()) lmfF /= 3.0f;
             }
             else if (m == albionA)
             {
@@ -449,6 +498,24 @@ namespace mdaw
                 else               hf.highShelf (sr, clampF (sHfHz.value), 1.0, sHfDb.value);
                 return;
             }
+            if (m == cumberland57)   // two broad shelves at fixed places, all of their lift or cut reached by 50 Hz and 12 kHz
+            {
+                lf.lowShelf (sr, 115.0, 0.9, sLfDb.value);
+                lmf.setIdentity(); hmf.setIdentity();
+                hf.highShelf (sr, 5000.0, 0.9, sHfDb.value);
+                return;
+            }
+            if (m == evenlode95)   // curves that stay open at the top. Both characters agree at full lift or cut
+            {
+                const bool even = v == hard;
+                auto q = [even] (float set, float db) { return even ? (double) set : set * (0.4 + 0.6 * std::min (1.0, std::abs (db) / 20.0)); };
+                const double s = even ? 0.9 : 1.7;
+                lf.set (lb && even ? wide::bell (sr, clampF (sLfHz.value), 2.5, sLfDb.value) : wide::lowShelf (sr, clampF (sLfHz.value), s, sLfDb.value));
+                lmf.set (wide::bell (sr, clampF (sLmfHz.value), q (sLmfQ.value, sLmfDb.value), sLmfDb.value));
+                hmf.set (wide::bell (sr, clampF (sHmfHz.value), q (sHmfQ.value, sHmfDb.value), sHmfDb.value));
+                hf.set (hb && even ? wide::bell (sr, clampF (sHfHz.value), 2.5, sHfDb.value) : wide::highShelf (sr, clampF (sHfHz.value), s, sHfDb.value));
+                return;
+            }
             if (m == marlow73)   // inductor-style: the shelf dips just before it lifts, the mid widens as it boosts
             {
                 lf.lowShelf (sr, clampF (sLfHz.value), 1.6, sLfDb.value);
@@ -470,6 +537,17 @@ namespace mdaw
         }
 
         float clampF (float f) const { return (float) std::clamp ((double) f, 10.0, sr * 0.45); }
+
+        wide::Dynamics wideDyn;           // Evenlode's
+        void runDynamics (int m, float* l, float* r, int n)
+        {
+            if (m != evenlode95) { dynamics (l, r, n); return; }
+            wide::Dynamics::Settings s;
+            s.ratio = compRatio.load(); s.threshDb = compThreshDb.load(); s.releaseS = compReleaseS.load(); s.peak = compPeak.load(); s.fast = compFast.load();
+            s.gateDb = gateThreshDb.load(); s.rangeDb = gateRangeDb.load(); s.holdS = gateHoldS.load(); s.gateReleaseS = gateReleaseS.load(); s.expander = expander.load();
+            wideDyn.process (l, r, n, sr, s);
+            compGrDb.store (wideDyn.compDb); gateGrDb.store (wideDyn.gateDb);
+        }
 
         void dynamics (float* l, float* r, int n)
         {

@@ -2534,6 +2534,29 @@ static void periodBusComps (const juce::File& dir)
         CHECK (! c.diodeComp->in && c.diodeComp->type == 0 && c.diodeComp->limitDb == mdaw::DiodeBusComp::kLimitOff && ! c.fetComp->in,
                "an older session has them out, at their defaults");
     }
+    {   // Evenlode 95: its own compressor, its strips' own controls, and an older song without them
+        Console c; juce::StringArray warnings;
+        c.engine.prepare (48000.0, 256); c.addSection ("Drums", 1);
+        CHECK (! c.nineComp->fitted, "the wide-band one is not on the default desk");
+        c.nineComp->in = true; c.nineComp->threshDb = -20;
+        CHECK (run (*c.nineComp, 0.9f, 20).first, "in but not fitted: untouched");
+        c.setModel (mdaw::GraphiteStrip::evenlode95);
+        CHECK (c.nineComp->running() && ! c.tubeComp->fitted && ! run (*c.nineComp, 0.9f, 50).first, "it runs on its own desk");
+        c.nineComp->ratio = 2; c.nineComp->release = 1; c.nineComp->lowCut = 2; c.nineComp->makeupDb = -3.0f; c.nineComp->mix = 0.7f;
+        auto& s = *c.sections[0].channels[0].strip;
+        s.compPeak = true; s.gateHoldS = 1.5f; s.hfHz = 21000; s.lmfDb = 19;
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+        Console d;
+        CHECK (session::load (d, host, f, err, warnings), "load: %s", err.toRawUTF8());
+        auto& n = *d.nineComp;
+        CHECK (d.model == mdaw::GraphiteStrip::evenlode95 && n.running() && n.ratio == 2 && n.release == 1 && n.lowCut == 2 && n.threshDb == -20.0f
+               && n.makeupDb == -3.0f && std::abs (n.mix - 0.7f) < 1e-6f, "the wide-band one comes back as it was");
+        auto& t = *d.sections[0].channels[0].strip;
+        CHECK (t.compPeak && t.gateHoldS == 1.5f && t.hfHz == 21000.0f && t.lmfDb == 19.0f, "and the strip's peak switch, hold and wide ranges");
+        auto xml = juce::parseXML (f);
+        if (auto* x = xml->getChildByName ("NineComp")) xml->removeChildElement (x, true);
+        CHECK (xml->writeTo (f) && session::load (d, host, f, err, warnings) && ! n.in && n.threshDb == 0.0f && n.lowCut == 0, "an older song opens with it out");
+    }
 }
 
 int main()
@@ -2561,6 +2584,7 @@ int main()
         c.deck.split (*ch.tape, t.get(), 21000);
         c.deck.setFades (*ch.tape, ch.tape->takes->takes[1].get(), 0, 2400);
         c.busComp->in = true; c.busComp->ratio = 2; c.master->faderDb = -2.0f;
+        c.tubeComp->in = true; c.tubeComp->inputDb = 6.0f; c.tubeComp->limit = true; c.tubeComp->dual = false;
         c.ridgeComp->in = true; c.ridgeComp->thrust = 2; c.ridgeComp->feedback = true; c.ridgeComp->link = 0.4f;
         c.deck.recordBits = 24;
         ch.sends->levelDb[2] = -6.0f; ch.sends->pre[2] = true;
@@ -2595,6 +2619,16 @@ int main()
             CHECK (takes[1]->start == 21000 && takes[1]->offset == 20000 && takes[1]->length == 28000 && takes[1]->fadeOut == 2400, "right half");
         }
         CHECK (c.busComp->in.load() && c.busComp->ratio.load() == 2 && std::abs (c.master->faderDb.load() + 2.0f) < 1e-4f, "bus comp and master");
+        CHECK (c.tubeComp->in.load() && c.tubeComp->inputDb.load() == 6.0f && c.tubeComp->limit.load() && ! c.tubeComp->dual.load(), "tube limiter saved");
+        CHECK (! c.tubeComp->running(), "the tube limiter works on its own desk only");
+        c.setModel (mdaw::GraphiteStrip::cumberland57); CHECK (c.tubeComp->running(), "and is there on that desk"); c.setModel (mdaw::GraphiteStrip::graphiteE);
+        {   // a song from before it was built opens with it out, whatever the console was doing
+            const auto old = file.getSiblingFile ("before-tube.mdaw");
+            if (auto x = juce::parseXML (file)) { if (auto* t = x->getChildByName ("TubeComp")) x->removeChildElement (t, true); x->writeTo (old); }
+            Console d; InsertHost h2; juce::String e2; juce::StringArray w2;
+            d.engine.prepare (48000.0, 256); d.tubeComp->in = true; d.tubeComp->inputDb = 9.0f;
+            CHECK (session::load (d, h2, old, e2, w2) && ! d.tubeComp->in.load() && d.tubeComp->inputDb.load() == 0.0f, "a song without the tube limiter opens with it out: %s", e2.toRawUTF8());
+        }
         CHECK (c.ridgeComp->in.load() && c.ridgeComp->thrust.load() == 2 && c.ridgeComp->feedback.load() && std::abs (c.ridgeComp->link.load() - 0.4f) < 1e-4f, "Ridgeline bus comp saved");
         CHECK (c.deck.recordBits.load() == 24 && std::abs (c.deck.sessionSampleRate - 48000.0) < 1.0, "recording format and sample rate saved (%d bits, %g Hz)", c.deck.recordBits.load(), c.deck.sessionSampleRate);
         CHECK (c.bay.cords().size() == 2 && c.jackName (c.bay.cords()[0].from) == "tape:9" && c.jackName (c.bay.cords()[0].to) == "in:2", "cord");

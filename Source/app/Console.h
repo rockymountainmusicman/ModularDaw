@@ -18,6 +18,8 @@
 #include "engine/DiodeBusComp.h"
 #include "engine/FetBusComp.h"
 #include "engine/ZenerBusComp.h"
+#include "engine/TubeLimiter.h"
+#include "engine/NineBusComp.h"
 #include "engine/Metronome.h"
 #include "TapeDeck.h"
 #include "Freeze.h"
@@ -106,6 +108,8 @@ struct Console
         diodeComp->fitted = hasDiodeComp (model);
         fetComp->fitted = hasFetComp (model);
         zenerComp->fitted = hasZenerComp (model);
+        tubeComp->fitted = hasTubeComp (model);
+        nineComp->fitted = hasNineComp (model);
     }
     static bool hasZenerComp (int m) { return m == mdaw::GraphiteStrip::northgate12; }   // Northgate 12's Zener limiter
     static bool hasFetComp (int m) { return m == mdaw::GraphiteStrip::albionA; }   // Albion A's FET bus limiter
@@ -152,6 +156,14 @@ struct Console
     int zenerCompNode = -1;
     mdaw::Metronome click;   // the click track: monitors only, never in a bounce (Metronome.h)
     int ridgeCompNode = -1;
+    // Cumberland 57's tube limiter: only that desk has it, so on the others it passes the mix untouched whatever its switch says
+    std::shared_ptr<mdaw::TubeLimiter> tubeComp = std::make_shared<mdaw::TubeLimiter>();
+    static bool hasTubeComp (int m) { return m == mdaw::GraphiteStrip::cumberland57; }
+    int tubeCompNode = -1;
+    // Evenlode 95's bus compressor, after the tube one (it runs only on that desk)
+    std::shared_ptr<mdaw::NineBusComp> nineComp = std::make_shared<mdaw::NineBusComp>();
+    static bool hasNineComp (int m) { return m == mdaw::GraphiteStrip::evenlode95; }
+    int nineCompNode = -1;
     std::shared_ptr<InsertRack> masterRack = std::make_shared<InsertRack>();   // the master's plugin (slot 0), after the bus comp
     int mixSum = -1, busCompNode = -1, masterRackNode = -1, masterNode = -1, insertPair = -1, mults = 2;
 
@@ -183,7 +195,13 @@ struct Console
         g.connect ({ { diodeCompNode, 0 }, { fetCompNode, 0 } });
         zenerCompNode = engine.add (zenerComp, "Zener bus comp");
         g.connect ({ { fetCompNode, 0 }, { zenerCompNode, 0 } });
-        g.connect ({ { zenerCompNode, 0 }, { ridgeCompNode, 0 } });
+        tubeComp->fitted = hasTubeComp (model);
+        tubeCompNode = engine.add (tubeComp, "Tube limiter");
+        g.connect ({ { zenerCompNode, 0 }, { tubeCompNode, 0 } });
+        nineComp->fitted = hasNineComp (model);
+        nineCompNode = engine.add (nineComp, "Wide-band bus comp");
+        g.connect ({ { tubeCompNode, 0 }, { nineCompNode, 0 } });
+        g.connect ({ { nineCompNode, 0 }, { ridgeCompNode, 0 } });
         g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
         g.connect ({ { masterNode, 0 }, { engine.outputNode(), 0 } });
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
