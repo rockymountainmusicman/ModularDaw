@@ -253,8 +253,9 @@ It works best on drums, percussion and other music with clear hits, from at leas
 **Quantize the hits to the grid** (right-click a take) finds each hit, cuts the take 3 ms before it and moves the
 pieces onto the nearest 1/4, 1/8 or 1/16 note or triplet at the session tempo, with 2 ms fades so the cuts don't click.
 **Gently** moves them 60% of the way, which keeps some of the feel. The WAV file is never changed, and the whole job is
-one Ctrl Z. Two hits on the same grid line stay together. For a multi-mic drum kit, quantize one take at a time for
-now (the pieces of each mic are cut at their own hits).
+one Ctrl Z. Two hits on the same grid line stay together. For a drum kit on several mics, select all its takes
+(Ctrl-click) and choose **Quantize the selected takes together**: the hits are found in all the mics summed, and every
+take is cut at the same places and moved by the same amounts, so the mics stay in step and in phase. One Ctrl Z.
 
 ### Loop and bounce
 

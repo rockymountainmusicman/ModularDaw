@@ -38,6 +38,7 @@ public:
     std::function<void (double)> onDuplicated;   // a MIDI section was duplicated: where the new copy ends, in quarter notes
     std::function<void()> onBounceArea, onLoopChanged;               // the loop bar's menu, and any change to the area
     std::function<void (std::vector<std::pair<TapeTrack*, Take*>>)> onAlignTakes;   // line up the selected takes (Latency.h)
+    std::function<void (std::vector<std::pair<TapeTrack*, Take*>>, double division, double strength)> onQuantizeTogether;   // a multi-mic kit (Groove.h)
     std::function<void (TapeTrack*, Take*)> onEditTake, onSelectTake;            // the waveform editor: open it; follow the selection
     std::function<void (TapeTrack*, Take*)> onDetectTempo;                           // tempo and time signature (Groove.h)
     std::function<void (TapeTrack*, Take*, double division, double strength)> onQuantize;   // audio quantize (Groove.h)
@@ -1744,6 +1745,18 @@ private:
             q.addSeparator();
             q.addSubMenu ("Gently (60% of the way, keeps some feel)", gentle, ! rec);
             m.addSubMenu ("Quantize the hits to the grid", q, ! rec);
+            if (grouped (t) && groupTakes.size() > 1)
+            {
+                juce::PopupMenu k, kg;
+                for (auto& [name, d] : divs)
+                {
+                    k.addItem (name, ! rec, false, [this, d = d] { if (onQuantizeTogether) onQuantizeTogether (groupTakes, d, 1.0); });
+                    kg.addItem (name, ! rec, false, [this, d = d] { if (onQuantizeTogether) onQuantizeTogether (groupTakes, d, 0.6); });
+                }
+                k.addSeparator();
+                k.addSubMenu ("Gently (60% of the way, keeps some feel)", kg, ! rec);
+                m.addSubMenu ("Quantize the selected takes together  (a drum kit on several mics)", k, ! rec);
+            }
         }
         m.addSeparator();
         m.addItem ("Show the file", [f = t->file] { f.revealToUser(); });

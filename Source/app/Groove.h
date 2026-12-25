@@ -210,9 +210,18 @@ namespace groove
     // what quantize would do to a take: where it cuts (tape positions, the first one is the take's own start) and how
     // far each piece moves
     struct Piece { int64_t start, shift; };
+    // the same for a stretch of tape from start to end (hits counted from start): one take, or several played together
+    inline std::vector<Piece> planSpan (int64_t spanStart, int64_t spanEnd, const std::vector<int64_t>& hits, double sr, double bpm,
+                                        double division, double strength, int64_t gridOrigin = 0);
     inline std::vector<Piece> plan (const Take& take, const std::vector<int64_t>& hits, double sr, double bpm, double division,
                                     double strength, int64_t gridOrigin = 0)
     {
+        return planSpan (take.start, take.end(), hits, sr, bpm, division, strength, gridOrigin);
+    }
+    inline std::vector<Piece> planSpan (int64_t spanStart, int64_t spanEnd, const std::vector<int64_t>& hits, double sr, double bpm,
+                                        double division, double strength, int64_t gridOrigin)
+    {
+        struct { int64_t start; int64_t e; int64_t end() const { return e; } } take { spanStart, spanEnd };
         std::vector<Piece> p { { take.start, 0 } };
         if (bpm <= 0 || division <= 0) return p;
         const double step = sr * 60.0 / bpm * division;
@@ -233,6 +242,8 @@ namespace groove
         return p;
     }
 
+    inline int cutPieces (TapeDeck& deck, TapeTrack& tr, const Take* take, const std::vector<Piece>& pieces, double sr);
+
     // cuts a take just before each hit and moves the pieces towards the grid (strength 1 = all the way); the pieces
     // replace the take in one go, so the whole job is one undo step. Returns how many pieces moved.
     inline int quantize (TapeDeck& deck, TapeTrack& tr, const Take* take, double sr, double bpm, double division, double strength,
@@ -242,6 +253,13 @@ namespace groove
         const auto x = takeAudio (*take, sr, 600.0);
         const auto pieces = plan (*take, onsets (x, sr, sensitivity), sr, bpm, division, strength, gridOrigin);
         if (pieces.size() < 2 && pieces.front().shift == 0) return 0;
+        deck.remember();
+        return cutPieces (deck, tr, take, pieces, sr);
+    }
+
+    // cuts one take at the pieces' starts (tape positions) and moves each piece by its shift. No undo step of its own.
+    inline int cutPieces (TapeDeck& deck, TapeTrack& tr, const Take* take, const std::vector<Piece>& pieces, double sr)
+    {
         const int64_t fade = (int64_t) (0.002 * sr), minMove = (int64_t) (0.0005 * sr);
         // the pieces alternate between two readers: neighbours overlap a little once moved, and a reader reads well
         // only one place at a time
@@ -263,8 +281,47 @@ namespace groove
             if (std::abs (pieces[i].shift) >= minMove) ++moved;
             out.push_back (c);
         }
-        deck.remember();
         deck.replaceTake (tr, take, out);
+        return moved;
+    }
+
+    // A drum kit on several mics (or any parts played together): the hits are found in all of them summed, and every
+    // take is cut at the same places and moved by the same amounts, so the mics stay in step and in phase with each
+    // other. One undo step. Returns how many hits moved.
+    inline int quantizeTogether (TapeDeck& deck, const std::vector<std::pair<TapeTrack*, const Take*>>& takes, double sr, double bpm,
+                                 double division, double strength, double sensitivity = 0.5, int64_t gridOrigin = 0)
+    {
+        if (takes.empty() || bpm <= 0) return 0;
+        int64_t s0 = std::numeric_limits<int64_t>::max(), s1 = 0;
+        for (auto& [tr, t] : takes)
+        {
+            if (tr == nullptr || t == nullptr || TapeDeck::indexOf (*tr, t) < 0) return 0;
+            s0 = std::min (s0, t->start); s1 = std::max (s1, t->end());
+        }
+        const int64_t maxLen = (int64_t) (600.0 * sr);
+        s1 = std::min (s1, s0 + maxLen);
+        std::vector<float> mix ((size_t) std::max<int64_t> (0, s1 - s0), 0.0f);
+        for (auto& [tr, t] : takes)
+        {
+            const auto x = takeAudio (*t, sr, 600.0);
+            const int64_t at = t->start - s0;
+            for (size_t i = 0; i < x.size() && at + (int64_t) i < (int64_t) mix.size(); ++i) mix[(size_t) (at + (int64_t) i)] += x[i];
+        }
+        const auto span = planSpan (s0, s1, onsets (mix, sr, sensitivity), sr, bpm, division, strength, gridOrigin);
+        if (span.size() < 2 && span.front().shift == 0) return 0;
+        deck.remember();
+        int moved = 0;
+        for (auto& [tr, t] : takes)
+        {
+            // this take's share of the cuts: the piece it starts in, then every cut inside it
+            std::vector<Piece> mine;
+            int64_t shiftAtStart = 0;
+            for (auto& p : span) if (p.start <= t->start) shiftAtStart = p.shift;
+            mine.push_back ({ t->start, shiftAtStart });
+            for (auto& p : span)
+                if (p.start > t->start + 64 && p.start < t->end() - 64) mine.push_back (p);
+            moved = std::max (moved, cutPieces (deck, *tr, t, mine, sr));
+        }
         return moved;
     }
 }

@@ -2390,6 +2390,7 @@ private:
         reelView->reel().onDuplicated = [this] (double endQuarters) { markCopyEnd (endQuarters); };
         reelView->onMachineChanged = [this] { console.commit(); };
         reelView->reel().onAlignTakes = [this] (std::vector<std::pair<TapeTrack*, Take*>> g) { alignTakes (std::move (g)); };
+        reelView->reel().onQuantizeTogether = [this] (std::vector<std::pair<TapeTrack*, Take*>> g, double d, double k) { quantizeTogether (std::move (g), d, k); };
         reelView->reel().onDetectTempo = [this] (TapeTrack* tr, Take* t) { detectTempo (tr, t); };
         reelView->reel().onEditTake = [this] (TapeTrack* tr, Take* t) { openWaveEditor (tr, t); };
         reelView->reel().onSelectTake = [this] (TapeTrack* tr, Take* t)
@@ -3863,6 +3864,24 @@ private:
         flash (moved == 0 ? juce::String ("Quantize: every hit was already on the grid (or no clear hits were found)")
                           : "Quantized " + juce::String (moved) + " hits at " + juce::String (bpm, 1) + " BPM" + (strength < 1.0 ? " (gently)" : "")
                                 + ". Ctrl Z puts it back.");
+        if (reelView != nullptr) reelView->repaint();
+    }
+
+    // a drum kit on several mics: one set of cuts and moves for all of them (Groove.h)
+    void quantizeTogether (std::vector<std::pair<TapeTrack*, Take*>> group, double division, double strength)
+    {
+        if (group.size() < 2 || console.deck.isRecording()) return;
+        const double sr = std::max (8000.0, console.deck.transport.sampleRate.load());
+        const double bpm = std::clamp (HostPlayHead::get().bpm.load(), 20.0, 400.0);
+        std::vector<std::pair<TapeTrack*, const Take*>> g;
+        for (auto& [tr, t] : group) g.push_back ({ tr, t });
+        juce::MouseCursor::showWaitCursor();
+        const int moved = groove::quantizeTogether (console.deck, g, sr, bpm, division, strength);
+        juce::MouseCursor::hideWaitCursor();
+        if (reelView != nullptr) { reelView->reel().clearSelection(); reelView->reel().deselectAll(); }
+        flash (moved == 0 ? juce::String ("Quantize together: every hit was already on the grid (or no clear hits were found)")
+                          : "Quantized " + juce::String ((int) group.size()) + " takes together, " + juce::String (moved) + " hits at " + juce::String (bpm, 1)
+                                + " BPM. The mics stay in step. Ctrl Z puts it back.");
         if (reelView != nullptr) reelView->repaint();
     }
 

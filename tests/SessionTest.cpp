@@ -2011,6 +2011,29 @@ static void grooveTools (const juce::File& dir)
     for (auto h : hits) worst = std::max (worst, std::abs ((double) h - std::round ((double) h / beat) * beat));
     CHECK (hits.size() == truth.size() && worst < 0.002 * sr, "after quantize: %d hits, worst %.2f ms off the grid", (int) hits.size(), worst / sr * 1000);
     CHECK (c.deck.undo() && tr.takes->takes.size() == 1, "undo brings the one take back");
+    {   // two mics on one kit, the second hearing it all 60 ms early and starting later: quantized together, they move as one
+        auto& tr2 = *c.sections[0].channels[1].tape;
+        auto t2 = c.deck.restoreTake (f, 1920, 4800, (int64_t) loose.size() - 4800, 0, 0, false);   // tape = file - 2880
+        auto l2 = std::make_shared<TakeList>(); l2->takes.push_back (t2); tr2.publish (l2);
+        c.deck.endEdit();
+        const int b2 = c.deck.undoSteps();
+        const int m2 = groove::quantizeTogether (c.deck, { { &tr, tr.takes->takes[0].get() }, { &tr2, tr2.takes->takes[0].get() } }, sr, 120.0, 1.0, 1.0);
+        c.deck.endEdit();
+        CHECK (m2 > (int) truth.size() / 2, "quantize together moved %d hits", m2);
+        CHECK (c.deck.undoSteps() == b2 + 1, "quantize together is one undo step");
+        // each piece of the second mic moved exactly as the piece of the first mic holding the same moment
+        int same = 0, inside = 0;
+        for (auto& p2 : tr2.takes->takes)
+            for (auto& p1 : tr.takes->takes)
+                if (p1->offset <= p2->offset && p2->offset < p1->offset + p1->length)
+                {
+                    ++inside;
+                    if ((p2->start - p2->offset) - (p1->start - p1->offset) == -2880) ++same;
+                    break;
+                }
+        CHECK (inside > 3 && same == inside, "every piece of the second mic moved with the first (%d of %d)", same, inside);
+        CHECK (c.deck.undo() && tr.takes->takes.size() == 1 && tr2.takes->takes.size() == 1, "one undo brings both takes back");
+    }
     std::printf ("groove: %.2f very loose; ", t8.bpm);
     std::printf ("groove: %.2f BPM in %d, %.2f in %d, %.2f loose; quantize moved %d, worst %.2f ms\n", t4.bpm, t4.beatsPerBar,
                  t3.bpm, t3.beatsPerBar, t7.bpm, moved, worst / sr * 1000);
