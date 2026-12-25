@@ -3,10 +3,11 @@
 // The period bus compressors on screen, and the main output's panel that shows the one the desk in use carries:
 //   Marlow 73, Hartwell 80   the diode-bridge limiter-compressor (DiodeBusComp.h), with its '69 / '78 TYPE key
 //   Albion A                 the FET bus limiter (FetBusComp.h)
+//   Northgate 12             the Zener bus limiter (ZenerBusComp.h)
 //   Cumberland 57            the tube bus limiter (TubeLimiter.h, drawn in TubeLimiterView.h)
 //   Evenlode 95              its wide-band bus compressor (NineBusComp.h)
 //   Ridgeline 16             its US-style bus compressor (RidgeBusComp.h, the same one its own program has)
-//   the other desks          the stereo bus compressor (BusCompView, StripView.h)
+//   Graphite E               the stereo bus compressor (BusCompView, StripView.h)
 // A session mixed with the stereo bus compressor in keeps showing (and hearing) it on any desk, so old mixes stay
 // as they were; switch it out and the desk's own one comes up. In the '30s and '40s look of the house: hammertone
 // enamel, a cream meter in a brass bezel, Bakelite knobs and engraved capitals. Drawn as shapes, sharp at any size.
@@ -16,6 +17,7 @@
 #include "Console.h"
 #include "engine/DiodeBusComp.h"
 #include "engine/FetBusComp.h"
+#include "engine/ZenerBusComp.h"
 #include "engine/NineBusComp.h"
 
 namespace periodcomp
@@ -299,6 +301,8 @@ namespace periodcomp
     // the earlier British limiter-compressor's colours: a warm grey-green enamel, brass, cream engraving
     inline Palette diodePalette() { return { juce::Colour (0xff4d5148), juce::Colour (0xff33362f), juce::Colour (0xff1a140c), juce::Colour (0xffece0c0), juce::Colour (0xffb08a48), juce::Colour (0xffe0a84a), knobart::marlow, juce::Colour (0xff8c2a22) }; }
     // the FET limiter's: a deep burgundy-brown enamel with brass
+    // the Zener limiter's: a studio grey-blue enamel, aluminium and black knobs
+    inline Palette zenerPalette() { return { juce::Colour (0xff4f5a62), juce::Colour (0xff343c42), juce::Colour (0xff1a140c), juce::Colour (0xffeae6da), juce::Colour (0xffa9adb0), juce::Colour (0xffe6c35a), knobart::northgate, juce::Colour (0xff1c1c1e) }; }
     inline Palette fetPalette() { return { juce::Colour (0xff4a2f2a), juce::Colour (0xff2e1d1a), juce::Colour (0xff1a140c), juce::Colour (0xfff0e2c2), juce::Colour (0xffb8924c), juce::Colour (0xffe8c070), knobart::albion, juce::Colour (0xff2b2b2e) }; }
     // the wide-band desk's: bottle-green enamel, nickel and ivory
     inline Palette ninePalette() { return { juce::Colour (0xff2f5a50), juce::Colour (0xff1a3630), juce::Colour (0xff0b1512), juce::Colour (0xfff3ecd6), juce::Colour (0xffb4bcb6), juce::Colour (0xffe6b85a), knobart::evenlode, juce::Colour (0xffb5342a) }; }
@@ -404,6 +408,47 @@ private:
     }
 };
 
+
+class ZenerCompView final : public periodcomp::View
+{
+public:
+    using Comp = mdaw::ZenerBusComp;
+    explicit ZenerCompView (Comp& c)
+        : View (c.grDb, periodcomp::zenerPalette(), "ZENER  LIMITER", juce::String (juce::CharPointer_UTF8 ("STUDIO BUS  \xc2\xb7  UMBERFIELD"))), comp (c)
+    {
+        using namespace graphite;
+        drive = std::make_unique<Knob> (c.driveDb, juce::Colour(), 0, 20, 0, "Drive: how hard the mix goes in. There is no threshold: the harder you drive it, the more it works");
+        drive->textFn = db;
+        out = std::make_unique<Knob> (c.outputDb, juce::Colour(), -20, 10, 0, "Output: the level coming out (turn it down as you drive it harder)");
+        out->textFn = db;
+        for (auto* k : { drive.get(), out.get() }) styleKnob (*k);
+        stepped (recovery, c.recovery, Comp::kNumRecoveries, [] (int i) { return juce::String (Comp::kRecoveryMs[i] / 1000.0f, 2) + " s"; }, "Recovery");
+        rows = { { { drive.get(), "DRIVE", { "0", "", "+20" }, false }, { out.get(), "OUTPUT", { "-20", "", "+10" }, false } },
+                 { { &recovery, "RECOVERY", { ".1", ".25", ".5", "1", "2" }, true } } };
+        inB.setClickingTogglesState (true);
+        inB.onClick = [this] { comp.in = inB.getToggleState(); };
+        key (inB, "IN", "Bus limiter in");
+        modeB.onClick = [this] { comp.limit = ! comp.limit.load(); syncControls(); };
+        key (modeB, "MODE", "Mode: Compress (a gentle 3:1) or Limit (a fast, firm 20:1)");
+        refresh();
+    }
+
+    void refresh() override { syncControls(); }
+
+private:
+    Comp& comp;
+    std::unique_ptr<graphite::Knob> drive, out;
+    juce::Slider recovery;
+    juce::TextButton inB { "IN" }, modeB;
+
+    void syncControls() override
+    {
+        follow (*drive, comp.driveDb.load()); follow (*out, comp.outputDb.load()); follow (recovery, comp.recovery.load());
+        if (inB.getToggleState() != comp.in.load()) inB.setToggleState (comp.in.load(), juce::dontSendNotification);
+        modeB.setButtonText (comp.limit.load() ? "LIMIT" : "COMPRESS");
+    }
+};
+
 // the wide-band desk's stereo bus compressor (NineBusComp.h)
 class NineCompView final : public periodcomp::View
 {
@@ -458,18 +503,18 @@ private:
 class MasterCompPanel final : public juce::Component, private juce::Timer
 {
 public:
-    explicit MasterCompPanel (Console& c) : console (c), ssl (*c.busComp), diode (*c.diodeComp), fet (*c.fetComp), tube (*c.tubeComp), nine (*c.nineComp), ridge (*c.ridgeComp)
+    explicit MasterCompPanel (Console& c) : console (c), ssl (*c.busComp), diode (*c.diodeComp), fet (*c.fetComp), zener (*c.zenerComp), tube (*c.tubeComp), nine (*c.nineComp), ridge (*c.ridgeComp)
     {
         for (auto* v : all()) addChildComponent (*v);
-        ssl.onPopOut = diode.onPopOut = fet.onPopOut = tube.onPopOut = nine.onPopOut = ridge.onPopOut = [this] { if (onPopOut) onPopOut(); };
+        ssl.onPopOut = diode.onPopOut = fet.onPopOut = zener.onPopOut = tube.onPopOut = nine.onPopOut = ridge.onPopOut = [this] { if (onPopOut) onPopOut(); };
         choose();
         startTimerHz (5);
     }
 
     std::function<void()> onPopOut;
-    void setPopOutTip (const juce::String& t) { ssl.setPopOutTip (t); diode.setPopOutTip (t); fet.setPopOutTip (t); tube.setPopOutTip (t); nine.setPopOutTip (t); ridge.setPopOutTip (t); }
-    void setPopOutShown (bool b) { ssl.setPopOutShown (b); diode.setPopOutShown (b); fet.setPopOutShown (b); tube.setPopOutShown (b); nine.setPopOutShown (b); ridge.setPopOutShown (b); }
-    void refresh() { ssl.refresh(); diode.refresh(); fet.refresh(); tube.refresh(); nine.refresh(); ridge.refresh(); choose(); }
+    void setPopOutTip (const juce::String& t) { ssl.setPopOutTip (t); diode.setPopOutTip (t); fet.setPopOutTip (t); zener.setPopOutTip (t); tube.setPopOutTip (t); nine.setPopOutTip (t); ridge.setPopOutTip (t); }
+    void setPopOutShown (bool b) { ssl.setPopOutShown (b); diode.setPopOutShown (b); fet.setPopOutShown (b); zener.setPopOutShown (b); tube.setPopOutShown (b); nine.setPopOutShown (b); ridge.setPopOutShown (b); }
+    void refresh() { ssl.refresh(); diode.refresh(); fet.refresh(); zener.refresh(); tube.refresh(); nine.refresh(); ridge.refresh(); choose(); }
     // the height the one showing looks best at; onSwap says when another one comes up, so the main output lays out anew
     int idealHeight (int width) const
     {
@@ -487,6 +532,7 @@ public:
         if (console.ridgeComp->in.load() || console.model == mdaw::GraphiteStrip::ridgeline16) return const_cast<RidgeCompView*> (&ridge);
         if (Console::hasDiodeComp (console.model)) return const_cast<DiodeCompView*> (&diode);
         if (Console::hasFetComp (console.model)) return const_cast<FetCompView*> (&fet);
+        if (Console::hasZenerComp (console.model)) return const_cast<ZenerCompView*> (&zener);
         if (Console::hasTubeComp (console.model)) return const_cast<TubeLimiterView*> (&tube);
         if (Console::hasNineComp (console.model)) return const_cast<NineCompView*> (&nine);
         return const_cast<BusCompView*> (&ssl);
@@ -497,10 +543,11 @@ private:
     BusCompView ssl;
     DiodeCompView diode;
     FetCompView fet;
+    ZenerCompView zener;
     TubeLimiterView tube;
     NineCompView nine;
     RidgeCompView ridge;
-    std::array<juce::Component*, 6> all() { return { &ssl, &diode, &fet, &tube, &nine, &ridge }; }
+    std::array<juce::Component*, 7> all() { return { &ssl, &diode, &fet, &zener, &tube, &nine, &ridge }; }
     void choose()
     {
         auto* want = current();
