@@ -557,9 +557,25 @@ public:
     // the track's colour from the Reel (0 = none): a band across the top of the strip, behind its number
     std::function<juce::uint32()> trackColour;
 
+    // the number plate: a click opens the track menu; dragging it moves the strip along the console (onMove: the
+    // strip's left edge, in its parent; then where it was let go, or -1 while it is still being dragged)
+    std::function<void (int x, bool done)> onMove;
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (e.eventComponent == &title && onTrackMenu) onTrackMenu (title);
+        if (e.eventComponent == &title) { titleDragging = false; if (! onMove || e.mods.isPopupMenu()) { if (onTrackMenu) onTrackMenu (title); titleClicked = true; } else titleClicked = false; }
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent != &title || titleClicked || ! onMove || getParentComponent() == nullptr) return;
+        if (! titleDragging && e.getDistanceFromDragStart() < 6) return;
+        if (! titleDragging) { titleDragging = true; grabStart = getX(); toFront (false); setAlpha (0.85f); }
+        onMove (grabStart + e.getDistanceFromDragStartX(), false);
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.eventComponent != &title || titleClicked) return;
+        if (titleDragging) { titleDragging = false; setAlpha (1.0f); if (onMove) onMove (grabStart + e.getDistanceFromDragStartX(), true); return; }
+        if (onTrackMenu) onTrackMenu (title);
     }
     std::function<void()> onLatencyChange;
 
@@ -1318,6 +1334,7 @@ private:
     mdaw::SendNode* sends;
     std::atomic<bool> dummy { false };
     juce::Label title;
+    bool titleDragging = false, titleClicked = false; int grabStart = 0;
     juce::TextButton inputB;
     std::function<juce::String()> inputText;
     ScribbleTape scribble;

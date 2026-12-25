@@ -16,6 +16,7 @@
 #include "app/WaveEditor.h"
 #include "app/WorkshopUnit.h"
 #include "app/ReelView.h"
+#include "app/ConvertRate.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -2771,6 +2772,58 @@ static void mixdownTape()
     std::printf ("mixdown tape: %.4f straight, %.4f printed\n", full, printed);
 }
 
+// Convert session: a 48 kHz project copied at 96 kHz, every take's place and length doubled, the audio resampled; strip order kept
+static void convertSession()
+{
+    const auto base = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("mdaw-convert-test");
+    base.deleteRecursively();
+    const auto oldDir = base.getChildFile ("Song"), newDir = base.getChildFile ("Song 96kHz");
+    oldDir.getChildFile ("Reel 1").createDirectory();
+    const auto take = writeWav (oldDir.getChildFile ("Reel 1/Gtr take 1.wav"), 48000, 0.25f);
+    writeWav (oldDir.getChildFile ("room.wav"), 64, 0.5f);
+    InsertHost host; Console c;
+    c.engine.prepare (48000.0, 256);
+    c.deck.transport.sampleRate = 48000.0;
+    c.addSection ("Band", 3);
+    c.sections.back().moveStrip (0, 2);
+    auto& ch = c.sections.back().channels[0];
+    c.deck.setFolder (oldDir.getChildFile ("Reel 1"));
+    auto t = c.deck.restoreTake (take, 4800, 100, 24000, 480, 960, false);
+    auto list = std::make_shared<TakeList>(); list->takes.push_back (t); ch.tape->publish (list);
+    c.deck.transport.loopStart = 1000; c.deck.transport.loopEnd = 9000;
+    juce::String err;
+    CHECK (session::save (c, host, oldDir.getChildFile (session::kFileName), err), "save: %s", err.toRawUTF8());
+    auto job = convertrate::prepare (c, host, newDir.getChildFile (session::kFileName), 96000.0, err);
+    CHECK (job != nullptr, "prepare: %s", err.toRawUTF8());
+    if (job == nullptr) return;
+    CHECK (convertrate::prepare (c, host, oldDir.getChildFile ("Inner/" + juce::String (session::kFileName)), 96000.0, err) == nullptr, "a folder inside the session is refused");
+    CHECK (convertrate::run (*job), "run: %s", job->problem.toRawUTF8());
+    auto x = juce::parseXML (newDir.getChildFile (session::kFileName));
+    CHECK (x != nullptr, "the converted session is written");
+    if (x == nullptr) return;
+    CHECK (std::abs (x->getDoubleAttribute ("sampleRate") - 96000.0) < 1.0, "new rate saved");
+    CHECK (x->getStringAttribute ("loopStart").getLargeIntValue() == 2000 && x->getStringAttribute ("loopEnd").getLargeIntValue() == 18000, "loop doubled");
+    juce::XmlElement* tk = nullptr;
+    for (auto* sx : x->getChildWithTagNameIterator ("Section"))
+    {
+        if (sx->getStringAttribute ("name") == "Band") CHECK (sx->getStringAttribute ("order") == "1 2 0", "strip order kept: %s", sx->getStringAttribute ("order").toRawUTF8());
+        for (auto* cx : sx->getChildWithTagNameIterator ("Channel")) if (tk == nullptr) tk = cx->getChildByName ("Take");
+    }
+    CHECK (tk != nullptr, "the take is there");
+    if (tk == nullptr) return;
+    CHECK (tk->getStringAttribute ("start").getLargeIntValue() == 9600 && tk->getStringAttribute ("offset").getLargeIntValue() == 200
+           && tk->getStringAttribute ("length").getLargeIntValue() == 48000 && tk->getStringAttribute ("fadeIn").getLargeIntValue() == 960,
+           "take positions doubled");
+    const auto f = portable::find (newDir, tk->getStringAttribute ("file"));
+    CHECK (f.isAChildOf (newDir), "the converted file is in the new folder");
+    juce::AudioFormatManager fm; fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+    CHECK (rd != nullptr && std::abs (rd->sampleRate - 96000.0) < 1.0 && std::abs ((double) rd->lengthInSamples - 96000.0) < 64, "file at 96 kHz, twice as long");
+    CHECK (newDir.getChildFile ("room.wav").existsAsFile(), "other files come along");
+    CHECK (oldDir.getChildFile ("Reel 1/Gtr take 1.wav").existsAsFile(), "the original is left alone");
+    std::printf ("convert session ok\n");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -2881,6 +2934,7 @@ int main()
     routing();
     automation();
     mixdownTape();
+    convertSession();
     rackLoop();
     joinClips();
     dynamoInsert (dir);

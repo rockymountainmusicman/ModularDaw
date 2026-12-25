@@ -46,8 +46,17 @@ public:
         g.drawText ("Version " MDAW_VERSION, juce::Rectangle<int> (cx - 150, cy + 12, 300, 16), juce::Justification::centred);
     }
 
-    void mouseDown (const juce::MouseEvent&) override { close(); }
-    bool keyPressed (const juce::KeyPress&) override { close(); return true; }
+    // paints it on the screen at once, before the app goes on to build the console
+    void drawNow()
+    {
+        repaint();
+        if (auto* peer = getPeer()) peer->performAnyPendingRepaintsNow();
+    }
+    // the console is built: the splash's few seconds start now (it stays up for as long as the building takes)
+    void ready() { isReady = true; }
+
+    void mouseDown (const juce::MouseEvent&) override { if (isReady) close(); }
+    bool keyPressed (const juce::KeyPress&) override { if (isReady) close(); return true; }
 
     void close()
     {
@@ -61,10 +70,11 @@ public:
 private:
     juce::Image mdaw;
     juce::uint32 started = 0;
-    bool closing = false;
+    bool closing = false, isReady = false;
 
     void timerCallback() override
     {
+        if (! isReady) { toFront (false); return; }
         if (started == 0) { started = juce::Time::getMillisecondCounter(); toFront (false); return; }
         const auto t = juce::Time::getMillisecondCounter() - started;
         if (t > kShowMs) setAlpha (juce::jmax (0.0f, 1.0f - (float) (t - kShowMs) / (float) kFadeMs));

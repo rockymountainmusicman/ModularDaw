@@ -23,6 +23,7 @@
 #include "MasterInsert.h"
 #include "History.h"
 #include "Automation.h"
+#include "ConvertRate.h"
 #include "Latency.h"
 #include "UmbrellaView.h"
 #include "Groove.h"
@@ -164,6 +165,8 @@ public:
             },
             [this, k] (const juce::String& t) { console.deck.rename (false, firstChannel() + (int) k, t.toStdString()); });
             freezeui::markStrip (*strips.back(), console, { Console::FreezeRef::channel, firstChannel() + (int) k });
+            strips.back()->setTitleTooltip ("Click for this track's menu (copy, paste, freeze). Drag the number to move the strip along the console");
+            strips.back()->onMove = [this, k] (int x, bool done) { moveStrip ((int) k, x, done); };
             addAndMakeVisible (*strips.back());
         }
     }
@@ -187,13 +190,39 @@ public:
         add.setBounds (head.removeFromRight (22));
         name.setBounds (head);
         r.removeFromTop (4);
-        for (auto& st : strips) st->setBounds (r.removeFromLeft (kStripWidth));
+        stripTop = r.getY(); stripsLeft = r.getX();
+        if ((size_t) section >= console.sections.size()) return;
+        for (int k : console.sections[(size_t) section].shown())
+            if (k < (int) strips.size() && k != dragging) strips[(size_t) k]->setBounds (r.getX(), r.getY(), kStripWidth, r.getHeight()), r.removeFromLeft (kStripWidth);
+            else if (k == dragging) r.removeFromLeft (kStripWidth);
     }
 
 private:
     Console& console;
     InsertHost& host;
     int section;
+    int dragging = -1, stripTop = 0, stripsLeft = 0;
+
+    // a strip dragged by its number: it follows the mouse, and the others make room where it would land
+    void moveStrip (int k, int x, bool done)
+    {
+        if ((size_t) section >= console.sections.size() || k >= (int) strips.size()) return;
+        auto& sec = console.sections[(size_t) section];
+        const int n = (int) strips.size();
+        const int to = std::clamp ((x - stripsLeft + kStripWidth / 2) / kStripWidth, 0, n - 1);
+        if (! done)
+        {
+            dragging = k;
+            sec.moveStrip (k, to);
+            resized();
+            strips[(size_t) k]->setTopLeftPosition (std::clamp (x, stripsLeft, stripsLeft + (n - 1) * kStripWidth), stripTop);
+            return;
+        }
+        dragging = -1;
+        sec.moveStrip (k, to);
+        resized();
+        if (onChange) onChange();
+    }
     int firstChannel() const { int n = 0; for (int i = 0; i < section; ++i) n += (int) console.sections[(size_t) i].channels.size(); return n; }
     juce::Label name;
     juce::TextButton add { "+" }, less { "-" }, close { "x" };
@@ -1371,6 +1400,14 @@ private:
         m.addItem ("Start the performance figures over", [this] { perf::monitor().reset(); flash ("Performance figures start over from now"); });
         m.addItem ("New project", [this] { askNewProject(); });
         m.addItem ("New project: 24-track tape, mixed down to a half-inch two-track", [this] { askNewProject (1); });
+        {
+            juce::PopupMenu rates;
+            const double now = console.deck.transport.sampleRate.load();
+            for (double r : { 44100.0, 48000.0, 88200.0, 96000.0 })
+                rates.addItem (convertrate::rateName (r) + (std::abs (r - now) < 1.0 ? "  (it is at this now)" : juce::String()), std::abs (r - now) >= 1.0, std::abs (r - now) < 1.0,
+                               [this, r] { convertSession (r); });
+            m.addSubMenu ("Convert session (sample rate: a copy at 44.1, 48, 88.2 or 96 kHz)", rates, ! deskMode());
+        }
         m.addItem ("Open...    Ctrl O", [this] { openSession(); });
         m.addSubMenu ("Open recent", recent, recent.getNumItems() > 0);
         m.addSeparator();
@@ -1441,6 +1478,56 @@ private:
                 newProject();
                 if (templ == 1) tapeTemplate();
             }));
+    }
+
+    // Convert session: a copy of the project at another sample rate, in a new folder (ConvertRate.h), then opened
+    struct ConvertWindow final : juce::ThreadWithProgressWindow
+    {
+        ConvertWindow (std::unique_ptr<convertrate::Job> j, std::function<void (convertrate::Job&, bool)> then)
+            : juce::ThreadWithProgressWindow ("Converting the session to " + convertrate::rateName (j->newRate), true, true), job (std::move (j)), done (std::move (then)) {}
+        void run() override
+        {
+            ok = convertrate::run (*job, [this] (double p) { setProgress (p); return ! threadShouldExit(); });
+        }
+        void threadComplete (bool cancelled) override
+        {
+            if (done) done (*job, ok && ! cancelled);
+            delete this;
+        }
+        std::unique_ptr<convertrate::Job> job;
+        std::function<void (convertrate::Job&, bool)> done;
+        bool ok = false;
+    };
+    void convertSession (double rate)
+    {
+        if (console.deck.isRecording() || console.deck.isRolling()) { info ("Convert session", "Stop the tape first."); return; }
+        const auto name = sessionFile != juce::File() ? sessionFile.getParentDirectory().getFileName() : juce::String ("Session");
+        const auto start = (sessionFile != juce::File() ? sessionFile.getParentDirectory().getParentDirectory() : edition::documents().getChildFile ("Sessions"))
+                               .getChildFile (name + " " + convertrate::rateName (rate).removeCharacters (" "));
+        sessionChooser = std::make_unique<juce::FileChooser> ("Convert to " + convertrate::rateName (rate) + ": the copy's new folder (the original stays as it is)", start, "*");
+        sessionChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles, [this, rate] (const juce::FileChooser& fc)
+        {
+            const auto picked = fc.getResult();
+            if (picked == juce::File()) return;
+            const auto dir = picked.hasFileExtension ("mdaw") ? picked.getParentDirectory() : picked.withFileExtension ({});
+            juce::String err;
+            auto job = convertrate::prepare (console, inserts, dir.getChildFile (session::kFileName), rate, err);
+            if (job == nullptr) { info ("Convert session", err); return; }
+            auto* w = new ConvertWindow (std::move (job), [safe = juce::Component::SafePointer<MainComponent> (this)] (convertrate::Job& j, bool ok)
+            {
+                if (safe == nullptr) return;
+                if (! ok)
+                {
+                    if (j.problem != "cancelled") info ("Convert session", j.problem.isNotEmpty() ? j.problem : juce::String ("It stopped before the end."));
+                    return;
+                }
+                const auto file = j.newFile; const auto notes = j.notes; const auto rateText = convertrate::rateName (j.newRate);
+                safe->openSessionOn (file, -1);   // and the interface follows the session's rate
+                safe->flash ("Converted to " + rateText + ": you are working in the copy, " + file.getParentDirectory().getFileName());
+                if (! notes.isEmpty()) info ("Converted, with problems", notes.joinIntoString ("\n"));
+            });
+            w->launchThread();
+        });
     }
 
     // the 24-track template: 24 tape tracks on a 2-inch 24-track machine, and the mix printed to a half-inch

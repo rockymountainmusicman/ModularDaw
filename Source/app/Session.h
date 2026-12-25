@@ -168,6 +168,7 @@ namespace session
         {
             auto* sx = root.createNewChildElement ("Section");
             sx->setAttribute ("name", juce::String (s.name));
+            if (! s.order.empty()) { juce::StringArray o; for (int k : s.shown()) o.add (juce::String (k)); sx->setAttribute ("order", o.joinIntoString (" ")); }
             for (auto& ch : s.channels)
             {
                 auto* cx = sx->createNewChildElement ("Channel");
@@ -424,6 +425,8 @@ namespace session
             auto& sec = build ? c.sections.back() : c.sections[(size_t) sectionIndex];
             ++sectionIndex;
             sec.name = sx->getStringAttribute ("name").toStdString();
+            sec.order.clear();
+            for (auto& t : juce::StringArray::fromTokens (sx->getStringAttribute ("order"), " ", "")) if (t.isNotEmpty()) sec.order.push_back (t.getIntValue());
             int k = 0;
             for (auto* cx : sx->getChildWithTagNameIterator ("Channel"))
             {

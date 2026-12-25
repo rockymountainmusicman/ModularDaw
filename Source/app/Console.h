@@ -144,7 +144,30 @@ struct Console
     };
     static constexpr int kMaxInstruments = 16;
     std::vector<Instrument> instruments;
-    struct Section { std::string name; std::vector<Channel> channels; };
+    struct Section
+    {
+        std::string name; std::vector<Channel> channels;
+        std::vector<int> order;   // where each strip stands on the console, left to right (channel indexes); empty: in number order
+        // the order, always every channel once (channels added since go on the right)
+        std::vector<int> shown() const
+        {
+            std::vector<int> v; std::vector<bool> seen (channels.size(), false);
+            for (int k : order) if (k >= 0 && k < (int) channels.size() && ! seen[(size_t) k]) { v.push_back (k); seen[(size_t) k] = true; }
+            for (int k = 0; k < (int) channels.size(); ++k) if (! seen[(size_t) k]) v.push_back (k);
+            return v;
+        }
+        // moves channel k's strip to place `to` (0 = far left)
+        void moveStrip (int k, int to)
+        {
+            auto v = shown();
+            auto it = std::find (v.begin(), v.end(), k);
+            if (it == v.end()) return;
+            v.erase (it);
+            v.insert (v.begin() + std::clamp (to, 0, (int) v.size()), k);
+            bool natural = true; for (int i = 0; i < (int) v.size(); ++i) natural = natural && v[(size_t) i] == i;
+            order = natural ? std::vector<int>() : v;
+        }
+    };
 
     TapeDeck deck;
     mdaw::Engine engine { kDeviceInputs, 1 };

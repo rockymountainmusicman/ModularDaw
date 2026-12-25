@@ -43,20 +43,26 @@ public:
             }
             return;
         }
-        const auto last = crashlog::takeLastReport();
+        // the splash first, drawn on the screen before anything else, so the logo is there from the first moment;
+        // the console (which opens the audio interface and can take seconds) is built once the splash is showing
         splash = std::make_unique<Splash>();
-        splash->onGone = [this] { splash.reset(); if (window != nullptr) window->toFront (true); };
-        window = std::make_unique<Window>();
-        splash->toFront (false);
-        if (last.isNotEmpty())
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Last session crashed",
-                last + "\nThe full report is crash-previous.txt in " + crashlog::folder().getFullPathName() + ".");
-        openFromCommandLine (commandLine);
+        splash->onGone = [this] { splash.reset(); if (window != nullptr) window->showConsole(); };
+        splash->drawNow();
+        juce::Timer::callAfterDelay (120, [this, commandLine]
+        {
+            const auto last = crashlog::takeLastReport();
+            window = std::make_unique<Window> (-1, 0, splash != nullptr);   // the console waits behind the splash, built
+            if (splash != nullptr) { splash->toFront (false); splash->ready(); } else window->showConsole();
+            if (last.isNotEmpty())
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Last session crashed",
+                    last + "\nThe full report is crash-previous.txt in " + crashlog::folder().getFullPathName() + ".");
+            openFromCommandLine (commandLine);
+        });
     }
     // a session double-clicked while the app is already open comes here (only one copy of the app runs)
     void anotherInstanceStarted (const juce::String& commandLine) override
     {
-        if (window != nullptr) { if (window->isMinimised()) window->setMinimised (false); window->toFront (true); }
+        if (window != nullptr) { if (splash != nullptr) splash->close(); window->showConsole(); if (window->isMinimised()) window->setMinimised (false); window->toFront (true); }
         openFromCommandLine (commandLine);
     }
     void openFromCommandLine (const juce::String& commandLine)
@@ -77,7 +83,7 @@ private:
     struct Window final : juce::DocumentWindow
     {
         void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
-        explicit Window (int linkSlot = -1, int model = 0)
+        explicit Window (int linkSlot = -1, int model = 0, bool waitForSplash = false)
             : DocumentWindow (linkSlot >= 0 ? edition::title() + " - Linked desk " + juce::String (linkSlot + 1) + ": " + MainComponent::modelName (model) + " (linked app)"
                                             : edition::title(), juce::Colour (0xff1b1d20), allButtons)
         {
@@ -91,15 +97,21 @@ private:
             setResizable (true, true);
             setResizeLimits (900, 560, 4000, 3000);
             centreWithSize (getWidth(), getHeight());
-            setVisible (true);
-            setFullScreen (true);   // with the native title bar this maximises the window: a console wants the whole screen
-            darkTitleBar (*this);
+            if (! waitForSplash) showConsole();   // otherwise it shows when the splash goes (Main::initialise)
             backdrops.onTouched = [this] { if (isMinimised()) restore(); else { backdrops.sendBehind (*this); toFront (true); } };
             backdrops.onRestore = [this] { restore(); };
             backdrops.onShowDesktop = [this] { showDesktop(); };
-            if (Backdrop::enabled()) juce::MessageManager::callAsync ([this] { showBackdrop(); });
             watch.check = [this] { watchWindows(); };
             watch.startTimer (250);
+        }
+        void showConsole()
+        {
+            if (isVisible()) return;
+            setVisible (true);
+            setFullScreen (true);   // with the native title bar this maximises the window: a console wants the whole screen
+            darkTitleBar (*this);
+            toFront (true);
+            if (Backdrop::enabled()) juce::MessageManager::callAsync ([this] { showBackdrop(); });
         }
         ~Window() override { watch.stopTimer(); backdrops.hide(); }
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }

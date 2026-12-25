@@ -16,6 +16,28 @@
 
 #include <map>
 
+// the menu item that opens a plugin, in type a little larger than the rest of its menu
+struct BigMenuItem final : juce::PopupMenu::CustomComponent
+{
+    explicit BigMenuItem (juce::String t) : text (std::move (t)) {}
+    void getIdealSize (int& w, int& h) override
+    {
+        const auto f = font();
+        w = (int) std::ceil (juce::GlyphArrangement::getStringWidth (f, text)) + 40;
+        h = (int) std::ceil (f.getHeight() * 1.6f);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto& lf = getLookAndFeel();
+        if (isItemHighlighted()) { g.setColour (lf.findColour (juce::PopupMenu::highlightedBackgroundColourId)); g.fillRect (getLocalBounds().reduced (1)); }
+        g.setColour (lf.findColour (isItemHighlighted() ? juce::PopupMenu::highlightedTextColourId : juce::PopupMenu::textColourId));
+        g.setFont (font());
+        g.drawText (text, getLocalBounds().withTrimmedLeft (20).withTrimmedRight (8), juce::Justification::centredLeft, true);
+    }
+    juce::Font font() const { auto f = getLookAndFeel().getPopupMenuFont(); return f.withHeight (f.getHeight() * 1.3f).boldened(); }
+    juce::String text;
+};
+
 class InsertHost
 {
 public:
@@ -223,8 +245,12 @@ public:
             // Open comes first: one click opens it, and turns it on if it was bypassed (Umberto, December 23)
             const bool off = unit->bypassed.load();
             const juce::String open = unit->kind() == "Workshop" ? juce::String ("Open The Workshop") : "Open " + unit->name();
-            m.addItem (off ? open + "  (turns it on)" : open, [this, unit, off] { if (off) { unit->bypassed = false; changed(); } openWindow (unit); });
-            m.addSectionHeader (unit->kind() + ": " + unit->name());
+            // a little larger than the rest, with no heading above or below it: it says what it is (Umberto, December 25)
+            juce::PopupMenu::Item item (off ? open + "  (turns it on)" : open);
+            item.customComponent = new BigMenuItem (item.text);
+            item.action = [this, unit, off] { if (off) { unit->bypassed = false; changed(); } openWindow (unit); };
+            m.addItem (std::move (item));
+            m.addSeparator();
             m.addItem ("Bypass", true, unit->bypassed.load(), [this, unit] { unit->bypassed = ! unit->bypassed.load(); changed(); });
             m.addItem ("Remove", [this, &rack, slot] { replace (rack, slot, nullptr); });
             if (rack.takesKey() || rack.keyBus.load() >= 0)
@@ -369,8 +395,11 @@ public:
                 recent.addItem (types[i].name + "  (" + types[i].manufacturerName + ")", [this, &node, d = types[i]] { loadInstrument (node, d); });
         if (unit != nullptr)
         {
-            m.addSectionHeader (unit->name());
-            m.addItem ("Open instrument window", [this, unit] { openWindow (unit); });
+            juce::PopupMenu::Item item ("Open " + unit->name());
+            item.customComponent = new BigMenuItem (item.text);
+            item.action = [this, unit] { openWindow (unit); };
+            m.addItem (std::move (item));
+            m.addSeparator();
             m.addItem ("Take notes from the keyboard", true, node.listening.load(), [this, &node] { node.listening = ! node.listening.load(); changed(); });
             m.addItem ("Remove instrument", [this, &node] { setInstrument (node, nullptr); });
             m.addSeparator();
