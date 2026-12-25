@@ -114,12 +114,23 @@ int main()
         CHECK (std::abs (o[3000] - 0.5f) < 1e-5f, "left half plays");
         CHECK (o[4500] == 0.0f, "trimmed end is silent");
         CHECK (o[12000] == 0.0f, "the gap left by the move is silent");
-        CHECK (std::abs (o[20100] - 0.5f) < 1e-5f, "moved half plays at its new place");
+        CHECK (std::abs (o[20300] - 0.5f) < 1e-5f, "moved half plays at its new place");
+        // it starts inside the recording with no fade, so it gets 3 ms (144 samples) of declick, and so does the
+        // trimmed end of the left half; no jump at either edge
+        CHECK (std::abs (o[20072] - 0.25f) < 1e-3f, "declick half way at the moved half's start");
+        CHECK (std::abs (o[4000 - 72] - 0.25f) < 1e-3f, "declick half way at the trimmed end");
+        CHECK (o[20000] < 0.01f && o[3999] < 0.01f, "no jump at the edges");
         CHECK (o[25200] == 0.0f, "nothing after the moved half");
 
         deck.toggleMute (*b.takes->takes[1]);
         playTrackB (o, 110);
-        CHECK (o[20100] == 0.0f, "muted take is silent");
+        CHECK (o[20300] == 0.0f, "muted take is silent");
+        // a split where both pieces stay put carries straight on: no declick dip at the join
+        deck.split (b, b.takes->takes[0].get(), 2000);
+        playTrackB (o, 110);
+        float dip = 1.0f;
+        for (int i = 1900; i < 2100; ++i) dip = std::min (dip, o[(size_t) i]);
+        CHECK (std::abs (dip - 0.5f) < 1e-5f, "no dip at a split");
     }
 
     deck.reelFolder().getParentDirectory().deleteRecursively();

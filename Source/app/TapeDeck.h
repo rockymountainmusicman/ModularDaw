@@ -42,8 +42,14 @@ struct Take
     int64_t fileLength = 0;                            // the whole recording, for trims
     std::shared_ptr<juce::AudioFormatReader> reader;   // read-ahead reader (a split half gets its own)
     std::atomic<bool> muted { false };
+    // declick edges (not saved, set by TakeList::markEdges): a take that starts or ends inside its recording with no
+    // fade there would jump straight to (or from) the middle of the wave and click, so it gets a few milliseconds of
+    // fade at that edge. Not where the next piece of the same recording carries straight on (a split).
+    std::atomic<int32_t> edgeIn { 0 }, edgeOut { 0 };
 
     int64_t end() const { return start + length; }
+    int64_t fadeInLen() const  { return std::max<int64_t> (fadeIn, edgeIn.load (std::memory_order_relaxed)); }
+    int64_t fadeOutLen() const { return std::max<int64_t> (fadeOut, edgeOut.load (std::memory_order_relaxed)); }
 
     // the fade shapes: 0 equal power (the default), 1 linear, 2 S-curve, 3 fast (most of the change early),
     // 4 slow (most of it late). x runs 0 to 1 from silence to full level.
@@ -69,15 +75,41 @@ struct Take
     float gainAt (int64_t p) const
     {
         float g = 1.0f;
-        if (fadeIn > 0 && p - start < fadeIn)  g *= fadeShape (fadeInCurve, (float) (p - start) / (float) fadeIn);
-        if (fadeOut > 0 && end() - p < fadeOut) g *= fadeShape (fadeOutCurve, (float) (end() - p) / (float) fadeOut);
+        const int64_t in = fadeInLen(), out = fadeOutLen();
+        if (in > 0 && p - start < in)  g *= fadeShape (fadeIn > 0 ? fadeInCurve : 1, (float) (p - start) / (float) in);
+        if (out > 0 && end() - p < out) g *= fadeShape (fadeOut > 0 ? fadeOutCurve : 1, (float) (end() - p) / (float) out);
         return g;
+    }
+    bool fadingOver (int64_t a, int64_t b) const
+    {
+        const int64_t in = fadeInLen(), out = fadeOutLen();
+        return (in > 0 && a - start < in) || (out > 0 && end() - b < out);
     }
 };
 
 struct TakeList
 {
     std::vector<std::shared_ptr<Take>> takes;   // oldest first: later takes play over earlier ones
+
+    // the declick edges (Take::edgeIn / edgeOut), `len` samples long at most
+    void markEdges (int32_t len) const
+    {
+        for (auto& t : takes)
+        {
+            auto carriesOn = [&] (bool before)
+            {
+                for (auto& o : takes)
+                    if (o != t && o->file == t->file && ! o->muted.load()
+                        && (before ? (o->end() == t->start && o->offset + o->length == t->offset)
+                                   : (o->start == t->end() && t->offset + t->length == o->offset)))
+                        return true;
+                return false;
+            };
+            const int32_t cap = (int32_t) std::min<int64_t> (len, t->length / 2);
+            t->edgeIn.store (t->fadeIn == 0 && t->offset > 0 && ! carriesOn (true) ? cap : 0);
+            t->edgeOut.store (t->fadeOut == 0 && t->fileLength > 0 && t->offset + t->length < t->fileLength && ! carriesOn (false) ? cap : 0);
+        }
+    }
 };
 
 class TapeTrack final : public mdaw::Processor
@@ -103,6 +135,8 @@ public:
     {
         if (beforeChange) beforeChange();
         takes = std::move (list);
+        const double sr = transport.sampleRate.load();
+        takes->markEdges ((int32_t) std::lround ((sr > 0 ? sr : 48000.0) * 0.003));   // 3 ms, as at the cuts
         waiting = true;
         collect();
     }
@@ -233,7 +267,7 @@ private:
             }
             float* o = out[0].l + (a - pos);
             float* oR = out[0].r + (a - pos);
-            const bool fading = (t->fadeIn > 0 && a - t->start < t->fadeIn) || (t->fadeOut > 0 && t->end() - b < t->fadeOut);
+            const bool fading = t->fadingOver (a, b);
             const float clipGain = t->gain;
             if (! fading)
             {
