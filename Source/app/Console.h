@@ -427,6 +427,78 @@ struct Console
         renumber();
     }
 
+    // moves the track at place `from` (counting every channel, left to right) so that it stands at place `to`, with
+    // everything on it: its takes, strip, plugins, sends, cords and name. A track moved past a section's edge joins the
+    // section it lands in. The console strips follow (Umberto, December 26: shuffle tracks in the reel).
+    bool moveChannel (int from, int to)
+    {
+        const int total = totalChannels();
+        if (from < 0 || from >= total || to < 0 || to >= total || from == to) return false;
+        auto locate = [this] (int index, int& sec, int& k)
+        {
+            for (sec = 0; sec < (int) sections.size(); ++sec)
+            {
+                if (index < (int) sections[(size_t) sec].channels.size()) { k = index; return; }
+                index -= (int) sections[(size_t) sec].channels.size();
+            }
+        };
+        int fs = 0, fk = 0;
+        locate (from, fs, fk);
+        auto& src = sections[(size_t) fs];
+        Channel moving = src.channels[(size_t) fk];
+        src.channels.erase (src.channels.begin() + fk);
+        if (! src.order.empty())
+        {
+            std::vector<int> v;
+            for (int i : src.order) if (i != fk) v.push_back (i > fk ? i - 1 : i);
+            src.order = v;
+        }
+        const bool emptied = src.channels.empty();
+        // where it goes, counted without it: before the track now at `to` (moving up), or after it (moving down)
+        int ts = 0, tk = 0;
+        if (to > from)
+        {
+            locate (to - 1, ts, tk);   // the track it lands below
+            ++tk;
+        }
+        else locate (to, ts, tk);
+        auto& dst = sections[(size_t) ts];
+        tk = std::clamp (tk, 0, (int) dst.channels.size());
+        dst.channels.insert (dst.channels.begin() + tk, moving);
+        if (! dst.order.empty())
+        {
+            std::vector<int> v;
+            bool placed = false;
+            for (int i : dst.order)
+            {
+                if (! placed && i == tk) { v.push_back (tk); placed = true; }   // shown where the track it displaced was
+                v.push_back (i >= tk ? i + 1 : i);
+            }
+            if (! placed) v.push_back (tk);
+            dst.order = v;
+        }
+        if (emptied && src.channels.empty()) sections.erase (sections.begin() + fs);
+        renumber();
+        commit();
+        return true;
+    }
+
+    // the same for instrument tracks (their MIDI, instrument, strip and plugins go with them)
+    bool moveInstrument (int from, int to)
+    {
+        const int n = (int) instruments.size();
+        if (from < 0 || from >= n || to < 0 || to >= n || from == to) return false;
+        {
+            const juce::SpinLock::ScopedLockType sl (midiLock);
+            auto t = instruments[(size_t) from];
+            instruments.erase (instruments.begin() + from);
+            instruments.insert (instruments.begin() + to, t);
+        }
+        renumber();
+        commit();
+        return true;
+    }
+
     void removeSection (int section)
     {
         if (section < 0 || section >= (int) sections.size()) return;

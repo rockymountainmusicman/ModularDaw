@@ -948,6 +948,14 @@ MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit ye
 
 ## December 26
 
+- **Move tracks in the reel:** click a track's name and the whole track lights up; drag it up or down to move it.
+  Its channel strip, takes, plugins, sends and cords go with it, and Ctrl Z puts it back.
+- **Return on Stop** (the |<< key is lit while it is on; Transport menu): Stop puts the playhead back at zero, or when
+  punching in, back where the cursor was when the tape started rolling (ahead of the punch-in marker). Undoing a take
+  (Ctrl Z after a bad one) does the same, ready for another go.
+- **Click button:** with the click on, one press turns it off (no window); off, a press turns it on and opens its
+  settings. Right-click opens the settings either way. It reads "Click off" when off.
+
 - Right-click anywhere on a channel strip (a knob, a key, the fader or the panel) for the track's menu. The knobs and
   keys leave the right button alone, so a right-click never moves or presses them. The scribble strip keeps its own menu.
 - **Duplicate track** (with its recordings, or settings only) puts the copy right next to the track, with its strip,

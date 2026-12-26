@@ -64,7 +64,7 @@ public:
         perf::monitor().event (fromDesk + 1, juce::String ("transport: ") + names[juce::jlimit (0, 4, cmd)] + " (shared with every desk)");
         switch (cmd)
         {
-            case desklink::play:   console.deck.play(); break;
+            case desklink::play:   playTape(); break;
             case desklink::stop:   stopTape(); break;
             case desklink::record: startRecording(); break;
             case desklink::toZero: console.deck.returnToZero(); break;

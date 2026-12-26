@@ -382,6 +382,13 @@ public:
             }
             const int lane = laneAt (e.position.y);
             if (lane >= 0 && lane < lanes() && e.mods.isPopupMenu()) { nameMenu (lane); return; }
+            // Umberto, December 26: click a track's name and the whole track lights up; drag it up or down to move it
+            if (lane >= 0 && lane < lanes() && ! deck.isRecording())
+            {
+                laneDrag = { lane, lane, e.y, false };
+                repaint();
+                return;
+            }
         }
 
         lastLane = laneAt (e.position.y);
@@ -464,6 +471,18 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (heightDrag.lane >= 0) { setLaneH (heightDrag.lane, heightDrag.startH + (e.y - heightDrag.downY)); return; }
+        if (laneDrag.lane >= 0)
+        {
+            if (! laneDrag.moving && std::abs (e.y - laneDrag.downY) < 5) return;
+            laneDrag.moving = true;
+            // the place it would go: among the tape tracks for a tape track, among the instruments for an instrument
+            const bool midi = laneDrag.lane >= tapeLanes();
+            const int lo = midi ? tapeLanes() : 0, hi = midi ? lanes() - 1 : tapeLanes() - 1;
+            laneDrag.to = std::clamp (laneAt (e.position.y), lo, hi);
+            if (e.y < kRuler) laneDrag.to = lo;
+            repaint();
+            return;
+        }
         if (scrubbing) { deck.locate (sampleAt ((float) e.x)); repaint(); return; }
         if (loopDrag.active) { loopMouseDrag (e); return; }
         if (hlDragging && hlTake != nullptr)
@@ -510,6 +529,22 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (heightDrag.lane >= 0) { heightDrag = {}; return; }
+        if (laneDrag.lane >= 0)
+        {
+            const auto d = laneDrag;
+            laneDrag = {};
+            highlightLane = d.lane;
+            if (d.moving && d.to != d.lane && onMoveLane)
+            {
+                const bool midi = d.lane >= tapeLanes();
+                const int base = midi ? tapeLanes() : 0;
+                highlightLane = d.to;
+                onMoveLane (midi, d.lane - base, d.to - base);
+            }
+            repaint();
+            return;
+        }
+        highlightLane = -1;
         scrubbing = false;
         if (hlDragging) { hlDragging = false; if (hlB - hlA < 64) hlTake = nullptr; repaint(); return; }
         if (loopDrag.active) { loopDrag = {}; if (onLoopChanged) onLoopChanged(); repaint(); return; }
@@ -733,7 +768,10 @@ public:
     void fileDragExit (const juce::StringArray&) override { dropping = false; repaint(); }
     // audio dropped or imported: the app converts it and puts it on lane (or on new tracks when lane is -1), at a sample
     std::function<void (const juce::StringArray& files, int lane, int64_t at)> onImportAudio;
-    std::function<void (int lane, int64_t at)> onImportAudioAt;   // Import audio here... (the app asks for the files)
+    std::function<void (int lane, int64_t at)> onImportAudioAt;
+    // a track dragged by its name to another place: midi says whether it is an instrument; from and to count among
+    // the tape tracks (or among the instruments)
+    std::function<void (bool midi, int from, int to)> onMoveLane;   // Import audio here... (the app asks for the files)
     bool dropping = false; int dropLane = -1, dropX = 0;
     // where a dropped file starts: the head of the song, always (Umberto, December 25); Alt held: exactly where it
     // was let go
@@ -1172,6 +1210,26 @@ private:
     }
     struct HeightDrag { int lane = -1, downY = 0, startH = 0; };
     HeightDrag heightDrag;
+    // a track picked up by its name: where it was, where it would go, and whether the mouse has moved yet
+    struct LaneDrag { int lane = -1, to = -1, downY = 0; bool moving = false; };
+    LaneDrag laneDrag;
+    int highlightLane = -1;   // the track last clicked by its name: drawn lit across the whole reel
+
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        const int lit = laneDrag.lane >= 0 ? laneDrag.lane : highlightLane;
+        if (lit < 0 || lit >= lanes()) return;
+        const auto vis = visibleArea();
+        auto r = juce::Rectangle<int> (vis.getX(), laneY (lit), vis.getWidth(), laneH (lit) - 2).toFloat();
+        g.setColour (juce::Colour (0x2ee9c46a)); g.fillRect (r);
+        g.setColour (juce::Colour (0xffe9c46a)); g.drawRect (r, 2.0f);
+        if (laneDrag.moving && laneDrag.to >= 0 && laneDrag.to != laneDrag.lane)
+        {   // where it goes: a bright line above (moving up) or below (moving down) the track it lands on
+            const int y = laneDrag.to < laneDrag.lane ? laneY (laneDrag.to) : laneY (laneDrag.to) + laneH (laneDrag.to) - 2;
+            g.setColour (juce::Colour (0xffffd36b));
+            g.fillRect ((float) vis.getX(), (float) y - 2.0f, (float) vis.getWidth(), 4.0f);
+        }
+    }
 
     // ---- the loop / render bar ----
     struct LoopDrag { bool active = false, punch = false; enum Mode { create, move, left, right } mode = create; int64_t down = 0, start = 0, end = 0; };
@@ -1946,7 +2004,7 @@ public:
         zoomBar.setTooltip ("Drag the blue bar to scroll, drag its ends to zoom, double-click to see the whole tape, click elsewhere to jump");
         addAndMakeVisible (zoomBar);
         hint.setText ("Drag takes to move them, edges to trim, top corners for fades.  Double-click (or E): edit the waveform.  "
-                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel or the blue bar's ends zoom.  Double-click a track name to rename it.  Drag over empty space to select an area, Ctrl A for the whole track, Ctrl J joins the selected MIDI clips.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
+                      "S split, M mute, Delete remove, Ctrl D duplicate.  Ctrl + wheel or the blue bar's ends zoom.  Double-click a track name to rename it, click it and drag up or down to move the track.  Drag over empty space to select an area, Ctrl A for the whole track, Ctrl J joins the selected MIDI clips.  Drop WAV files onto a track, MIDI files onto an instrument lane.  "
                       "Double-click a MIDI clip to edit its notes; right-click a lane for a new clip.  "
                       "Top bar (RENDER): drag to set the render range, drag its flags to move its ends, I / O set them at the playhead, double-click to loop, right-click to bounce.", juce::dontSendNotification);
         hint.setColour (juce::Label::textColourId, juce::Colour (0xff8e959d));

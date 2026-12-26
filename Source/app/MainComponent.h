@@ -741,7 +741,10 @@ public:
     {
         auto& deck = console.deck;
         initDeskSlots();
-        rtz.setTooltip ("Return to zero");            rtz.onClick = [this] { tapeCommand (desklink::toZero); };
+        rtz.setTooltip ("Return to zero. Lit: the tape also returns to zero by itself on Stop (Transport menu turns it on or off)");
+        rtz.setClickingTogglesState (false);
+        rtz.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff5a6b7d));
+        rtz.setToggleState (autoReturn, juce::dontSendNotification);            rtz.onClick = [this] { tapeCommand (desklink::toZero); };
         rew.setTooltip ("Back 5 seconds");            rew.onClick = [&deck] { deck.nudge (-5.0); };
         ffw.setTooltip ("Forward 5 seconds");         ffw.onClick = [&deck] { deck.nudge (5.0); };
         stopB.setTooltip ("Stop (Space)");            stopB.onClick = [this] { tapeCommand (desklink::stop); };
@@ -841,9 +844,18 @@ public:
         keysB.setTooltip ("On-screen keys: play the instrument tracks without a MIDI keyboard (the computer keys A to K work too)");
         keysB.onClick = [this] { showKeys(); };
         addAndMakeVisible (keysB);
-        clickB.setTooltip ("The click track: when it plays, its sound, accents, subdivisions and count-in (lit while it is on). "
+        clickB.setTooltip ("The click track, lit while it is on. Click: on lit, it turns off; off, it turns on and opens its settings "
+                           "(when it plays, its sound, accents, subdivisions and count-in). Right-click: the settings, without switching it. "
                            "It is only on the monitors, never in a bounce.");
-        clickB.onClick = [this] { showClick(); };
+        // Umberto, December 26: one press turns the click off, no window; the next turns it on and opens the window
+        clickB.onClick = [this]
+        {
+            if (juce::ModifierKeys::currentModifiers.isPopupMenu()) { showClick(); return; }
+            auto& when = console.click.when;
+            if (when.load() != mdaw::Metronome::off) { clickWas = when.load(); when = mdaw::Metronome::off; clickWindow.deleteAndZero(); }
+            else { when = clickWas; showClick(); }
+            updateTransport();
+        };
         addAndMakeVisible (clickB);
         floatB.setTooltip ("Float the transport: it moves to a small window that stays on top, for working in the reel, the rack or a plugin");
         floatB.onClick = [this] { if (transportFloating()) dockTransport(); else showFloatingTransport(); };
@@ -1164,7 +1176,7 @@ public:
         if (k == juce::KeyPress::spaceKey)
         {
             if (deskMode()) tapeCommand (hostState.load() != Transport::stopped || hostCounting.load() ? desklink::stop : desklink::play);
-            else if (rollingOrCounting()) stopTape(); else console.deck.play();
+            else if (rollingOrCounting()) stopTape(); else playTape();
             return true;
         }
         if ((k.getTextCharacter() == 'l' || k.getTextCharacter() == 'L') && ! k.getModifiers().isAnyModifierKeyDown())
@@ -1426,8 +1438,10 @@ private:
         transport.addItem ("Stop", press (stopB));
         transport.addItem ("Record", press (recB));
         transport.addItem ("Back to the start  |<<", press (rtz));
+        transport.addItem ("Return on Stop  (to zero; when punching in, to where the tape started rolling)", true, autoReturn, [this] { setAutoReturn (! autoReturn); });
         transport.addItem ("Loop on or off", press (loopB));
-        transport.addItem ("Click (metronome)...", press (clickB));
+        transport.addItem ("Click on or off", press (clickB));
+        transport.addItem ("Click settings...", [this] { showClick(); });
         transport.addItem ("Float the transport", press (floatB));
         windows.addItem ("Console", true, consoleB.getToggleState(), press (consoleB));
         windows.addItem ("Reel", true, reelB.getToggleState(), press (reelB));
@@ -2608,12 +2622,20 @@ private:
     void setupModules()
     {
         reelView = std::make_unique<ReelView> (console.deck);
-        reelView->reel().onTogglePlay = [this] { if (rollingOrCounting()) stopTape(); else console.deck.play(); };
+        reelView->reel().onTogglePlay = [this] { if (rollingOrCounting()) stopTape(); else playTape(); };
         reelView->reel().onEditClip = [this] (MidiTrack& t, uint64_t id) { editClip (t, id); };
         reelView->reel().onBounceArea = [this] { bounce (true); };
         reelView->reel().onImportAudio = [this] (const juce::StringArray& f, int lane, int64_t at) { importAudio (f, lane, at); };
         reelView->reel().onImportMidi = [this] (const juce::StringArray& f, double beat) { importMidi (f, beat); };
         reelView->reel().onImportAudioAt = [this] (int lane, int64_t at) { chooseAudioToImport (lane, at); };
+        // a track dragged by its name in the reel: the track and its channel move together (Ctrl Z puts it back)
+        reelView->reel().onMoveLane = [this] (bool midi, int from, int to)
+        {
+            if (console.deck.isRolling()) { flash ("Stop the tape before moving tracks"); return; }
+            if (! (midi ? console.moveInstrument (from, to) : console.moveChannel (from, to))) return;
+            structureChanged();
+            if (reelView != nullptr) reelView->repaint();
+        };
         reelView->reel().onLoopChanged = [this] { updateTransport(); };
         reelView->reel().onPunchMenu = [this] { punchMenu(); };
         reelView->reel().onDuplicated = [this] (double endQuarters) { markCopyEnd (endQuarters); };
@@ -3142,7 +3164,11 @@ private:
     {
         auto& d = console.deck;
         if (d.isRecording()) { flash ("Stop recording first"); return; }
+        auto takes = [&d] { size_t n = 0; for (auto& t : d.trackList()) n += t.track->takes->takes.size(); return n; };
+        const size_t before = takes();
         if (! (redo ? history.redo() : history.undo())) { flash (redo ? "Nothing to redo" : "Nothing to undo"); return; }
+        // undoing a recording (a take gone) puts the playhead back at the start, ready for another go (Umberto, December 26)
+        if (! redo && takes() < before && ! d.isRolling()) d.locate (returnPoint());
         flash (juce::String (redo ? "Redo" : "Undo") + "  (" + juce::String (d.undoSteps()) + " more to undo)");
         if (reelView != nullptr) reelView->repaint();
         for (auto& [id, w] : editors) w->repaint();
@@ -3239,6 +3265,7 @@ private:
     }
 
     juce::Component::SafePointer<juce::DialogWindow> clickWindow;
+    int clickWas = mdaw::Metronome::recordOnly;   // what the click button turns back on
     void showClick()
     {
         if (clickWindow != nullptr) { clickWindow->toFront (true); return; }
@@ -3367,7 +3394,26 @@ private:
     {
         if (console.click.counting()) { console.click.cancelCountIn(); console.deck.abandonRecording(); updateStatus(); return; }
         console.deck.stop();
+        if (autoReturn && ! deskMode()) console.deck.locate (returnPoint());   // Umberto, December 26: automatic return to zero
         updateStatus();
+    }
+
+    // where Stop (with return on) and undoing a take put the playhead: the start of the song, or when punching in, the
+    // spot the cursor was set to before the tape rolled (ahead of the punch-in marker, for the run-up), take after take
+    int64_t rollFrom = 0;
+    void noteCursor() { if (! rollingOrCounting()) rollFrom = console.deck.transport.position.load(); }
+    int64_t returnPoint() const { return console.deck.transport.punching() ? rollFrom : 0; }
+    void playTape() { noteCursor(); console.deck.play(); }
+
+    // return to zero on Stop: remembered on this computer, on unless turned off (Transport menu)
+    static juce::File autoReturnFile() { return edition::dataFolder().getChildFile ("return-to-zero.txt"); }
+    bool autoReturn = autoReturnFile().loadFileAsString().trim() != "off";
+    void setAutoReturn (bool on)
+    {
+        autoReturn = on;
+        autoReturnFile().getParentDirectory().createDirectory();
+        autoReturnFile().replaceWithText (on ? "on" : "off");
+        rtz.setToggleState (on, juce::dontSendNotification);
     }
 
     bool rollingOrCounting() const { return console.deck.isRolling() || console.click.counting(); }
@@ -3378,6 +3424,7 @@ private:
     {
         auto& click = console.click;
         if (click.counting()) return;
+        noteCursor();
         auto& ph = HostPlayHead::get();
         // punch from a stop: back up to the pre-roll before the punch-in point, so you hear the old part going in
         if (console.deck.transport.punching() && ! console.deck.isRolling())
@@ -3464,7 +3511,8 @@ private:
             const double beat = console.click.beatLength (ph.bpm.load(), ph.denominator.load());
             clock.setText ("Count " + juce::String ((int) std::ceil ((double) console.click.countRemaining() / std::max (1.0, beat))), juce::dontSendNotification);
         }
-        clickB.setColour (juce::TextButton::buttonColourId, console.click.when.load() != mdaw::Metronome::off ? juce::Colour (0xff3d6b8a) : juce::Colour (0xff2e3238));
+        clickB.setColour (juce::TextButton::buttonColourId, console.click.when.load() != mdaw::Metronome::off ? juce::Colour (0xff3d8fd1) : juce::Colour (0xff2e3238));
+        clickB.setButtonText (console.click.when.load() != mdaw::Metronome::off ? "Click" : "Click off");
         const bool rec = d.isRecording();
         loopB.setToggleState (d.transport.loopOn.load(), juce::dontSendNotification);
         punchB.setToggleState (d.transport.punchOn.load(), juce::dontSendNotification);

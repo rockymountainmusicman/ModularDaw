@@ -1374,6 +1374,30 @@ static void undoRedo (const juce::File& dir, const juce::File& take)
 }
 
 // every move on the console is a step too: knobs and faders, cords, inserts, tracks coming and going
+// a track moved in the reel takes everything on it to its new place, and an undo puts it back; a track deleted from
+// the middle goes with its strip, and the strips to its right move up
+static void moveAndDeleteTracks()
+{
+    InsertHost host;
+    Console c;
+    c.engine.prepare (48000.0, 256);
+    ConsoleHistory h (c, host);
+    for (int i = 0; i < 4; ++i) { c.channelAt (i)->label = std::string (1, (char) ('A' + i)); c.channelAt (i)->dsp->faderDb = (float) -i; }
+    h.flush();
+    auto names = [&c] { std::string v; for (int i = 0; i < 4 && c.channelAt (i) != nullptr; ++i) v += c.channelAt (i)->label; return v; };
+    CHECK (c.moveChannel (0, 2) && names() == "BCAD" && c.channelAt (2)->dsp->faderDb.load() == 0.0f, "move A down to third: %s", names().c_str());
+    CHECK (c.moveChannel (3, 0) && names() == "DBCA", "move D to the top: %s", names().c_str());
+    CHECK ((int) c.deck.trackList().size() == c.totalChannels() && c.deck.trackList()[0].track == c.channelAt (0)->tape.get()
+           && c.deck.trackList()[3].track == c.channelAt (3)->tape.get(), "the reel follows the new order");
+    h.flush();
+    CHECK (h.undo() && names() == "ABCD", "undo puts them back: %s", names().c_str());
+    const int had = c.totalChannels();
+    c.removeChannelAt (0, 1);
+    CHECK (names().substr (0, 3) == "ACD" && c.totalChannels() == had - 1, "delete B from the middle: %s", names().c_str());
+    h.flush();
+    CHECK (h.undo() && names() == "ABCD", "undo brings B back: %s", names().c_str());
+}
+
 static void consoleUndo (const juce::File& take)
 {
     InsertHost host;
@@ -2958,6 +2982,7 @@ int main()
     waveTools (dir);
     cleanupAndExport (dir);
     renderInstrument (dir);
+    moveAndDeleteTracks();
     consoleUndo (take);
     latencyCorrection (dir);
     otherSystems (dir);
