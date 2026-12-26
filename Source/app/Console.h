@@ -409,6 +409,24 @@ struct Console
         renumber();
     }
 
+    // removes channel k of the section, wherever it is (the strips to its right move up one); an emptied section goes too
+    void removeChannelAt (int section, int k)
+    {
+        if (section < 0 || section >= (int) sections.size()) return;
+        auto& sec = sections[(size_t) section];
+        if (k < 0 || k >= (int) sec.channels.size()) return;
+        drop (sec.channels[(size_t) k]);
+        sec.channels.erase (sec.channels.begin() + k);
+        if (! sec.order.empty())
+        {
+            std::vector<int> v;
+            for (int i : sec.order) if (i != k) v.push_back (i > k ? i - 1 : i);
+            sec.order = v;
+        }
+        if (sec.channels.empty()) sections.erase (sections.begin() + section);
+        renumber();
+    }
+
     void removeSection (int section)
     {
         if (section < 0 || section >= (int) sections.size()) return;

@@ -180,6 +180,16 @@ namespace graphite
 
     inline Look& look() { static Look l; return l; }
 
+    // a control that leaves the right button alone: a right-click on a strip opens the track's menu wherever it lands
+    // (Umberto, December 26), so it must not also press a key or move a knob
+    template <class Base> struct LeftOnly : Base
+    {
+        using Base::Base;
+        void mouseDown (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) Base::mouseDown (e); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) Base::mouseDrag (e); }
+        void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) Base::mouseUp (e); }
+    };
+
     // a small knob bound to an atomic<float>
     struct Knob final : juce::Slider
     {
@@ -213,6 +223,9 @@ namespace graphite
             const float r = (float) getWidth() * 0.5f;
             return juce::Point<float> ((float) x + 0.5f, (float) y + 0.5f).getDistanceFrom ({ r, r }) <= r;
         }
+        void mouseDown (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseDown (e); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseDrag (e); }
+        void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::Slider::mouseUp (e); }
         bool round = false;
         std::function<juce::String (double)> textFn;
         std::atomic<float>& value;
@@ -262,8 +275,8 @@ namespace graphite
                 if (std::abs (angleOf (i) - a) < std::abs (angleOf (best) - a)) best = i;
             return best;
         }
-        void mouseDown (const juce::MouseEvent& e) override { choose (nearest (e.position)); }
-        void mouseDrag (const juce::MouseEvent& e) override { choose (nearest (e.position)); }
+        void mouseDown (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) choose (nearest (e.position)); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) choose (nearest (e.position)); }
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
         {
             const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
@@ -321,6 +334,9 @@ namespace graphite
             setTooltip (tip);
             onClick = [this] { value = getToggleState(); if (onChange) onChange(); };
         }
+        void mouseDown (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::TextButton::mouseDown (e); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::TextButton::mouseDrag (e); }
+        void mouseUp (const juce::MouseEvent& e) override { if (! e.mods.isPopupMenu()) juce::TextButton::mouseUp (e); }
         std::atomic<bool>& value;
         std::function<void()> onChange;
     };
@@ -593,6 +609,7 @@ public:
         title.setColour (juce::Label::textColourId, th.ink);
         title.addMouseListener (this, false);
         addAndMakeVisible (title);
+        addMouseListener (&rightClicks, true);
 
         auto knob = [this] (std::atomic<float>& v, juce::Colour c, double lo, double hi, double def, const juce::String& tip,
                             std::function<juce::String (double)> fn, double mid = 0.0) -> Knob&
@@ -796,7 +813,7 @@ public:
         applyModel();
     }
 
-    ~StripView() override { setLookAndFeel (nullptr); }
+    ~StripView() override { removeMouseListener (&rightClicks); setLookAndFeel (nullptr); }
 
     void refreshInserts()
     {
@@ -1295,7 +1312,7 @@ private:
             const juce::Colour trim (0xff8f7446);   // the keys' edges in dull brass
             for (juce::Component* c : std::initializer_list<juce::Component*> { &sendsOnly, &slotButtons[0], &slotButtons[1], weightSw.get(), &inputB }) c->setColour (juce::ComboBox::outlineColourId, trim);
             for (auto& s : switches) s->setColour (juce::ComboBox::outlineColourId, trim);
-            for (juce::TextButton* b : { &sendsOnly, static_cast<juce::TextButton*> (weightSw.get()) }) b->setColour (juce::TextButton::buttonColourId, th.header.brighter (0.15f));
+            for (juce::TextButton* b : { static_cast<juce::TextButton*> (&sendsOnly), static_cast<juce::TextButton*> (weightSw.get()) }) b->setColour (juce::TextButton::buttonColourId, th.header.brighter (0.15f));
             fader.setColour (juce::Slider::textBoxOutlineColourId, trim);
             fader.setColour (juce::Slider::textBoxTextColourId, th.ink);
         }
@@ -1335,15 +1352,30 @@ private:
     std::atomic<bool> dummy { false };
     juce::Label title;
     bool titleDragging = false, titleClicked = false; int grabStart = 0;
-    juce::TextButton inputB;
+    // a right-click anywhere on the strip opens the track menu, except where something has a menu of its own (the
+    // number plate, the scribble strip)
+    struct RightClicks final : juce::MouseListener
+    {
+        StripView& owner;
+        explicit RightClicks (StripView& o) : owner (o) {}
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isPopupMenu() || ! owner.onTrackMenu) return;
+            for (auto* c = e.eventComponent; c != nullptr && c != &owner; c = c->getParentComponent())
+                if (c == &owner.title || c == &owner.scribble) return;
+            juce::Component::SafePointer<StripView> safe (&owner);
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr && safe->onTrackMenu) safe->onTrackMenu (safe->title); });
+        }
+    } rightClicks { *this };
+    graphite::LeftOnly<juce::TextButton> inputB;
     std::function<juce::String()> inputText;
     ScribbleTape scribble;
     bool hasTape = false;
     std::vector<std::unique_ptr<graphite::Knob>> knobs;
     std::vector<std::unique_ptr<graphite::Switch>> switches;
     graphite::Knob* panKnob = nullptr;
-    std::array<juce::TextButton, InsertRack::kSlots> slotButtons;
-    juce::TextButton arm { "REC" }, dir { "DIR" }, mute { "CUT" }, solo { "SOLO" }, sendsOnly { "SENDS ONLY" }, sendsB { "1-8" };
+    std::array<graphite::LeftOnly<juce::TextButton>, InsertRack::kSlots> slotButtons;
+    graphite::LeftOnly<juce::TextButton> arm { "REC" }, dir { "DIR" }, mute { "CUT" }, solo { "SOLO" }, sendsOnly { "SENDS ONLY" }, sendsB { "1-8" };
 
     // the SENDS panel: all eight sends, each with its bus's name, a level fader and PRE (Umberto, December 23: click a
     // send, see where it goes, a small fader to set it). The first four are the strip's AUX knobs too.
@@ -1475,7 +1507,7 @@ private:
         auto p = std::make_unique<SendsPanel> (*sends, busName, onAddBus, getRoute, setRoute);
         juce::CallOutBox::launchAsynchronously (std::move (p), sendsB.getScreenBounds(), nullptr);
     }
-    juce::Slider fader;
+    graphite::LeftOnly<juce::Slider> fader;
     juce::Rectangle<int> meterArea, grArea, vuArea;
     std::vector<std::pair<juce::Rectangle<int>, juce::String>> headers, knobText;
     std::vector<juce::Rectangle<float>> dials;   // the squares the knobs are drawn in, for their shadows and scales

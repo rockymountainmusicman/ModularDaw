@@ -165,7 +165,7 @@ public:
             },
             [this, k] (const juce::String& t) { console.deck.rename (false, firstChannel() + (int) k, t.toStdString()); });
             freezeui::markStrip (*strips.back(), console, { Console::FreezeRef::channel, firstChannel() + (int) k });
-            strips.back()->setTitleTooltip ("Click for this track's menu (copy, paste, freeze). Drag the number to move the strip along the console");
+            strips.back()->setTitleTooltip ("Click here, or right-click anywhere on the strip, for this track's menu (duplicate, delete, copy, paste, freeze). Drag the number to move the strip along the console");
             strips.back()->onMove = [this, k] (int x, bool done) { moveStrip ((int) k, x, done); };
             addAndMakeVisible (*strips.back());
         }
@@ -292,8 +292,11 @@ private:
         m.addSeparator();
         // Umberto, December 23: duplicate and add from the track's own menu, and one reset for the whole strip
         const juce::String where = console.sections[(size_t) section].name;
-        m.addItem (11, "Duplicate track, with its recordings  (added at the end of " + where + ")", console.room() > 0);
-        m.addItem (12, "Duplicate track, settings only", console.room() > 0);
+        // Umberto, December 26: right-click anywhere on a strip to duplicate it (its whole setup, next to it) or delete it
+        m.addItem (11, "Duplicate track, with its recordings  (placed next to it)", console.room() > 0);
+        m.addItem (12, "Duplicate track, settings only  (placed next to it)", console.room() > 0);
+        m.addItem (15, "Delete this track  (Ctrl Z brings it back)");
+        m.addSeparator();
         m.addItem (13, "Add a track  (at the end of " + where + ")", console.room() > 0);
         m.addItem (14, "Reset this strip to its defaults  (plugins and cords stay; Ctrl Z brings it back)");
         freezeui::addItems (m, console, { Console::FreezeRef::channel, firstChannel() + k }, onFreeze, [this] { changed(); });
@@ -306,6 +309,7 @@ private:
             if (r == 11 || r == 12) { duplicate (k, r == 11); return; }
             if (r == 13) { if (! busy() && console.addChannels (section, 1)) changed(); return; }
             if (r == 14) { resetStrip (chans[(size_t) k]); changed(); return; }
+            if (r == 15) { remove (k); return; }
             if (clipboard() == nullptr) return;
             const auto src = std::make_unique<juce::XmlElement> (*clipboard());   // the paste may rebuild this view
             static constexpr int parts[] = { 0, 0, all, filters, dynamics, eq, inserts, sends, routing, all, all };
@@ -350,9 +354,26 @@ private:
             ch.tape->publish (list);
         }
         const int at = firstChannel() + (int) chans.size() - 1;
+        {
+            auto& sec = console.sections[(size_t) section];   // the copy stands just right of the track it came from
+            const auto v = sec.shown();
+            const auto it = std::find (v.begin(), v.end(), k);
+            if (it != v.end()) sec.moveStrip ((int) chans.size() - 1, (int) (it - v.begin()) + 1);
+        }
         console.deck.rename (false, at, (label.empty() ? console.sections[(size_t) section].name + " " + std::to_string (k + 1) : label) + " copy");
         if (! problems.isEmpty())
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Duplicate track", problems.joinIntoString ("\n"));
+        changed();
+    }
+
+    // deletes track k: its strip, plugins, cords and takes (an undo brings them all back)
+    void remove (int k)
+    {
+        if (busy()) return;
+        auto& chans = console.sections[(size_t) section].channels;
+        if (k < 0 || k >= (int) chans.size()) return;
+        host.forget (*chans[(size_t) k].rack);
+        console.removeChannelAt (section, k);
         changed();
     }
 
@@ -439,6 +460,11 @@ public:
                     freezeui::addItems (m, console, { Console::FreezeRef::instrument, (int) k }, onFreeze, [this] { changed(); });
                     m.addItem ("Render to new tracks (stereo or mono, one per output)...", console.instruments[k].src->unit() != nullptr, false,
                                [this, k] { if (onRenderTracks) onRenderTracks ((int) k); });
+                    m.addSeparator();
+                    const bool room = (int) console.instruments.size() < Console::kMaxInstruments;
+                    m.addItem ("Duplicate track, with its MIDI", room, false, [this, k] { duplicate ((int) k, true); });
+                    m.addItem ("Duplicate track, settings only", room, false, [this, k] { duplicate ((int) k, false); });
+                    m.addItem ("Delete this track  (Ctrl Z brings it back)", [this, k] { remove ((int) k); });
                 });
             };
             strips.back()->setArm (t.src->midi.armed, "Record-arm: Rec records what you play onto this track's lane in the reel");
@@ -481,6 +507,63 @@ private:
     std::vector<std::unique_ptr<StripView>> strips;
 
     void changed() { if (onChange) juce::MessageManager::callAsync ([cb = onChange] { cb(); }); }
+
+    // a copy of instrument track k at the end: the same instrument with its sound, the strip, fader, inserts and
+    // sends, and if asked its MIDI clips
+    void duplicate (int k, bool midi)
+    {
+        if (k < 0 || k >= (int) console.instruments.size()) return;
+        using namespace session;
+        juce::XmlElement x ("Instrument");
+        std::shared_ptr<juce::XmlElement> plugin;
+        {
+            auto& t = console.instruments[(size_t) k];
+            if (auto u = t.src->unit()) plugin = host.saveUnit (*u, juce::File());
+            t.strip->visit (Writer { *x.createNewChildElement ("Strip") });
+            writeFader (t, x);
+            saveInserts (*t.rack, host, juce::File(), x);
+            writeSends (t, x);
+            if (midi) for (auto& clip : t.src->midi.list().clips) midixml::save (*clip, x);
+            x.setAttribute ("name", juce::String (t.name) + " copy");
+            x.setAttribute ("listening", t.src->listening.load());
+            x.setAttribute ("laneHeight", t.src->midi.laneHeight);
+            x.setAttribute ("laneColour", (int) t.src->midi.laneColour);
+        }
+        if (! console.addInstrument (x.getStringAttribute ("name").toStdString())) return;
+        auto& t = console.instruments.back();
+        juce::StringArray problems;
+        if (plugin != nullptr)
+        {
+            juce::String e;
+            if (auto u = host.makeVst3 (*plugin, t.src->sampleRate(), t.src->blockSize(), e)) t.src->setUnit (u);
+            else problems.add (e);
+        }
+        t.src->listening = x.getBoolAttribute ("listening", true);
+        t.src->midi.laneHeight = x.getIntAttribute ("laneHeight");
+        t.src->midi.laneColour = (juce::uint32) x.getIntAttribute ("laneColour");
+        readStrip (t, x);
+        readFader (t, x);
+        restoreInserts (*t.rack, host, juce::File(), x, problems);
+        readSends (t, x);
+        if (midi)
+        {
+            auto clips = std::make_shared<ClipList>();
+            for (auto* cx : x.getChildWithTagNameIterator ("Clip")) clips->clips.push_back (midixml::load (*cx));
+            t.src->midi.publish (clips);
+        }
+        if (! problems.isEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Duplicate track", problems.joinIntoString ("\n"));
+        changed();
+    }
+
+    void remove (int k)
+    {
+        if (k < 0 || k >= (int) console.instruments.size()) return;
+        auto& t = console.instruments[(size_t) k];
+        host.forget (*t.src); host.forget (*t.rack);
+        console.removeInstrument (k);
+        changed();
+    }
 };
 
 // The aux buses: each sums the matching AUX send of every channel, runs it through a Graphite E strip with inserts,

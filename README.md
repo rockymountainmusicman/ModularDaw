@@ -946,6 +946,15 @@ Plugins that moved (an installer put them in a uFx Audio folder, say) are found 
 ### Mono check
 MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit yellow while on. The bar beside it shows how alike the two sides are: +1 the same, 0 unrelated, below 0 parts that cancel in mono. It is for listening only: bounces stay stereo.
 
+## December 26
+
+- Right-click anywhere on a channel strip (a knob, a key, the fader or the panel) for the track's menu. The knobs and
+  keys leave the right button alone, so a right-click never moves or presses them. The scribble strip keeps its own menu.
+- **Duplicate track** (with its recordings, or settings only) puts the copy right next to the track, with its strip,
+  pan, fader, plugins, sends and cords. **Delete this track** removes any track, not just the last one; Ctrl Z brings
+  it back with its plugins and takes.
+- Instrument tracks get the same: duplicate (the same instrument and sound, with or without its MIDI) and delete.
+
 ## December 25 (later)
 
 - **Convert session** (File menu): a copy of the whole project at 44.1, 48, 88.2 or 96 kHz, in a new folder you choose. Every recording is resampled, every take, trim, fade, loop and punch point moves with it, and the copy opens. The original stays as it was. Frozen tracks play live in the copy (freeze them again there).
