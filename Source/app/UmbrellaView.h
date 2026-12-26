@@ -59,6 +59,9 @@ namespace umbrella
             signalB.setTooltip ("A 48 kHz, 24-bit mono WAV to put on a track in your DAW");
             signalB.onClick = [this] { chooseSignalCopy(); };
             addChildComponent (signalB);
+            blendB.setTooltip ("Several .nam files, or several IRs, lined up and blended into one. Use your own, or ones whose license allows it.");
+            blendB.onClick = [this] { chooseBlend(); };
+            addChildComponent (blendB);
 
             sendC.onChange = [this] { if (edition::plugin) levelForSource(); changed(); };
             addChildComponent (sendC);
@@ -227,6 +230,9 @@ namespace umbrella
             m.input.setSelectedId (input < 0 ? kOff : input + 1, juce::sendNotificationSync);
         }
         const XRay* xray() const { return ray.get(); }
+        const juce::String& words() const { return message; }
+        const juce::File& irSaved() const { return irFile; }
+        const Mono* sweepNow() const { return sweep.get(); }
 
         // eight spots around the amp, with `count` (1, 2, 4 or 8) of the same mic going round them
         void setRing (bool on, int count)
@@ -486,7 +492,7 @@ namespace umbrella
             l.removeFromTop (8);
             for (auto* x : std::initializer_list<juce::Component*> { &sendC, &sendDb }) x->setVisible (out);
             for (auto& m : mics) { m.name.setVisible (out); m.input.setVisible (out); }
-            signalB.setVisible (daw); ringB.setVisible (out || daw); ringC.setVisible (out && ringOn);
+            signalB.setVisible (daw); blendB.setVisible (daw && ! ringOn); ringB.setVisible (out || daw); ringC.setVisible (out && ringOn);
             for (auto& b : slots) b.setVisible (plug);
             copyB.setVisible (plug && ! edition::umbrella); rights.setVisible (plug);
             if (out)
@@ -510,7 +516,8 @@ namespace umbrella
                 l.removeFromTop (4);
                 signalB.setBounds (l.removeFromTop (30)); l.removeFromTop (12);
                 dawSteps = l.removeFromTop (178); l.removeFromTop (4);
-                ringB.setBounds (l.removeFromTop (26).removeFromLeft (108));
+                ringB.setBounds (l.removeFromTop (26).removeFromLeft (108)); l.removeFromTop (4);
+                blendB.setBounds (l.removeFromTop (30));
             }
             else
             {
@@ -610,7 +617,7 @@ namespace umbrella
 
         std::array<juce::TextButton, 3> makeB { juce::TextButton ("NAM"), juce::TextButton ("Cabinet IR"), juce::TextButton ("Reverb IR") };
         juce::TextButton templatesB { "Templates..." };
-        juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, dawB { "From a DAW" }, signalB { "Save the signal..." }, copyB { "Copy from a track..." }, mainB, otherB,
+        juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, dawB { "From a DAW" }, signalB { "Save the signal..." }, blendB { "Blend NAMs or IRs..." }, copyB { "Copy from a track..." }, mainB, otherB,
                          trainB { "Train on this computer..." }, colabB { "Open Google Colab" }, filesB { "Show the files" }, editB { "Edit..." }, detailsB { "Details..." }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
         struct Mic { juce::ComboBox name, input; juce::Rectangle<int> disc; };
@@ -953,7 +960,7 @@ namespace umbrella
             {
                 const auto& c = plate.trimmed();
                 const auto low = std::min_element (c.begin(), c.end());
-                if (*low > -1.0f) v.insert (0, "The mics don't pile up in one place, so there is next to nothing to trim.");
+                if (*low > -1.0f) v.insert (0, "They don't pile up in one place, so there is next to nothing to trim.");
                 else
                 {
                     int a = (int) std::distance (c.begin(), low), b = a;   // around the deepest point, down to half of it
@@ -1127,6 +1134,7 @@ namespace umbrella
             const bool room = kept.size() < (size_t) kMaxLayers;
             m.addItem ("Record more mics on the same gear", room, false, [this] { io.stop(); setFrom (From::outboard); step = Step::source; report = {}; refresh(); });
             m.addItem ("Recordings from a DAW...", room, false, [this] { io.stop(); setFrom (From::daw); chooseRecordings(); });
+            m.addItem ("NAMs or IRs to blend in...", room, false, [this] { io.stop(); setFrom (From::daw); chooseBlend(); });
             juce::PopupMenu saved;
             if (! isIr()) for (auto& p : Package::all())
             {
@@ -1160,7 +1168,7 @@ namespace umbrella
             for (size_t i = 0; i < kept.size(); ++i) if (settings[i].on) names.add (kept[i]->name);
             if (isIr()) { saveIr (nullptr); return; }
             if (wantsPair()) { savePair (names.joinIntoString (" + ")); return; }
-            later (Busy::analysing, "Mixing " + names.joinIntoString (", ") + "...", [this, x = ray, set = settings, name = nameE.getText(), what = names.joinIntoString (" + "), f = from, trim = plate.trims()]
+            later (Busy::analysing, "Mixing " + names.joinIntoString (", ") + "...", [this, x = ray, set = settings, name = nameE.getText(), what = juce::String (blended ? kBlendOf : "") + names.joinIntoString (" + "), f = from, trim = plate.trims()]
             {
                 auto r = std::make_shared<Report> (analyse (*signal, mix (*x, set, true, 0, 1e9, trim), From::outboard));
                 juce::String err;
@@ -1481,7 +1489,7 @@ namespace umbrella
         void refresh()
         {
             const bool free = busy == Busy::no, setup = free && step <= Step::capture;
-            for (auto* c : std::initializer_list<juce::Component*> { &signalB, &sendC, &sendDb, &copyB, &rights, &nameE, &templatesB }) c->setEnabled (setup);
+            for (auto* c : std::initializer_list<juce::Component*> { &signalB, &blendB, &sendC, &sendDb, &copyB, &rights, &nameE, &templatesB }) c->setEnabled (setup);
             const bool fresh = setup && ! (ringOn && ! kept.empty());   // a ring that has begun keeps its setup
             for (auto* c : std::initializer_list<juce::Component*> { &outboardB, &pluginsB, &dawB, &templatesB }) c->setEnabled (fresh);
             for (auto* c : std::initializer_list<juce::Component*> { &ringB, &ringC }) c->setEnabled (setup && kept.empty());
@@ -1726,6 +1734,28 @@ namespace umbrella
             });
         }
 
+        // ---- finished NAMs and IRs, blended into one ----
+        void chooseBlend()
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Two or more .nam files, or two or more IRs", juce::File::getSpecialLocation (juce::File::userHomeDirectory), "*.nam;*.wav;*.aif;*.aiff;*.flac");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems, [this] (const juce::FileChooser& fc)
+            { if (! fc.getResults().isEmpty()) blend (fc.getResults()); });
+        }
+
+        void blend (const juce::Array<juce::File>& files)
+        {
+            int nams = 0, irs = 0;
+            for (auto& f : files) { nams += isNam (f) ? 1 : 0; irs += isImpulse (f) ? 1 : 0; }
+            if (nams + irs < files.size()) { fail (files.size() == 1 ? files[0].getFileName() + " isn't a .nam or an IR." : juce::String ("Not all of these are .nam files or IRs. An IR is a sound file of a few seconds at most.")); return; }
+            if (kept.empty())
+            {
+                if (files.size() < 2) { fail ("Pick two or more to blend: hold Ctrl or Shift, or Command on a Mac."); return; }
+                if (irs == 0 && isIr()) setMake (Make::nam);
+                if (nams == 0 && ! isIr()) setMake (Make::cabinet);
+            }
+            bringIn (files);
+        }
+
         // recordings of the signal that another program made: one is a capture, several are layers, and in a ring they are its spots
         void bringIn (juce::Array<juce::File> files)
         {
@@ -1736,6 +1766,8 @@ namespace umbrella
             io.stop(); step = Step::source; report = {}; takes.clear();
             juce::StringArray names; for (auto& f : files) names.add (f.getFileName());
             broughtIn = names.joinIntoString (", ");
+            if (kept.empty()) blended = false;
+            for (auto& f : files) blended = blended || isNam (f) || isImpulse (f);
             later (Busy::analysing, files.size() == 1 ? "Looking at " + names[0] + "..." : "Looking at the " + juce::String (files.size()) + " recordings...",
                    [this, files, first = kept.empty(), zero = ringDelay, around = ringOn, start = isIr() ? ir::kStart : 0.0]() -> std::function<void()>
             {
@@ -1749,16 +1781,19 @@ namespace umbrella
                 {
                     progress = (double) i / files.size();
                     double rate = 0;
-                    auto rec = readWav (files[i], rate);
+                    const bool made = isNam (files[i]) || isImpulse (files[i]);   // not a recording: the signal is played through it here
+                    juce::String problem;
+                    auto rec = made ? playedThrough (files[i], sent, rate, problem) : readWav (files[i], rate);
+                    if (problem.isNotEmpty()) return [this, f = files[i], problem] { fail (f.getFileName() + ": " + problem); };
                     if (rec.empty()) return [this, f = files[i]] { fail (f.getFileName() + " can't be read. Bounce it as a WAV, AIFF or FLAC."); };
                     const bool other = std::abs (rate - kRate) > 0.01;
-                    if (other) rec = resample (rec, rate, kRate);
+                    if (other && ! made) rec = resample (rec, rate, kRate);
                     long begin = 0;
-                    rec = fromItsStart (rec, sent, isIr() ? 0.0 : 10.0, isIr() ? 20.0 : 37.0, begin);
+                    if (! made) rec = fromItsStart (rec, sent, isIr() ? 0.0 : 10.0, isIr() ? 20.0 : 37.0, begin);
                     auto r = examine (sent, rec, From::daw, start);
                     r.delay += (int) begin;
-                    for (auto& c : r.checks) if (c.name == "Delay" && c.state == Check::good) { c.value = juce::String (r.delay / kRate, 3) + " s in"; c.text = "Where the signal starts in the file. It is lined up for you."; }
-                    if (other) r.add (Check::note, "Sample rate", juce::String (rate / 1000.0, 1) + " kHz", "Converted to 48 kHz. A 48 kHz session is best.");
+                    for (auto& c : r.checks) if (c.name == "Delay" && c.state == Check::good) if (made) { c.value = "Lined up"; c.text = "Its own delay is taken out."; } else { c.value = juce::String (r.delay / kRate, 3) + " s in"; c.text = "Where the signal starts in the file. It is lined up for you."; }
+                    if (other) r.add (Check::note, "Sample rate", juce::String (rate / 1000.0, 1) + " kHz", made ? "Converted to 48 kHz." : "Converted to 48 kHz. A 48 kHz session is best.");
                     usable = usable && r.usable;
                     auto l = std::make_shared<Layer>();
                     l->spot = around ? open[(size_t) i] : -1;
@@ -1766,7 +1801,7 @@ namespace umbrella
                     l->start = start;
                     if (i == 0) h->delay = r.delay;
                     l->late = r.delay - (first ? h->delay : zero);
-                    l->timed = std::abs (l->late) < (double) at (0.1);   // from the same point in the session, so the distances are real
+                    l->timed = ! made && std::abs (l->late) < (double) at (0.1);   // from the same point in the session, so the distances are real
                     l->audio = files.size() + (int) kept.size() > 1 || around ? r.aligned : Mono();
                     h->all.push_back (l);
                     h->takes.emplace_back (l->name, std::move (r));
@@ -1778,6 +1813,43 @@ namespace umbrella
 
     private:
         juce::String broughtIn;   // the files' names
+        bool blended = false;     // some of the layers are finished NAMs or IRs
+
+        static bool isNam (const juce::File& f) { return f.hasFileExtension ("nam"); }
+        // a recording of the signal is never this short, and an IR never this long
+        static bool isImpulse (const juce::File& f)
+        {
+            if (isNam (f)) return false;
+            juce::AudioFormatManager formats; formats.registerBasicFormats();
+            const std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (f));
+            return r != nullptr && r->sampleRate > 0 && (double) r->lengthInSamples / r->sampleRate < 8.0;
+        }
+        // the signal through a .nam or an IR, with room around it for one that is early or late
+        static Mono playedThrough (const juce::File& f, const Mono& sent, double& rate, juce::String& problem)
+        {
+            Mono x (at (0.1), 0.0f);
+            x.insert (x.end(), sent.begin(), sent.end());
+            x.resize (x.size() + at (1.0), 0.0f);
+            Mono y;
+            rate = kRate;
+            if (isNam (f))
+            {
+                const auto m = openNam (f, problem);
+                if (m == nullptr) return {};
+                y = through (*m, x);
+            }
+            else
+            {
+                auto h = readWav (f, rate);
+                if (h.empty()) return {};
+                if (std::abs (rate - kRate) > 0.01) h = resample (h, rate, kRate);
+                y = ir::convolve (x, h);
+            }
+            const float top = peakOf (y);
+            if (! std::isfinite (top) || top < 1.0e-6f) { problem = "nothing comes out of it."; return {}; }
+            for (auto& v : y) v *= 0.5f / top;   // a blend matches their loudness, so their own levels don't matter
+            return y;
+        }
 
         static juce::String noAudio() { return edition::plugin ? "Your DAW isn't running its audio." : "Turn on your interface in Audio settings first."; }
         // straight into another plugin 0 dB is right; this track may lead to real gear, so back to it is back to low

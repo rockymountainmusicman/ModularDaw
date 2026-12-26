@@ -1053,15 +1053,114 @@ static void editPanel (const juce::File& signal, const juce::File& namFile)
     devices.removeAudioCallback (&router);
 }
 
+// finished NAMs and IRs, blended into one. MDAW_TEST_BLEND: real ones to blend too, a path on each line; what comes out
+// is kept beside the pictures.
+static void blendPanel (const juce::File& signal, const juce::File& namFile)
+{
+    InsertHost host;
+    juce::AudioDeviceManager devices;
+    devices.addAudioDeviceType (std::make_unique<PretendType>());
+    devices.setCurrentAudioDeviceType ("Pretend", true);
+    devices.initialise (4, 4, nullptr, true, "Pretend interface");
+    Router router;
+    devices.addAudioCallback (&router);
+    check (TestSignal::adopt (signal), "the signal is in place");
+    const auto files = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("umbrella-blend", "");
+    files.createDirectory();
+    auto said = [] (View& v) { return v.words(); };
+    {
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        v.setFrom (From::daw); runFor (100);
+        check (button (v, "Blend NAMs or IRs...") != nullptr, "a blend is offered beside the DAW");
+        picture (v, "60 blend");
+
+        // two IRs of one box: the second later, quieter, upside down and brighter
+        Mono a (4000, 0.0f), b (4000, 0.0f);
+        for (int i = 0; i < 2000; ++i) a[(size_t) (40 + i)] = (float) (std::exp (-i / 60.0) * std::cos (i * 0.12));
+        for (int i = 0; i < 2000; ++i) b[(size_t) (247 + i)] = -0.3f * (a[(size_t) (40 + i)] - (i > 0 ? 0.4f * a[(size_t) (39 + i)] : 0.0f));
+        const auto one = files.getChildFile ("Box 1.wav"), two = files.getChildFile ("Box 2.wav");
+        writeWav (one, a); writeWav (two, b, &b);
+        v.blend ({ one });
+        check (said (v).contains ("two or more"), "one alone is nothing to blend");
+        const auto note = files.getChildFile ("note.txt"); note.replaceWithText ("no");
+        v.blend ({ one, note });
+        check (said (v).contains ("Not all of these"), "and only NAMs and IRs go in");
+        v.blend ({ one, two });
+        const bool met = waitFor (v, "Save the mix", 60);
+        const auto* x = v.xray();
+        check (met && x != nullptr && x->size() == 2 && std::abs (x->lateness (1) - 207) < 1.5 && x->fitOf (1).inverted != x->fitOf (0).inverted, "two IRs meet on the X-ray, how late each is found, the upside down one turned over");
+        picture (v, "61 two IRs");
+        press (v, "Save the mix");
+        check (waitFor (v, "Play", 60), "and are saved as one");
+        double rate = 0;
+        const auto got = readWav (v.irSaved(), rate);
+        // its highs against its middle lie between the two it was made of
+        auto tilt = [] (const Mono& h)
+        {
+            auto level = [&h] (double f) { std::complex<double> z; for (size_t i = 0; i < h.size(); ++i) z += (double) h[i] * std::polar (1.0, -juce::MathConstants<double>::twoPi * f * (double) i / kRate); return 20 * std::log10 (std::abs (z)); };
+            return level (10000) - level (500);
+        };
+        const double low = tilt (a), high = tilt (b), here = tilt (got);
+        check (here > low + 0.25 * (high - low) && here < high - 0.1 * (high - low), "the blend lies between them at 10 kHz: " + juce::String (low, 1) + ", " + juce::String (here, 1) + ", " + juce::String (high, 1) + " dB");
+        ir::home().deleteRecursively();
+        press (v, "New capture"); waitFor (v, "Bring it in...", 20);
+
+        // two NAMs that are the same: said so, and their blend is what each of them plays
+        const auto n1 = files.getChildFile ("Clean.nam"), n2 = files.getChildFile ("Clean copy.nam"), bad = files.getChildFile ("Broken.nam");
+        namFile.copyFileTo (n1); namFile.copyFileTo (n2); bad.replaceWithText ("{}");
+        v.blend ({ n1, bad });
+        runFor (200); for (int i = 0; i < 600 && ! said (v).contains ("Broken.nam"); ++i) runFor (50);
+        check (said (v).contains ("Broken.nam: This .nam can't be read"), "a broken .nam is named: " + said (v));
+        v.blend ({ n1, n2 });
+        check (waitFor (v, "Save the mix", 120) && v.xray()->size() == 2, "two NAMs meet on the X-ray");
+        check (said (v).contains ("100% alike"), "and the same one twice is noticed: " + said (v));
+        picture (v, "62 two NAMs");
+        press (v, "Save the mix");
+        check (waitFor (v, "Load the .nam", 90), "their mix is a capture, ready to train");
+        const auto p = Package::all()[0];
+        const auto notes = p.notes().loadFileAsString();
+        check (notes.contains ("a blend of finished captures") && notes.contains ("A blend of Clean"), "that says what it was made of");
+        const auto s = score (n1, TestSignal::load (TestSignal::file()), readWav (p.recording(), rate));
+        double oc = 0, cc = 0, oo = 0; for (size_t i = 0; i < s.original.size(); ++i) { oc += (double) s.original[i] * s.captured[i]; cc += (double) s.captured[i] * s.captured[i]; oo += (double) s.original[i] * s.original[i]; }
+        const double off = 1.0 - oc * oc / (cc * oo);   // at the same loudness
+        check (s.problem.isEmpty() && off < 1e-4, "and plays as they do: " + juce::String (100 * off, 4) + "% off");
+        p.folder.deleteRecursively();
+        press (v, "New capture"); waitFor (v, "Bring it in...", 20);
+        v.setRing (true, 1); runFor (100);
+        check (button (v, "Blend NAMs or IRs...") == nullptr, "a ring takes recordings only");
+        v.setRing (false, 1);
+    }
+    if (const auto real = juce::StringArray::fromLines (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_BLEND", {})); ! real[0].isEmpty())
+    {
+        View v (host, devices, router.io);
+        waitFor (v, "Check", 20);
+        v.setFrom (From::daw); runFor (100);
+        juce::Array<juce::File> all; for (auto& f : real) if (f.isNotEmpty()) all.add (juce::File (f));
+        v.blend (all);
+        check (waitFor (v, "Save the mix", 200) && v.xray()->size() == (size_t) all.size(), "real ones meet: " + said (v));
+        for (size_t i = 0; i < v.xray()->size(); ++i) std::printf ("      %s, %.1f samples off\n", v.xray()->all()[i]->name.toRawUTF8(), v.xray()->lateness (i));
+        picture (v, "63 real ones");
+        press (v, "Save the mix");
+        const bool isIr = waitFor (v, "Play", 60) && v.irSaved().existsAsFile();
+        const auto out = isIr ? v.irSaved() : Package::all()[0].recording();
+        out.copyFileTo (juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_PICTURES", files.getFullPathName())).getChildFile ("blend.wav"));
+        picture (v, "64 real ones saved");
+    }
+    files.deleteRecursively();
+    devices.removeAudioCallback (&router);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI gui;
     if (const auto real = juce::SystemStats::getEnvironmentVariable ("MDAW_PANEL_TEST", {}); real.isNotEmpty())
     {
-        const auto part = juce::SystemStats::getEnvironmentVariable ("MDAW_PANEL_PART", {});   // "edit" or "rest": the two can run side by side, each with its own HOME
-        if (part != "rest") editPanel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
+        const auto part = juce::SystemStats::getEnvironmentVariable ("MDAW_PANEL_PART", {});   // "edit", "blend" or "rest": they can run side by side, each with its own HOME
+        if (part.isEmpty() || part == "blend") blendPanel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
+        if (part.isEmpty() || part == "edit") editPanel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
         if (part.isEmpty()) for (auto& p : Package::all()) p.folder.deleteRecursively();   // its own, made just now
-        if (part != "edit") panel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
+        if (part.isEmpty() || part == "rest") panel (juce::File (real), juce::File (juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_NAM", MDAW_NAM_EXAMPLE)));
         std::printf (failures == 0 ? "\nAll passed\n" : "\n%d failed\n", failures);
         return failures == 0 ? 0 : 1;
     }

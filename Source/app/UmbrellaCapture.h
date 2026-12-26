@@ -300,6 +300,8 @@ namespace umbrella
         std::vector<Mono> got;
     };
 
+    inline constexpr const char* kBlendOf = "A blend of ";   // starts the source of a mix of finished NAMs or IRs
+
     // ------------------------------------------------------------------------------------------------- the saved capture
     struct Package
     {
@@ -376,7 +378,7 @@ namespace umbrella
             juce::var v (o);
             o->setProperty ("name", wanted);
             o->setProperty ("made", juce::Time::getCurrentTime().toISO8601 (true));
-            o->setProperty ("from", from == From::outboard ? "outboard" : from == From::daw ? "recorded in a DAW" : "plugin chain");
+            o->setProperty ("from", from == From::outboard ? "outboard" : from == From::daw ? source.startsWith (kBlendOf) ? "a blend of finished captures" : "recorded in a DAW" : "plugin chain");
             o->setProperty ("source", source);
             o->setProperty ("testSignal", "NAM v3_0_0");
             o->setProperty ("delayRemoved", r.delay);
