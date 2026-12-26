@@ -22,6 +22,7 @@
 #include "InsertRack.h"   // HostPlayHead: the tempo and time signature
 #include "RingOut.h"
 #include "AudioImport.h"     // Time stretch: a guitar rings on past its end
+#include "CrossfadeEditor.h"
 #include <limits>
 
 #if defined (__GNUC__) && ! defined (__clang__)
@@ -445,17 +446,20 @@ public:
         }
         if (e.mods.isPopupMenu())
         {
+            menuAt = sampleAt (e.position.x);
             if (hit.zone == Zone::trimLeft || hit.zone == Zone::trimRight) showHandleMenu(); else showMenu (hit);
             return;
         }
         if (deck.isRecording()) return;
 
         hlTake = nullptr; hlTrack = nullptr;
-        if (e.mods.isShiftDown() && hit.zone == Zone::body)
+        if ((e.mods.isShiftDown() || inSelectBand (hit.lane, e.position.y)) && hit.zone == Zone::body)
         {
-            // Shift drag: highlight a part of the take (Delete takes it out)
-            hlTake = hit.take; hlTrack = hit.track; hlLane = hit.lane;
-            hlA = hlB = hlDown = snapSample (sampleAt (e.position.x), e.mods.isAltDown());
+            // Shift drag, or a drag in the lower part of a take: highlight a stretch of the track, free to run across
+            // where takes meet (a punch's edges). Delete takes the part out of this take; Ctrl F crossfades the joins
+            // inside it (Umberto, December 26: highlight a little either side of a punch edge and crossfade it)
+            hlTake = hit.take; hlTrack = hit.track; hlLane = hit.lane; hlFromBand = ! e.mods.isShiftDown();
+            hlA = hlB = hlDown = sampleAt (e.position.x);
             hlDragging = true;
             repaint();
             return;
@@ -487,7 +491,9 @@ public:
         if (loopDrag.active) { loopMouseDrag (e); return; }
         if (hlDragging && hlTake != nullptr)
         {
-            const int64_t at = std::clamp (snapSample (sampleAt (e.position.x), e.mods.isAltDown()), hlTake->start, hlTake->end());
+            int64_t lo = hlTake->start, hi = hlTake->end();   // anywhere over the track's takes, to the sample
+            for (auto& t : hlTrack->takes->takes) { lo = std::min (lo, t->start); hi = std::max (hi, t->end()); }
+            const int64_t at = std::clamp (sampleAt (e.position.x), lo, hi);
             hlA = std::min (hlDown, at); hlB = std::max (hlDown, at);
             repaint();
             return;
@@ -546,7 +552,17 @@ public:
         }
         highlightLane = -1;
         scrubbing = false;
-        if (hlDragging) { hlDragging = false; if (hlB - hlA < 64) hlTake = nullptr; repaint(); return; }
+        if (hlDragging)
+        {
+            hlDragging = false;
+            if (hlB - hlA < 64)
+            {   // a tap in the lower part, not a drag: as a tap on the take, the render range over it
+                if (hlFromBand && hlTake != nullptr && deck.indexOf (*hlTrack, hlTake) >= 0) rangeOver (hlTake->start, hlTake->end());
+                hlTake = nullptr;
+            }
+            repaint();
+            return;
+        }
         if (loopDrag.active) { loopDrag = {}; if (onLoopChanged) onLoopChanged(); repaint(); return; }
         if (box.pressed)
         {
@@ -672,6 +688,7 @@ public:
         if (hit.take != hoverTake || hit.zone != hoverZone) { hoverTake = hit.take; hoverZone = hit.zone; hoverLane = hit.lane; repaint(); }
         setMouseCursor (hit.zone == Zone::trimLeft || hit.zone == Zone::trimRight ? juce::MouseCursor::LeftRightResizeCursor
                         : hit.zone == Zone::fadeIn || hit.zone == Zone::fadeOut ? juce::MouseCursor::UpDownLeftRightResizeCursor
+                        : hit.zone == Zone::body && inSelectBand (hit.lane, e.position.y) ? juce::MouseCursor::IBeamCursor
                         : hit.zone == Zone::body ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
     }
 
@@ -733,6 +750,12 @@ public:
             return false;
         }
         if (hlTake != nullptr && hlTrack != nullptr && hlB > hlA && ! deck.isRecording()
+            && k.getModifiers().isCommandDown() && (k.getKeyCode() == 'F' || k.getKeyCode() == 'f'))
+        {
+            crossfadeMenu();
+            return true;
+        }
+        if (hlTake != nullptr && hlTrack != nullptr && hlB > hlA && ! deck.isRecording()
             && (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey))
         {
             // a highlighted part (Shift drag on a take): only that part goes, the rest stays in time
@@ -771,7 +794,8 @@ public:
     std::function<void (int lane, int64_t at)> onImportAudioAt;
     // a track dragged by its name to another place: midi says whether it is an instrument; from and to count among
     // the tape tracks (or among the instruments)
-    std::function<void (bool midi, int from, int to)> onMoveLane;   // Import audio here... (the app asks for the files)
+    std::function<void (bool midi, int from, int to)> onMoveLane;
+    std::function<void (const juce::String&)> onNote;   // a line for the status bar   // Import audio here... (the app asks for the files)
     bool dropping = false; int dropLane = -1, dropX = 0;
     // where a dropped file starts: the head of the song, always (Umberto, December 25); Alt held: exactly where it
     // was let go
@@ -1753,6 +1777,41 @@ private:
     Zone hoverZone = Zone::none;
     int hoverLane = -1;
     const Take* hlTake = nullptr; TapeTrack* hlTrack = nullptr; int hlLane = -1;
+    bool hlFromBand = false;
+    int64_t menuAt = 0;   // where the take's menu was opened, on tape
+    // the lower third of a take: drag there to highlight (the I-beam), above it to move the take (the hand)
+    bool inSelectBand (int lane, float y) const
+    {
+        if (lane < 0 || lane >= tapeLanes()) return false;
+        return y >= (float) laneY (lane) + (float) laneH (lane) * 0.66f;
+    }
+
+    // Ctrl F over a highlight: the crossfade editor, for every place inside it where one take gives way to another
+    void crossfadeMenu()
+    {
+        if (hlTake == nullptr || hlTrack == nullptr || hlB <= hlA) return;
+        openCrossfade (*hlTrack, hlA, hlB);
+    }
+    void openCrossfade (TapeTrack& tr, int64_t a, int64_t b)
+    {
+        auto* ed = new CrossfadeEditor (deck, tr, a, b);
+        ed->onNote = [this] (const juce::String& n) { hlTake = nullptr; selected = nullptr; if (onNote) onNote (n); repaint(); };
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (ed);
+        o.dialogTitle = "Crossfade";
+        o.dialogBackgroundColour = juce::Colour (0xfff1e7d0);
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        o.launchAsync();
+    }
+    // the join of take t nearest to tape position p (either of its edges, or where it meets another), or -1
+    int64_t joinNear (const TapeTrack& tr, const Take* t, int64_t p) const
+    {
+        int64_t best = -1;
+        for (auto& j : deck.joinsIn (tr, t->start - 1, t->end() + 1))
+            if ((j.over == t || j.under == t) && (best < 0 || std::abs (j.at - p) < std::abs (best - p))) best = j.at;
+        return best;
+    }
     int64_t hlA = 0, hlB = 0, hlDown = 0; bool hlDragging = false;
 
     void showMenu (const Hit& h)
@@ -1768,6 +1827,15 @@ private:
         m.addItem (t->muted.load() ? "Unmute  (M)" : "Mute  (M)", true, false, [this, t] { deck.toggleMute (*t); repaint(); });
         m.addItem ("Remove from the reel  (Delete)", ! rec, false, [this, t, tr] { deck.removeTake (*tr, t); selected = nullptr; repaint(); });
         m.addItem ("Set the render range to this take", ! rec, false, [this, t] { rangeOver (t->start, t->end()); });
+        m.addItem ("Join everything on this track into one take  (fades and crossfades included; Ctrl Z undoes it)",
+                   ! rec && tr->takes->takes.size() > 1, false, [this, tr]
+                   {
+                       auto one = deck.consolidate (*tr);
+                       if (onNote) onNote (one != nullptr ? juce::String ("The track is one take now: ") + one->file.getFileName()
+                                                          : juce::String ("Nothing to join on this track"));
+                       selected = nullptr; hlTake = nullptr;
+                       repaint();
+                   });
         m.addItem ("[ ] handles: " + handleName (handleMode) + "  (change...)", ! rec, false, [this] { showHandleMenu(); });
         {
             // fades right here, without opening the editor: a length for each end, and the curves
@@ -1791,6 +1859,18 @@ private:
             f.addSubMenu ("Curve of the fade out", cout, t->fadeOut > 0);
             f.addItem ("Remove both fades", ! rec && (t->fadeIn > 0 || t->fadeOut > 0), false, [this, t, tr] { deck.setFades (*tr, t, 0, 0); repaint(); });
             f.addSeparator();
+            {   // Umberto, December 26: Crossfade on the right-click, as well as Ctrl F over a highlight
+                const bool hl = hlTake != nullptr && hlTrack == tr && hlB > hlA && ! deck.joinsIn (*tr, hlA, hlB).empty();
+                const int64_t near = joinNear (*tr, t, menuAt);
+                const int64_t half = (int64_t) (sr() * 0.01);
+                f.addItem (hl ? juce::String ("Crossfade across the highlight...  (Ctrl F)")
+                              : near >= 0 ? juce::String ("Crossfade at the nearest join...  (or highlight one and press Ctrl F)")
+                                          : juce::String ("Crossfade...  (no other take meets or lies under this one)"),
+                           ! rec && (hl || near >= 0), false, [this, tr, hl, near, half]
+                           {
+                               if (hl) openCrossfade (*tr, hlA, hlB); else openCrossfade (*tr, near - half, near + half);
+                           });
+            }
             f.addItem ("(or drag the small squares at the take's top corners)", false, false, [] {});
             m.addSubMenu ("Fades", f, ! rec);
         }

@@ -27,6 +27,7 @@
 #include <cstring>
 #include <array>
 #include <map>
+#include <limits>
 #include <set>
 
 
@@ -612,6 +613,148 @@ public:
         list->takes.insert (list->takes.begin() + first, { l, r });
         tr.publish (list);
         return overlap;
+    }
+
+    // The joins inside [a, b] on a track, each as (lower take, upper take, the edge): where one take gives way to
+    // another, either end to start (a split, an edit) or a take laid over another (a punch: its start and its end)
+    struct Join { const Take* under; const Take* over; int64_t at; bool overEnds; };
+    std::vector<Join> joinsIn (const TapeTrack& tr, int64_t a, int64_t b) const
+    {
+        std::vector<Join> v;
+        const auto& list = tr.takes->takes;
+        const int64_t tol = (int64_t) (transport.sampleRate.load() * 0.002);
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            auto& t = list[i];
+            if (t->muted.load()) continue;
+            for (const bool atEnd : { false, true })
+            {
+                const int64_t edge = atEnd ? t->end() : t->start;
+                if (edge < a || edge > b) continue;
+                const Take* under = nullptr;
+                for (size_t j = 0; j < list.size(); ++j)
+                {
+                    if (j == i || list[j]->muted.load()) continue;
+                    auto& u = list[j];
+                    const bool covers = j < i && u->start < edge - tol && u->end() > edge + tol;            // t is laid over u
+                    const bool meets = ! atEnd && std::abs (u->end() - edge) <= tol && u->start < t->start;  // u ends where t starts
+                    if (covers || meets) { under = u.get(); break; }
+                }
+                if (under != nullptr) v.push_back ({ under, t.get(), edge, atEnd });
+            }
+        }
+        return v;
+    }
+
+    // Crossfades every join inside [a, b] across that stretch: the upper take starts at a and fades in to b (or runs on
+    // to b and fades out from a), as far as its recording allows. A take that ends where the next starts gets the
+    // overlap made for it (crossfade() above). Returns how many joins it faded (one undo step each).
+    int crossfadeRange (TapeTrack& tr, int64_t a, int64_t b, int curve)
+    {
+        if (b - a < 2) return 0;
+        int made = 0;
+        std::map<const Take*, const Take*> now;   // a take already given its fade at one edge, by its new copy
+        auto current = [&now] (const Take* p) { while (now.count (p) > 0) p = now[p]; return p; };
+        for (auto j : joinsIn (tr, a, b))
+        {
+            j.over = current (j.over); j.under = current (j.under);
+            if (indexOf (tr, j.over) < 0 || indexOf (tr, j.under) < 0) continue;
+            const Take& t = *j.over;
+            if (! j.overEnds && std::abs (j.under->end() - j.at) <= (int64_t) (transport.sampleRate.load() * 0.002))
+            {   // end to start
+                if (crossfade (tr, j.under, j.over, b - a, curve) > 0) ++made;
+                continue;
+            }
+            auto c = copyOf (t);
+            if (! j.overEnds)
+            {
+                const int64_t from = std::max (a, t.start - t.offset);   // as early as its recording goes
+                c->offset = t.offset - (t.start - from);
+                c->length = t.length + (t.start - from);
+                c->start = from;
+                c->fadeIn = std::clamp<int64_t> (b - from, 0, c->length / 2);
+                c->fadeInCurve = std::clamp (curve, 0, Take::kCurves - 1);
+            }
+            else
+            {
+                const int64_t spare = t.fileLength - (t.offset + t.length);
+                const int64_t to = std::min (b, t.end() + std::max<int64_t> (0, spare));
+                c->length = to - t.start;
+                c->fadeOut = std::clamp<int64_t> (to - a, 0, c->length / 2);
+                c->fadeOutCurve = std::clamp (curve, 0, Take::kCurves - 1);
+            }
+            now[&t] = c.get();
+            replaceTake (tr, &t, { c });
+            ++made;
+        }
+        return made;
+    }
+
+    // Joins everything on a track into one take (Umberto, December 26: once the punches are clean, one piece): the
+    // takes are played as the reel plays them, fades and crossfades and clip gain included, into a new WAV beside them
+    // (32-bit float), which then stands alone on the track. The recordings stay in the folder, so Ctrl Z brings the
+    // separate takes back. Returns the new take, or null if there was nothing to join.
+    TakePtr consolidate (TapeTrack& tr)
+    {
+        const auto list = tr.takes;
+        int64_t s0 = std::numeric_limits<int64_t>::max(), s1 = 0;
+        bool stereo = false;
+        std::vector<std::pair<std::shared_ptr<Take>, std::unique_ptr<juce::AudioFormatReader>>> src;
+        juce::WavAudioFormat wav;
+        for (auto& t : list->takes)
+        {
+            if (t->muted.load() || t->length <= 0) continue;
+            std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (t->file.createInputStream().release(), true));
+            if (rd == nullptr) continue;
+            stereo = stereo || rd->numChannels > 1;
+            s0 = std::min (s0, t->start); s1 = std::max (s1, t->end());
+            src.push_back ({ t, std::move (rd) });
+        }
+        if (src.size() < 2 || s1 <= s0) return nullptr;
+        const double sr = transport.sampleRate.load();
+        const auto dir = src.front().first->file.getParentDirectory();
+        const auto out = dir.getNonexistentChildFile (src.front().first->file.getFileNameWithoutExtension() + " joined", ".wav", true);
+        {
+            auto os = std::make_unique<juce::FileOutputStream> (out);
+            if (! os->openedOk()) return nullptr;
+            std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (os.get(), sr, stereo ? 2u : 1u, 32, {}, 0));
+            if (w == nullptr) return nullptr;
+            os.release();
+            constexpr int N = 16384;
+            juce::AudioBuffer<float> mix (2, N), in (2, N);
+            for (int64_t p = s0; p < s1; p += N)
+            {
+                const int n = (int) std::min<int64_t> (N, s1 - p);
+                mix.clear();
+                for (auto& [t, rd] : src)   // oldest first: later takes over earlier ones, inside a fade crossfading
+                {
+                    const int64_t a = std::max (p, t->start), b = std::min (p + n, t->end());
+                    if (b <= a) continue;
+                    const int count = (int) (b - a);
+                    in.clear();
+                    rd->read (&in, 0, count, t->offset + (a - t->start), true, true);
+                    if (rd->numChannels < 2) in.copyFrom (1, 0, in, 0, 0, count);
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        float* o = mix.getWritePointer (c, (int) (a - p));
+                        const float* x = in.getReadPointer (c);
+                        for (int i = 0; i < count; ++i)
+                        {
+                            const float g = t->fadingOver (a + i, a + i + 1) ? t->gainAt (a + i) : 1.0f;
+                            o[i] = o[i] * (1.0f - g) + x[i] * g * t->gain;
+                        }
+                    }
+                }
+                w->writeFromAudioSampleBuffer (mix, 0, n);
+            }
+        }
+        auto one = restoreTake (out, s0, 0, s1 - s0, 0, 0, false);
+        if (one == nullptr) return nullptr;
+        auto fresh = std::make_shared<TakeList>();
+        for (auto& t : list->takes) if (t->muted.load()) fresh->takes.push_back (t);   // muted ones stay, still muted
+        fresh->takes.push_back (one);
+        tr.publish (fresh);
+        return one;
     }
 
     // the furthest point anything is recorded to, in samples

@@ -123,6 +123,7 @@ set(MDAW_APP_SOURCES
     Source/app/StripView.h
     Source/app/KnobArt.h
     Source/app/ReelView.h
+    Source/app/CrossfadeEditor.h
     Source/app/WaveEditor.h
     Source/app/Session.h
     Source/app/PortablePath.h

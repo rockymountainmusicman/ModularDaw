@@ -2628,6 +2628,7 @@ private:
         reelView->reel().onImportAudio = [this] (const juce::StringArray& f, int lane, int64_t at) { importAudio (f, lane, at); };
         reelView->reel().onImportMidi = [this] (const juce::StringArray& f, double beat) { importMidi (f, beat); };
         reelView->reel().onImportAudioAt = [this] (int lane, int64_t at) { chooseAudioToImport (lane, at); };
+        reelView->reel().onNote = [this] (const juce::String& n) { flash (n); };
         // a track dragged by its name in the reel: the track and its channel move together (Ctrl Z puts it back)
         reelView->reel().onMoveLane = [this] (bool midi, int from, int to)
         {
@@ -3338,9 +3339,20 @@ private:
     }
 
     // punch needs its points: without them it opens the reel to set them
+    std::pair<int64_t, int64_t> areaAtPunch { -1, -1 };
     void setPunch (bool on)
     {
         auto& t = console.deck.transport;
+        // the yellow render bar sets the punch area too (Umberto, December 26): drag it over the bad spot, park the
+        // cursor before it and roll. It is taken when Punch goes on, if there are no punch points yet or the render
+        // bar has moved since the last time (so points fine-tuned on the red punch bar stay)
+        if (on && t.hasArea() && (! t.hasPunch() || std::pair { t.loopStart.load(), t.loopEnd.load() } != areaAtPunch))
+        {
+            t.punchIn = t.loopStart.load(); t.punchOut = t.loopEnd.load();
+            t.loopOn = false;   // the bar marks the punch: playback runs straight through it
+            flash ("Punch in and out over the render bar");
+        }
+        if (on && t.hasArea()) areaAtPunch = { t.loopStart.load(), t.loopEnd.load() };
         if (on && ! t.hasPunch())
         {
             t.punchOn = false;
