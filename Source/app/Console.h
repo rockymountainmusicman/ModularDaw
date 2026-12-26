@@ -14,6 +14,8 @@
 #include "engine/Patchbay.h"
 #include "engine/ConsoleModules.h"
 #include "engine/GraphiteE.h"
+#include "engine/U47Amp.h"
+#include "engine/RadioAmp.h"
 #include "engine/RidgeBusComp.h"
 #include "engine/DiodeBusComp.h"
 #include "engine/FetBusComp.h"
@@ -207,6 +209,75 @@ struct Console
     // Bookends (engine/Bookends.h): the booster at every track's input and the Fetzer Valve after the master fader, on
     // one switch (Modular DAW's trial, December 26; off unless switched on, and saved with the session)
     std::atomic<bool> bookends { false };
+    // Push (Bookends.h): one master amount that drives every track's booster and the Fetzer harder, the loudness held
+    // even, like a console's heat (dB, 0 = as before; saved with the session)
+    std::atomic<float> bookendsPush { 0.0f };
+    // where the booster sits: 0 at every track's input (the Fetzer after the master fader), 1 both together after the
+    // master fader (the test Umberto asked for, December 26). Saved with the session.
+    std::atomic<int> bookendsWhere { 0 };
+    // after the Fetzer, in this order: the U47 microphone amplifier, then the Telefunken radio amplifier (Umberto: "I hear
+    // harmonics, in both of them, that I wish I could hear together"). Each has its own switch and drive knob (dB):
+    // U47 0 normal .. 12 hot, radio 0 .. 18 hot, in tenths of a dB. The radio also has an amount, 0 to 100%: how much of
+    // it sits under the U47 ("just a thin skin of what it does underneath the whole thing with the 47"); 100% is the plain
+    // series chain. They open where Umberto dialled them in on the knob page: U47 6.3 dB, radio 0.6 dB, amount 33%. Both off by default, so songs saved before sound the same. Saved with the session.
+    std::atomic<bool> u47On { false }, radioOn { false };
+    std::atomic<float> outputDrive { 6.3f }, radioDrive { 0.6f }, radioAmount { 0.33f };
+    static constexpr float kOutputDriveMax = 12.0f, kRadioDriveMax = 18.0f, kU47DriveStart = 6.3f, kRadioDriveStart = 0.6f, kRadioAmountStart = 0.33f;
+    struct OutputStage final : mdaw::Processor
+    {
+        const std::atomic<bool>* u47On = nullptr;
+        const std::atomic<bool>* radioOn = nullptr;
+        const std::atomic<float>* drive = nullptr;
+        const std::atomic<float>* radioDrive = nullptr;
+        const std::atomic<float>* radioAmount = nullptr;
+        mdaw::u47::Amp u47;
+        mdaw::radioamp::StereoRadioAmp radio;
+        void prepare (double r, int) override
+        {
+            rate = r; u47.prepare (rate); radio.prepare (rate); w = 0.0;
+            fade = 1.0 / (0.03 * rate); glide = 1.0 - std::exp (-1.0 / (0.01 * rate));
+        }
+        void process (const mdaw::StereoBuf* in, mdaw::StereoBuf* out, int n) override
+        {
+            if (out[0].l != in[0].l) std::copy (in[0].l, in[0].l + n, out[0].l);
+            if (out[0].r != in[0].r) std::copy (in[0].r, in[0].r + n, out[0].r);
+            u47.run (out[0].l, out[0].r, n, u47On != nullptr && u47On->load(), drive != nullptr ? (double) drive->load() : (double) kU47DriveStart);
+            const bool on = radioOn != nullptr && radioOn->load();
+            if (! on && w <= 0.0) return;   // off: a plain wire, no delay
+            const double driveDb = radioDrive != nullptr ? (double) radioDrive->load() : (double) kRadioDriveStart;
+            const double want = std::clamp (radioAmount != nullptr ? (double) radioAmount->load() : (double) kRadioAmountStart, 0.0, 1.0);
+            if (w <= 0.0) { radio.reset(); for (auto& d : line) d.fill (0.0f); at = 0; amount = want; }
+            // the radio runs on a copy of the U47's output and comes out 64 samples late, so the U47's own sound waits
+            // for it before the two are mixed: out = u + amount * (radio(u) - u)
+            for (int done = 0; done < n; done += kChunk)
+            {
+                const int m = std::min (kChunk, n - done);
+                float* ch[2] = { out[0].l + done, out[0].r + done };
+                for (int c = 0; c < 2; ++c) std::copy (ch[c], ch[c] + m, wet[c].data());
+                radio.run (wet[0].data(), wet[1].data(), m, true, driveDb);
+                for (int i = 0; i < m; ++i)
+                {
+                    w = on ? std::min (1.0, w + fade) : std::max (0.0, w - fade);
+                    amount += (want - amount) * glide;
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        const float now = ch[c][i], late = line[c][(size_t) at];
+                        line[c][(size_t) at] = now;
+                        const double mixed = late + amount * (wet[c][(size_t) i] - late);
+                        ch[c][i] = (float) (now + (mixed - now) * w);
+                    }
+                    at = (at + 1) % kLate;
+                }
+            }
+        }
+        static constexpr int kLate = mdaw::radioamp::StereoRadioAmp::latency, kChunk = 512;
+        std::array<std::array<float, (size_t) kLate>, 2> line {};
+        std::array<std::array<float, (size_t) kChunk>, 2> wet {};
+        double rate = 48000.0, w = 0.0, fade = 0.001, glide = 0.002, amount = 0.3;
+        int at = 0;
+    };
+    std::shared_ptr<OutputStage> outputStageDsp = std::make_shared<OutputStage>();
+    int outputStageNode = -1;
     std::shared_ptr<mdaw::bookends::MasterFetzer> fetzer = std::make_shared<mdaw::bookends::MasterFetzer>();
     int fetzerNode = -1;
     int mixdownNode = -1;
@@ -250,10 +321,13 @@ struct Console
         g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
         safetyNode = engine.add (safety, "Safety limiter");
         mixdownNode = engine.add (mixdown, "Mixdown tape");
-        fetzer->on = &bookends;
+        fetzer->on = &bookends; fetzer->pushDb = &bookendsPush; fetzer->where = &bookendsWhere;
         fetzerNode = engine.add (fetzer, "Fetzer");
         g.connect ({ { masterNode, 0 }, { fetzerNode, 0 } });
-        g.connect ({ { fetzerNode, 0 }, { mixdownNode, 0 } });
+        outputStageDsp->u47On = &u47On; outputStageDsp->radioOn = &radioOn; outputStageDsp->drive = &outputDrive; outputStageDsp->radioDrive = &radioDrive; outputStageDsp->radioAmount = &radioAmount;
+        outputStageNode = engine.add (outputStageDsp, "Output stage");
+        g.connect ({ { fetzerNode, 0 }, { outputStageNode, 0 } });
+        g.connect ({ { outputStageNode, 0 }, { mixdownNode, 0 } });
         g.connect ({ { mixdownNode, 0 }, { safetyNode, 0 } });
         g.connect ({ { safetyNode, 0 }, { engine.outputNode(), 0 } });
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
@@ -376,7 +450,7 @@ struct Console
         for (int i = 0; i < count; ++i)
         {
             Channel ch;
-            ch.strip = std::make_shared<mdaw::GraphiteStrip>(); ch.strip->model = model; ch.strip->bookends = &bookends;
+            ch.strip = std::make_shared<mdaw::GraphiteStrip>(); ch.strip->model = model; ch.strip->bookends = &bookends; ch.strip->boost.pushDb = &bookendsPush; ch.strip->bookendsWhere = &bookendsWhere;
             ch.rack = std::make_shared<InsertRack>();
             ch.dsp = std::make_shared<mdaw::PlainChannel>();
             ch.tape = std::make_shared<TapeTrack> (deck.transport);
@@ -773,7 +847,7 @@ struct Console
         Instrument t;
         t.name = name.empty() ? "Inst " + std::to_string (instruments.size() + 1) : name;
         t.src = std::make_shared<InstrumentNode> (deck.transport);
-        t.strip = std::make_shared<mdaw::GraphiteStrip>(); t.strip->model = model; t.strip->bookends = &bookends;
+        t.strip = std::make_shared<mdaw::GraphiteStrip>(); t.strip->model = model; t.strip->bookends = &bookends; t.strip->boost.pushDb = &bookendsPush; t.strip->bookendsWhere = &bookendsWhere;
         t.rack = std::make_shared<InsertRack>();
         t.dsp = std::make_shared<mdaw::PlainChannel>();
         t.sends = std::make_shared<mdaw::SendNode>();

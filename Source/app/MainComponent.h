@@ -1025,6 +1025,49 @@ public:
                               "which works as its volume. Off, the mix is exactly as before. Saved with the song");
         bookendsB.onClick = [this] { setBookends (bookendsB.getToggleState()); };
         if (MDAW_EDITION == 1) mainPanel.addAndMakeVisible (bookendsB);
+        pushB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffb87333));
+        pushB.setTooltip ("Push: drives Bookends harder, on every track and after the master fader at once, and holds the loudness even, "
+                          "so only the colour grows. Click for the next step: 0, +6, +12, +18 dB, then back to 0. Saved with the song");
+        pushB.onClick = [this] { stepPush (1); };
+        if (MDAW_EDITION == 1) mainPanel.addAndMakeVisible (pushB);
+        auto setupStage = [this] (juce::TextButton& b, juce::Slider& k, bool radio)
+        {
+            b.setClickingTogglesState (true);
+            b.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff8a5a2b));
+            b.setTooltip (radio ? "Radio: the mix through a Telefunken radio's push-pull output stage, after the U47 (odd harmonics, a little sputter). "
+                                  "As loud out as in. Saved with the song"
+                                : "U47: the mix through a U47 microphone's amplifier, the VF14 tube and the BV8 transformer, after the Fetzer "
+                                  "(even harmonics). As loud out as in. Saved with the song");
+            b.onClick = [this, &b, radio] { setOutputStage (radio, b.getToggleState()); };
+            k.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            k.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            k.setLookAndFeel (&graphite::look());
+            k.getProperties().set ("knob", (int) knobart::eSeries);
+            const double top = radio ? Console::kRadioDriveMax : Console::kOutputDriveMax;
+            k.setRange (0.0, top, 0.1);
+            k.setDoubleClickReturnValue (true, radio ? Console::kRadioDriveStart : Console::kU47DriveStart);
+            k.setTooltip (radio ? "Radio drive: 0 normal, 12, 18 hot. The loudness stays even. Double-click for 0.6"
+                                : "U47 drive: 0 normal, 6, 12 hot. The loudness stays even. Double-click for 6.3");
+            k.onValueChange = [this, &k, radio] { (radio ? console.radioDrive : console.outputDrive) = (float) k.getValue(); };
+            k.textFromValueFunction = [top] (double v) { return v < 0.05 ? juce::String ("normal") : v > top - 0.05 ? juce::String ("hot") : "+" + juce::String (v, 1) + " dB"; };
+            k.setPopupDisplayEnabled (true, true, this);
+            if (MDAW_EDITION == 1) { mainPanel.addAndMakeVisible (b); mainPanel.addAndMakeVisible (k); }
+        };
+        setupStage (u47B, u47K, false);
+        setupStage (radioB, radioK, true);
+        radioAmtK.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        radioAmtK.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        radioAmtK.setLookAndFeel (&graphite::look());
+        radioAmtK.getProperties().set ("knob", (int) knobart::eSeries);
+        radioAmtK.setRange (0.0, 100.0, 1.0);
+        radioAmtK.setDoubleClickReturnValue (true, 100.0 * Console::kRadioAmountStart);
+        radioAmtK.setTooltip ("Radio amount: how much of the radio sits under the U47, from none to all of it. Double-click for 33%");
+        radioAmtK.onValueChange = [this] { console.radioAmount = (float) (radioAmtK.getValue() / 100.0); };
+        radioAmtK.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; };
+        radioAmtK.setPopupDisplayEnabled (true, true, this);
+        if (MDAW_EDITION == 1) mainPanel.addAndMakeVisible (radioAmtK);
+        showOutputStage();
+        showPush();
         setNotes (! notesOffFile().existsAsFile());
         layoutB.setTooltip ("Put the modules back in the default layout, or save the way they are now as your own and go back to it");
         layoutB.onClick = [this] { layoutMenu(); };
@@ -1153,6 +1196,7 @@ public:
         }
         if (inUsePtr() == this) inUsePtr() = nullptr;
         masterFader.setLookAndFeel (nullptr);
+        u47K.setLookAndFeel (nullptr); radioK.setLookAndFeel (nullptr); radioAmtK.setLookAndFeel (nullptr);
         history.onRestored = nullptr;
         loupe.setPower (0);
         masterInsert.reset();   // its editor goes before the plugins do
@@ -1448,6 +1492,9 @@ private:
         if (MDAW_EDITION == 1)
             transport.addItem ("Bookends  (the booster on every track, the Fetzer after the master fader)", true, console.bookends.load(),
                                [this] { setBookends (! console.bookends.load()); });
+        if (MDAW_EDITION == 1)
+            transport.addItem ("Bookends together on the main output  (the booster with the Fetzer, after the master fader, instead of on every track)",
+                               true, console.bookendsWhere.load() == 1, [this] { setBookendsTogether (console.bookendsWhere.load() != 1); });
         transport.addItem ("Return on Stop  (to zero; when punching in, to where the tape started rolling)", true, autoReturn, [this] { setAutoReturn (! autoReturn); });
         transport.addItem ("Loop on or off", press (loopB));
         transport.addItem ("Click on or off", press (clickB));
@@ -2418,7 +2465,24 @@ private:
         safetyLamp->setBounds (masterArea.removeFromBottom (20));
         masterArea.removeFromBottom (3);
         mixTapeB.setBounds (masterArea.removeFromBottom (20));
-        if (bookendsB.isVisible()) { masterArea.removeFromBottom (3); bookendsB.setBounds (masterArea.removeFromBottom (20)); }   // just after the fader, like the Fetzer
+        if (u47B.isVisible())   // the output stages, after the Fetzer, in signal order top to bottom (U47, then radio)
+            for (auto p : { std::pair<juce::TextButton*, juce::Slider*> { &radioB, &radioK }, std::pair<juce::TextButton*, juce::Slider*> { &u47B, &u47K } })
+            {
+                masterArea.removeFromBottom (2);
+                auto row = masterArea.removeFromBottom (26);
+                p.second->setBounds (row.removeFromRight (26));
+                row.removeFromRight (2);
+                if (p.second == &radioK) { radioAmtK.setBounds (row.removeFromRight (26)); row.removeFromRight (2); }
+                p.first->setBounds (row.withSizeKeepingCentre (row.getWidth(), 20));
+            }
+        if (bookendsB.isVisible())   // just after the fader, like the Fetzer, with its Push beside it
+        {
+            masterArea.removeFromBottom (3);
+            auto row = masterArea.removeFromBottom (20);
+            pushB.setBounds (row.removeFromRight (row.getWidth() * 2 / 5));
+            row.removeFromRight (2);
+            bookendsB.setBounds (row);
+        }
         masterArea.removeFromBottom (4);
         masterFader.setBounds (masterArea);
         mainPanel.repaint();
@@ -4623,6 +4687,7 @@ private:
     void structureChanged()
     {
         bookendsB.setToggleState (console.bookends.load(), juce::dontSendNotification);   // a session opened with them on, or a new one
+        showPush(); showBookendsTip(); showOutputStage();
         console.ensureWorkshops();   // The Workshop waits in every empty slot one
         rackB.setVisible (! console.outboard.empty() || rackModule.shown);   // the retired rack, for sessions that use it
         console.applyKeys();   // keys (sidechains) a paste or a new bus brought in
@@ -5005,7 +5070,61 @@ private:
     // whole-window zoom, 70% to 200%, remembered between runs
     float zoom = 1.0f;
     juce::TextButton zoomOut { "A-" }, zoomIn { "A+" }, loupeB { "Loupe" }, layoutB { "Layout" };
-    juce::TextButton notesB { "Notes" }, menuB { "Menu" }, bookendsB { "BOOKENDS" };
+    juce::TextButton notesB { "Notes" }, menuB { "Menu" }, bookendsB { "BOOKENDS" }, pushB { "PUSH" }, u47B { "U47" }, radioB { "RADIO" };
+    juce::Slider u47K, radioK, radioAmtK;
+
+    // Bookends Push: the next step of how much harder both stages are driven
+    void stepPush (int dir)
+    {
+        if (MDAW_EDITION != 1) return;
+        const auto& st = mdaw::bookends::kPushSteps;
+        const int count = (int) std::size (st);
+        int at = 0;
+        for (int i = 0; i < count; ++i) if (std::abs (st[i] - console.bookendsPush.load()) < 0.5f) at = i;
+        at = (at + dir + count) % count;
+        console.bookendsPush = st[at];
+        if (at > 0 && ! console.bookends.load()) setBookends (true);   // pushing them means hearing them
+        showPush();
+        flash (at == 0 ? juce::String ("Push 0: Bookends as they were")
+                       : "Push +" + juce::String ((int) st[at]) + " dB: Bookends driven harder on every track and after the master fader, the loudness held even");
+    }
+    void setBookendsTogether (bool together)
+    {
+        if (MDAW_EDITION != 1) return;
+        console.bookendsWhere = together ? 1 : 0;
+        if (together && ! console.bookends.load()) setBookends (true);
+        showBookendsTip();
+        flash (together ? juce::String ("Bookends together: the booster and the Fetzer both after the master fader, none on the tracks")
+                        : juce::String ("Bookends split: the booster at every track's input, the Fetzer after the master fader"));
+    }
+    void showBookendsTip()
+    {
+        bookendsB.setButtonText (console.bookendsWhere.load() == 1 ? "BOOKENDS (OUT)" : "BOOKENDS");
+    }
+    void setOutputStage (bool radio, bool on)
+    {
+        if (MDAW_EDITION != 1) return;
+        (radio ? console.radioOn : console.u47On) = on;
+        showOutputStage();
+        flash (radio ? (on ? juce::String ("Radio on: the mix through a Telefunken radio's amplifier, after the U47 stage, as loud out as in")
+                           : juce::String ("Radio off"))
+                     : (on ? juce::String ("U47 on: the mix through a U47's tube and transformer, after the Fetzer, as loud out as in")
+                           : juce::String ("U47 off")));
+    }
+    void showOutputStage()
+    {
+        u47B.setToggleState (console.u47On.load(), juce::dontSendNotification);
+        radioB.setToggleState (console.radioOn.load(), juce::dontSendNotification);
+        u47K.setValue (console.outputDrive.load(), juce::dontSendNotification);
+        radioK.setValue (console.radioDrive.load(), juce::dontSendNotification);
+        radioAmtK.setValue (100.0 * console.radioAmount.load(), juce::dontSendNotification);
+    }
+    void showPush()
+    {
+        const float p = console.bookendsPush.load();
+        pushB.setButtonText (p > 0.0f ? "+" + juce::String ((int) p) : juce::String ("PUSH"));
+        pushB.setToggleState (p > 0.0f, juce::dontSendNotification);
+    }
 
     // Bookends on or off (Bookends.h): the booster at every track's input and the Fetzer after the master fader
     void setBookends (bool on)

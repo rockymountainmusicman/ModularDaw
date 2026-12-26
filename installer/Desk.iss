@@ -7,7 +7,7 @@
 ; Any project opens on any desk: in a desk's own program it opens on that desk.
 
 #ifndef MyVersion
-  #define MyVersion "0.4.1"
+  #define MyVersion "0.4.2"
 #endif
 #ifndef MyApp
   #define MyApp "Ridgeline 16"

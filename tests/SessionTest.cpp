@@ -1523,6 +1523,146 @@ static void bookendsStages (const juce::File& dir)
         Console d; juce::StringArray w;
         CHECK (session::load (d, host, f, err, w) && d.bookends.load(), "Bookends are saved with the song");
         CHECK (d.sections[0].channels[0].strip->bookends == &d.bookends && d.instruments.empty(), "every track's strip follows the switch");
+        CHECK (d.bookendsPush.load() == 0.0f && d.sections[0].channels[0].strip->boost.pushDb == &d.bookendsPush, "no Push unless saved");
+        c.bookendsPush = 12.0f;
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+        Console e;
+        CHECK (session::load (e, host, f, err, w) && e.bookendsPush.load() == 12.0f, "Push is saved with the song");
+        c.bookendsWhere = 1;
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+        Console t;
+        CHECK (session::load (t, host, f, err, w) && t.bookendsWhere.load() == 1 && t.fetzer->where == &t.bookendsWhere
+               && t.sections[0].channels[0].strip->bookendsWhere == &t.bookendsWhere, "Bookends together is saved with the song");
+        CHECK (! t.u47On.load() && ! t.radioOn.load() && t.radioDrive.load() == Console::kRadioDriveStart && t.outputDrive.load() == Console::kU47DriveStart && t.radioAmount.load() == Console::kRadioAmountStart, "no output stage unless saved; the knobs start where they should");
+        c.u47On = true; c.radioOn = true; c.outputDrive = 6.0f; c.radioDrive = 15.0f; c.radioAmount = 0.55f;
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+        Console o;
+        CHECK (session::load (o, host, f, err, w) && o.u47On.load() && o.radioOn.load() && o.outputDrive.load() == 6.0f && o.radioDrive.load() == 15.0f && o.radioAmount.load() == 0.55f,
+               "the output stage and its knobs are saved with the song");
+        {   // off, the output stage is a plain wire; U47 and the radio change the sound but not the loudness
+            Console::OutputStage st; std::atomic<bool> u { false }, ra { false }; std::atomic<float> d0 { Console::kU47DriveStart }, d12 { Console::kRadioDriveStart };
+            st.u47On = &u; st.radioOn = &ra; st.drive = &d0; st.radioDrive = &d12; st.prepare (48000.0, 256);
+            std::vector<float> l (256), r (256), ol (256), orr (256);
+            double eIn = 0, eOut = 0, maxOff = 0;
+            for (int bl = 0; bl < 600; ++bl)
+            {
+                if (bl == 100) u = true;
+                if (bl == 350) ra = true;   // both together
+                for (int i = 0; i < 256; ++i) l[i] = r[i] = 0.2f * (float) std::sin (2.0 * 3.14159265358979 * 330.0 * (bl * 256 + i) / 48000.0);
+                mdaw::StereoBuf in { l.data(), r.data() }, out { ol.data(), orr.data() };
+                st.process (&in, &out, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    if (bl < 100) maxOff = std::max (maxOff, (double) std::abs (ol[i] - l[i]));
+                    if (bl > 500) { eIn += l[i] * l[i]; eOut += ol[i] * ol[i]; }
+                }
+            }
+            CHECK (maxOff == 0.0, "output stage off is a plain wire");
+            CHECK (std::abs (10.0 * std::log10 (eOut / eIn)) < 1.0, "U47 and radio together keep the loudness (%+.2f dB)", 10.0 * std::log10 (eOut / eIn));
+        }
+        {   // the radio at amount 0 is the sound it was given, only 64 samples late; at 100% the plain radio
+            for (float amt : { 0.0f, 1.0f })
+            {
+                Console::OutputStage st, ref; std::atomic<bool> u { false }, ra { true }; std::atomic<float> d0 { 0.0f }, d3 { 3.0f }, a { amt };
+                st.u47On = &u; st.radioOn = &ra; st.drive = &d0; st.radioDrive = &d3; st.radioAmount = &a; st.prepare (48000.0, 256);
+                mdaw::radioamp::StereoRadioAmp plain; plain.prepare (48000.0);
+                std::vector<float> l (256), r (256), ol (256), orr (256), pl (256), pr (256), hist;
+                double worst = 0;
+                for (int bl = 0; bl < 100; ++bl)
+                {
+                    for (int i = 0; i < 256; ++i) { l[i] = r[i] = 0.3f * (float) std::sin (2.0 * 3.14159265358979 * 220.0 * (bl * 256 + i) / 48000.0); hist.push_back (l[i]); }
+                    pl = l; pr = r; plain.run (pl.data(), pr.data(), 256, true, 3.0);
+                    mdaw::StereoBuf in { l.data(), r.data() }, out { ol.data(), orr.data() };
+                    st.process (&in, &out, 256);
+                    if (bl > 20)
+                        for (int i = 0; i < 256; ++i)
+                        {
+                            const size_t k = (size_t) (bl * 256 + i);
+                            const double want = amt == 0.0f ? (double) hist[k - (size_t) mdaw::radioamp::StereoRadioAmp::latency] : (double) pl[i];
+                            worst = std::max (worst, std::abs (ol[i] - want));
+                        }
+                }
+                CHECK (worst < 1.0e-5, "radio amount %.0f%% is %s (off by %.2g)", 100.0 * amt, amt == 0.0f ? "the dry sound, lined up" : "the plain radio", worst);
+            }
+        }
+    }
+    // Push: 0 dB is exactly what Bookends did before; pushed, the loudness stays even while the colour grows
+    for (float amp : { 0.1f, 0.4f })
+    {
+        auto runAt = [&] (const std::atomic<float>* push, std::vector<float>& outB, std::vector<float>& outF)
+        {
+            std::atomic<bool> on { true };
+            mdaw::bookends::TrackBoost tb; tb.pushDb = push; tb.prepare (48000.0);
+            mdaw::bookends::MasterFetzer mf; mf.on = &on; mf.pushDb = push; mf.prepare (48000.0, N);
+            std::vector<float> l (N), r (N), ml (N), mr (N);
+            outB.clear(); outF.clear();
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < N; ++i) l[i] = r[i] = sine (b * N + i, amp) + 0.5f * sine (b * N + i + 37, amp * 0.6f);
+                const std::vector<float> dry (l);
+                tb.run (l.data(), r.data(), N, true);
+                mdaw::StereoBuf in { const_cast<float*> (dry.data()), const_cast<float*> (dry.data()) }, out { ml.data(), mr.data() };
+                mf.process (&in, &out, N);
+                outB.insert (outB.end(), l.begin(), l.end()); outF.insert (outF.end(), ml.begin(), ml.end());
+            }
+        };
+        std::vector<float> b0, f0, bz, fz, b12, f12;
+        runAt (nullptr, b0, f0);
+        const std::atomic<float> zero { 0.0f }, twelve { 12.0f };
+        runAt (&zero, bz, fz);
+        runAt (&twelve, b12, f12);
+        CHECK (b0 == bz && f0 == fz, "Push 0 is exactly Bookends as before");
+        {   // switching on mid-tone does not click: no step bigger than the tone's own (plus a little)
+            std::atomic<bool> on { false };
+            mdaw::bookends::TrackBoost tb; tb.prepare (48000.0);
+            mdaw::bookends::MasterFetzer mf; mf.on = &on; mf.prepare (48000.0, N);
+            std::vector<float> l (N), r (N), ml (N), mr (N);
+            float lastB = 0, lastF = 0, stepB = 0, stepF = 0, stepIn = 0, lastIn = 0;
+            for (int bl = 0; bl < 100; ++bl)
+            {
+                if (bl == 37) on = true;
+                for (int i = 0; i < N; ++i) l[i] = r[i] = sine (bl * N + i + 101, amp);
+                const std::vector<float> dry (l);
+                tb.run (l.data(), r.data(), N, on.load());
+                mdaw::StereoBuf in { const_cast<float*> (dry.data()), const_cast<float*> (dry.data()) }, out { ml.data(), mr.data() };
+                mf.process (&in, &out, N);
+                for (int i = 0; i < N; ++i)
+                {
+                    if (bl > 0) { stepB = std::max (stepB, std::abs (l[i] - lastB)); stepF = std::max (stepF, std::abs (ml[i] - lastF)); stepIn = std::max (stepIn, std::abs (dry[i] - lastIn)); }
+                    lastB = l[i]; lastF = ml[i]; lastIn = dry[i];
+                }
+            }
+            CHECK (stepB < stepIn * 1.5f && stepF < stepIn * 1.5f, "switching Bookends on does not click at %g: steps %g and %g against the tone's %g", amp, stepB, stepF, stepIn);
+        }
+        {   // the pair together on the output: the booster, then the Fetzer; loudness kept
+            std::atomic<bool> on { true }; std::atomic<int> where { 1 };
+            mdaw::bookends::MasterFetzer mf; mf.on = &on; mf.pushDb = &twelve; mf.where = &where; mf.prepare (48000.0, N);
+            std::vector<float> l (N), ml (N), mr (N); double eIn = 0, eOut = 0, dif = 0;
+            for (int bl = 0; bl < blocks; ++bl)
+            {
+                for (int i = 0; i < N; ++i) l[i] = sine (bl * N + i, amp) + 0.5f * sine (bl * N + i + 37, amp * 0.6f);
+                mdaw::StereoBuf in { l.data(), l.data() }, out { ml.data(), mr.data() };
+                mf.process (&in, &out, N);
+                if (bl >= 200) for (int i = 0; i < N; ++i)
+                {
+                    const size_t k = (size_t) bl * N + i;
+                    eIn += f12[k] * f12[k]; eOut += ml[i] * ml[i]; dif += (ml[i] - f12[k]) * (ml[i] - f12[k]);
+                }
+            }
+            const double lv = 10.0 * std::log10 (eOut / eIn);
+            CHECK (std::abs (lv) < 0.5 && dif > 0.0, "the pair together keeps the loudness at %g (%+.2f dB) and adds the booster", amp, lv);
+        }
+        double e0 = 0, e12b = 0, e12f = 0, dB = 0, dF = 0;
+        for (size_t i = (size_t) N * 200; i < b0.size(); ++i)
+        {
+            e0 += b0[i] * b0[i]; e12b += b12[i] * b12[i]; e12f += f12[i] * f12[i];
+            dB += (b12[i] - b0[i]) * (b12[i] - b0[i]); dF += (f12[i] - f0[i]) * (f12[i] - f0[i]);
+        }
+        double eF0 = 0; for (size_t i = (size_t) N * 200; i < f0.size(); ++i) eF0 += f0[i] * f0[i];
+        const double lvB = 10.0 * std::log10 (e12b / e0), lvF = 10.0 * std::log10 (e12f / eF0);
+        CHECK (std::abs (lvB) < 0.5 && std::abs (lvF) < 0.5, "Push +12 keeps the loudness at %g: booster %+.2f dB, Fetzer %+.2f dB", amp, lvB, lvF);
+        std::printf ("bookends push +12 at %.2f: level booster %+.2f dB, Fetzer %+.2f dB; change booster %.1f dB, Fetzer %.1f dB under the sound\n",
+                     amp, lvB, lvF, 10.0 * std::log10 (dB / e0), 10.0 * std::log10 (dF / eF0));
     }
 }
 

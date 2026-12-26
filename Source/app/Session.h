@@ -146,6 +146,13 @@ namespace session
             root.setAttribute ("position", juce::String (c.deck.transport.position.load()));
             root.setAttribute ("reel", portable::stored (c.deck.reelFolder(), dir));
             if (c.bookends.load()) root.setAttribute ("bookends", true);
+            if (c.bookendsPush.load() > 0.0f) root.setAttribute ("bookendsPush", (double) c.bookendsPush.load());
+            if (c.bookendsWhere.load() != 0) root.setAttribute ("bookendsWhere", c.bookendsWhere.load());
+            if (c.u47On.load()) root.setAttribute ("u47", true);
+            if (c.radioOn.load()) root.setAttribute ("radio", true);
+            if (c.outputDrive.load() != Console::kU47DriveStart) root.setAttribute ("outputDrive", (double) c.outputDrive.load());
+            if (c.radioDrive.load() != Console::kRadioDriveStart) root.setAttribute ("radioDrive", (double) c.radioDrive.load());
+            if (c.radioAmount.load() != Console::kRadioAmountStart) root.setAttribute ("radioAmount", (double) c.radioAmount.load());
             root.setAttribute ("loopStart", juce::String (c.deck.transport.loopStart.load()));
             root.setAttribute ("loopEnd", juce::String (c.deck.transport.loopEnd.load()));
             root.setAttribute ("loopOn", c.deck.transport.loopOn.load());
@@ -464,7 +471,17 @@ namespace session
             if (live != nullptr) { c.commit(); c.deck.waitForAudio(); }   // the old racks are off the audio thread before their units move
         }
         HostPlayHead::get().bpm = root.getDoubleAttribute ("bpm", 120.0);
-        if (live == nullptr) c.bookends = MDAW_EDITION == 1 && root.getBoolAttribute ("bookends", false);   // a song saved before has none: off
+        if (live == nullptr)
+        {
+            c.bookends = MDAW_EDITION == 1 && root.getBoolAttribute ("bookends", false);   // a song saved before has none: off
+            c.bookendsPush = MDAW_EDITION == 1 ? juce::jlimit (0.0f, mdaw::bookends::kMaxPush, (float) root.getDoubleAttribute ("bookendsPush", 0.0)) : 0.0f;
+            c.bookendsWhere = MDAW_EDITION == 1 ? juce::jlimit (0, 1, root.getIntAttribute ("bookendsWhere", 0)) : 0;
+            c.u47On = MDAW_EDITION == 1 && root.getBoolAttribute ("u47", false);
+            c.radioOn = MDAW_EDITION == 1 && root.getBoolAttribute ("radio", false);
+            c.outputDrive = juce::jlimit (0.0f, Console::kOutputDriveMax, (float) root.getDoubleAttribute ("outputDrive", Console::kU47DriveStart));
+            c.radioDrive = juce::jlimit (0.0f, Console::kRadioDriveMax, (float) root.getDoubleAttribute ("radioDrive", Console::kRadioDriveStart));
+            c.radioAmount = juce::jlimit (0.0f, 1.0f, (float) root.getDoubleAttribute ("radioAmount", Console::kRadioAmountStart));
+        }
         c.deck.transport.machine = juce::jlimit (0, (int) tape::models().size() - 1, root.getIntAttribute ("tapeMachine", 0));
         c.setModel (root.getIntAttribute ("console", Console::kDefaultModel));
         c.panLaw = juce::jlimit (0, mdaw::PlainChannel::kPanLaws - 1, root.getIntAttribute ("panLaw", 0));

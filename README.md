@@ -955,6 +955,23 @@ MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit ye
   the mix is exactly as before, so songs saved earlier sound the same; the switch is saved with the song. Both stages
   leave about one sample of delay, the same on every track. A silent track skips the booster, and a busy one costs
   about half a percent of one core. Version 0.4.1.
+- **Bookends Push** (the PUSH key beside BOOKENDS; December 26): one master amount, 0, +6, +12 or +18 dB, that drives
+  every track's booster and the Fetzer harder at once, takes the same amount off again after each, and holds each
+  stage as loud out as in with a slow loudness match, so only the colour grows. On a full mix the added colour sits
+  about 41 dB under the music at +6, 29 dB at +12 and 15 dB at +18 (at 0 it is what Bookends did before). Pushing
+  turns Bookends on. Saved with the song; songs saved before open at 0.
+- **Bookends together on the main output** (Transport menu; the key then reads BOOKENDS (OUT)): the booster leaves the
+  tracks and sits right in front of the Fetzer after the master fader, so the whole pair colours the finished mix as
+  one stage, Push included. The split wiring stays the default, and songs saved before keep it.
+- **Output stages** (the U47 and RADIO keys under BOOKENDS, each with its own knob; December 26): after the Fetzer and
+  before the mixdown tape, in this order: U47 (the microphone's VF14 tube into its BV8 transformer, engine/U47Amp.h;
+  knob 0 normal to +12 hot, starting at +6.3), then Radio (a Telefunken radio's push-pull output stage,
+  engine/RadioAmp.h; drive 0 to +18 hot, starting at +0.6, and an amount knob, 0 to 100% in 1% steps, starting at 33%, for how much
+  of the radio sits under the U47; 100% is the plain chain). The drive knobs move in tenths of a dB. They open
+  where they were dialled in by ear. Either or both can be on; both hold the loudness even and fade in and
+  out. Off by default and saved with the song; bounces go through them. Also fixed: a click the moment Bookends
+  switched on.
+  Version 0.4.2.
 
 - **Move tracks in the reel:** click a track's name and the whole track lights up; drag it up or down to move it.
   Its channel strip, takes, plugins, sends and cords go with it, and Ctrl Z puts it back.

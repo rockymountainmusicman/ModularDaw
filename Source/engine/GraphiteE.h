@@ -263,6 +263,7 @@ namespace mdaw
 
         // Bookends (Bookends.h): the console points a track's strip at the switch; buses leave it null
         const std::atomic<bool>* bookends = nullptr;
+        const std::atomic<int>* bookendsWhere = nullptr;   // 1: both stages sit on the main output instead, none here
         bookends::TrackBoost boost;
 
         void process (const StereoBuf* in, StereoBuf* out, int n) override
@@ -275,7 +276,7 @@ namespace mdaw
             {
                 if (l != in[0].l) std::copy (in[0].l, in[0].l + n, l);
                 if (r != in[0].r) std::copy (in[0].r, in[0].r + n, r);
-                boost.run (l, r, n, bookends->load());
+                boost.run (l, r, n, bookends->load() && (bookendsWhere == nullptr || bookendsWhere->load() == 0));
                 for (int i = 0; i < n; ++i)
                 {
                     const float g = inGain + (tIn - inGain) * (float) (i + 1) / (float) n;
