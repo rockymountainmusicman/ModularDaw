@@ -164,6 +164,17 @@ namespace tape
             }
         }
 
+        // back to silence, as a fresh reel: the delay line, the filters, the hiss and the wow and flutter start again
+        // (audio thread; no allocation)
+        void reset()
+        {
+            line.fill (0.0f); w = 0;
+            for (auto* b : { &bump, &top, &low, &dip, &emph, &deEmph }) b->reset();
+            dc = hissLp = 0; seed = 12345u; wowPhase = flutPhase = 0;
+            gain = 0; glide = 0; wander = wanderStep = 0;
+            current = -1;   // setup() again at the next block (it also resets the tape curve)
+        }
+
         // what the delay line adds, so the console can keep the tape in time (samples)
         static int latency (double sr) { return (int) (kBaseMs * 0.001 * sr); }
 

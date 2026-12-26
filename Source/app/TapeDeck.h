@@ -178,6 +178,11 @@ public:
         const int st = transport.state.load();
         const int64_t pos = transport.position.load();
         const bool arm = armed.load();
+        // the tape starts from silence each time it rolls: the machine's delay line and filters would otherwise still
+        // hold the last moment of the previous playback and play it out as a click (Umberto, December 26: clicks at the
+        // beginning of bounces, and of playback)
+        if (st != Transport::stopped && ! rolling) { colour.reset(); colourR.reset(); }
+        rolling = st != Transport::stopped;
 
         if (st == Transport::recording && arm)
         {
@@ -303,6 +308,7 @@ private:
     std::array<float, mdaw::kMaxBlock> scratch {}, scratchR {};
     std::array<uint8_t, mdaw::kMaxBlock> onTape {};   // where a take is under the head (hiss only there)
     tape::Colour colour, colourR;   // R: for stereo takes
+    bool rolling = false;           // audio thread: the transport was moving at the last block
     Snapshot* active = nullptr;                      // audio thread
     std::atomic<Snapshot*> pending { nullptr }, retired { nullptr };
     bool waiting = false;

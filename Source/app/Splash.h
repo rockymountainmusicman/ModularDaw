@@ -22,6 +22,14 @@ public:
         }
         setSize (760, 480);
         addToDesktop (juce::ComponentPeer::windowIsTemporary);
+       #if JUCE_WINDOWS
+        // On Windows the picture didn't draw at all (only the text, on the dark panel: Umberto, December 26), with
+        // JUCE's Direct2D renderer on a window painted before the app's message loop runs. The splash paints with the
+        // software renderer instead, which draws pictures the same on every graphics card. (MDAW_SPLASH_D2D=1 keeps
+        // Direct2D, for comparing.)
+        if (auto* peer = getPeer(); peer != nullptr && juce::SystemStats::getEnvironmentVariable ("MDAW_SPLASH_D2D", {}) != "1")
+            peer->setCurrentRenderingEngine (0);
+       #endif
         centreWithSize (getWidth(), getHeight());
         setAlwaysOnTop (true);
         setVisible (true);
@@ -53,7 +61,7 @@ public:
         if (auto* peer = getPeer()) peer->performAnyPendingRepaintsNow();
     }
     // the console is built: the splash's few seconds start now (it stays up for as long as the building takes)
-    void ready() { isReady = true; }
+    void ready() { isReady = true; repaint(); }
 
     void mouseDown (const juce::MouseEvent&) override { if (isReady) close(); }
     bool keyPressed (const juce::KeyPress&) override { if (isReady) close(); return true; }
@@ -75,7 +83,7 @@ private:
     void timerCallback() override
     {
         if (! isReady) { toFront (false); return; }
-        if (started == 0) { started = juce::Time::getMillisecondCounter(); toFront (false); return; }
+        if (started == 0) { started = juce::Time::getMillisecondCounter(); toFront (false); repaint(); return; }
         const auto t = juce::Time::getMillisecondCounter() - started;
         if (t > kShowMs) setAlpha (juce::jmax (0.0f, 1.0f - (float) (t - kShowMs) / (float) kFadeMs));
         if (t > kShowMs + kFadeMs) close();

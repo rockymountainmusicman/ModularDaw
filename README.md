@@ -953,6 +953,11 @@ MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit ye
 - **Duplicate track** (with its recordings, or settings only) puts the copy right next to the track, with its strip,
   pan, fader, plugins, sends and cords. **Delete this track** removes any track, not just the last one; Ctrl Z brings
   it back with its plugins and takes.
+- No click at the start of a bounce (or of playback) through a tape machine: the machine's delay line and filters
+  start from silence each time the tape rolls, instead of playing out the end of the last playback.
+- The opening screen's picture draws on Windows: the splash paints with the software renderer there (with Direct2D
+  only its text showed, on the dark panel).
+- The name and version in the top bar and the window title, for example "Modular DAW 0.3.0 by Umberfield Audio".
 - Version 0.3.0 for Modular DAW and the desks, with The Workshop 0.3.0 (Space Mod, Cabby, The Direct Line) and
   TheUmbrella 0.5.0.
 - Instrument tracks get the same: duplicate (the same instrument and sound, with or without its MIDI) and delete.

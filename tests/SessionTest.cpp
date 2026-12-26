@@ -1024,6 +1024,37 @@ static void loopBounceFreeze (const juce::File& dir, const juce::File& take, con
             }
             CHECK (level > 0.05f && worst < 0.01f * level + 1.0e-4f, "the area's first samples match playback through that spot (off by %g of %g)", worst, level);
         }
+        // through a tape machine, a bounce from the top is the same whatever was played before it: the machine's delay
+        // line and filters start from silence, not from where playback last stopped (Umberto, December 26: clicks at the
+        // beginning of bounces)
+        for (int model : { 1, 6 })
+        {
+            t.machine = model;
+            auto playThenBounce = [&] (int64_t from, const char* name)
+            {
+                constexpr int N = 256;
+                std::vector<float> z (N, 0.0f), l (N), r (N);
+                std::vector<const float*> ins (Console::kDeviceInputs, z.data());
+                float* o[] = { l.data(), r.data() };
+                const bool loop = t.loopOn.load(); t.loopOn = false;
+                t.position = from; t.state = Transport::playing;
+                for (int k = 0; k < 40; ++k) { c.engine.process (ins.data(), (int) ins.size(), o, 2, N); t.advance (N); }
+                t.state = Transport::stopped; t.loopOn = loop;
+                MixBounce b (c, 0, 12000, 0.0, dir.getChildFile (juce::String ("Bounces/tape top ") + name + ".wav"));
+                juce::String e;
+                b.start (e); b.run(); b.finish (e);
+                juce::AudioBuffer<float> buf (2, 12000);
+                juce::WavAudioFormat wav;
+                if (std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (b.output().createInputStream().release(), true)); rd != nullptr)
+                    rd->read (&buf, 0, 12000, 0, true, true);
+                return buf;
+            };
+            const auto a = playThenBounce (30000, "a"), b2 = playThenBounce (31234, "b");
+            float worst = 0.0f;
+            for (int ch2 = 0; ch2 < 2; ++ch2) for (int i = 0; i < 2048; ++i) worst = std::max (worst, std::abs (a.getSample (ch2, i) - b2.getSample (ch2, i)));
+            CHECK (worst < 1.0e-6f, "tape machine %d: the top of a bounce doesn't carry what played before it (off by %g)", model, worst);
+        }
+        t.machine = 0;
         // the same through a loaded Workshop (PreAmble, Sand Plate, Spark Exciter, TheDarkOne on the channel, The Steward
         // in one on the master), as in Umberto's session: the top of the bounce jumps no more than the music does later on
         {

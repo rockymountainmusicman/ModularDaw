@@ -1025,7 +1025,7 @@ public:
         });
         for (auto* b : { &settings, &addSection }) addAndMakeVisible (*b);
         for (auto* l : { &status, &brand }) { l->setColour (juce::Label::textColourId, juce::Colour (0xffb8bec6)); addAndMakeVisible (*l); }
-        brand.setText (juce::String (edition::name()) + "  by Umberfield Audio", juce::dontSendNotification);
+        brand.setText (juce::String (edition::name()) + "  " MDAW_VERSION "  by Umberfield Audio", juce::dontSendNotification);   // name and version (Umberto, December 26)
         brand.setFont (juce::FontOptions (16.0f, juce::Font::bold));
 
         patchbay = std::make_unique<PatchbayView> (console);
@@ -1195,7 +1195,7 @@ public:
         auto head = r.removeFromTop (40).reduced (8, 6);
         menuB.setBounds (head.removeFromLeft (60));
         head.removeFromLeft (6);
-        brand.setBounds (head.removeFromLeft (230));
+        brand.setBounds (head.removeFromLeft (280));
         settings.setBounds (head.removeFromLeft (120));
         head.removeFromLeft (4);
         latencyB.setBounds (head.removeFromLeft (76));

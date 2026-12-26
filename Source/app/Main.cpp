@@ -85,7 +85,7 @@ private:
         void visibilityChanged() override { juce::DocumentWindow::visibilityChanged(); darkTitleBar (*this); }
         explicit Window (int linkSlot = -1, int model = 0, bool waitForSplash = false)
             : DocumentWindow (linkSlot >= 0 ? edition::title() + " - Linked desk " + juce::String (linkSlot + 1) + ": " + MainComponent::modelName (model) + " (linked app)"
-                                            : edition::title(), juce::Colour (0xff1b1d20), allButtons)
+                                            : juce::String (edition::name()) + " " MDAW_VERSION " by Umberfield Audio", juce::Colour (0xff1b1d20), allButtons)
         {
             setUsingNativeTitleBar (true);
             auto* main = new MainComponent (nullptr, linkSlot);
