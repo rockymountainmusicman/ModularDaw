@@ -6,7 +6,7 @@
 ; shortcut, .mdaw sessions that open in Modular DAW with a double-click, and an uninstaller under Apps.
 
 #ifndef MyVersion
-  #define MyVersion "0.3.0"
+  #define MyVersion "0.4.0"
 #endif
 #ifndef Dist
   #define Dist "..\dist"

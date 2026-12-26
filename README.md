@@ -955,6 +955,33 @@ MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit ye
   (Ctrl Z after a bad one) does the same, ready for another go.
 - **Click button:** with the click on, one press turns it off (no window); off, a press turns it on and opens its
   settings. Right-click opens the settings either way. It reads "Click off" when off.
+- **Punch with the render bar:** drag the yellow bar over the bad spot, park the cursor before it and turn Punch on:
+  the punch points take the bar (when there are none yet, or the bar has moved since), and the bar no longer loops
+  playback. You hear the old take, it records only inside the bar and punches out by itself, and the old take stays
+  whole underneath for the crossfade.
+- **Highlight across a punch:** drag in the lower third of a take (the cursor turns into a text bar), or Shift-drag
+  anywhere. It marks only a zone, so it can run across a punch edge without moving either take; a tap there still
+  sets the render range, and the upper part still moves takes.
+- **Crossfade editor** (Ctrl F over a highlight, or right-click > Fades > Crossfade across the highlight / at the
+  nearest join): the earlier recording above, the one laid over it below, the fade drawn across the join. Drag IN and
+  OUT, pick one of five curves, Apply or Apply and listen (from 2 s before). Ctrl Z takes it back.
+- **Join everything on a track into one take** (right-click a take): mixed as you hear it, fades, crossfades and
+  clip gain included, into one new recording beside the others. The separate takes stay in the folder; Ctrl Z brings
+  them back.
+- **Clean up** (File menu) now also offers the recordings only undo still holds (the separate takes from before a
+  join, a punch thrown away), after saying plainly that undo cannot bring those back once they go. Everything goes to
+  the Recycle Bin, and nothing a saved version of the session names is ever taken.
+- **Export the session as one file** (File menu): a .mdawpack holding the session and only what it uses (recordings,
+  MIDI, mixer, tape and plugin settings, NAM and IR files). Open it (File > Open, or a double-click) on any computer
+  with the DAW installed: it unpacks into Sessions and opens. Sessions still save in their own folder as always.
+- **Plugins not on this computer:** a session that uses one opens with a window listing them and the tracks they are
+  on. Find it online (ours point to where our installers are), Swap in ours (TheDynamo for dynamics, RaQ for EQ,
+  UltimateFX for reverb, delay and modulation, set from the missing plugin's knobs as they read when it was saved), or
+  Open without them (a missing effect passes the sound through, a track whose instrument is missing is muted). The
+  missing plugin's settings stay in the session either way, and once it is installed, opening the session offers to
+  put the original back in place of our stand-in.
+- A session double-clicked in Explorer opens over the opening card instead of behind it.
+- Version 0.4.0 for Modular DAW and the desks, with TheUmbrella's latest.
 
 - Right-click anywhere on a channel strip (a knob, a key, the fader or the panel) for the track's menu. The knobs and
   keys leave the right button alone, so a right-click never moves or presses them. The scribble strip keeps its own menu.
