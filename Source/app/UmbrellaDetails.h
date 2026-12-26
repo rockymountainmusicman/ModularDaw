@@ -181,7 +181,7 @@ namespace umbrella
                     e.onEscapeKey = [this] { setVisible (false); };
                     addAndMakeVisible (e);
                 }
-                words[2].setTextToShowWhenEmpty ("Fender", soft.withAlpha (0.6f)); words[3].setTextToShowWhenEmpty ("Mustang III", soft.withAlpha (0.6f));
+                words[2].setTextToShowWhenEmpty ("Who built the gear", soft.withAlpha (0.6f)); words[3].setTextToShowWhenEmpty ("Which one it is", soft.withAlpha (0.6f));
                 fill (gear, NamDetails::gear(), 4); fill (tone, NamDetails::tones(), 5);
                 save.getProperties().set ("main", true); save.setColour (juce::TextButton::buttonColourId, yellow);
                 save.onClick = [this] { const auto d = details(); setVisible (false); if (saved) saved (d); };
