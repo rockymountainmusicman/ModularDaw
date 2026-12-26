@@ -108,6 +108,7 @@ public:
 
     void resized() override
     {
+        if ((int) underCols.size() != std::max (1, waveArea().getWidth())) reread();   // the columns follow the width
         auto r = getLocalBounds().reduced (16, 12).removeFromBottom (30);
         closeB.setBounds (r.removeFromRight (90)); r.removeFromRight (8);
         listenB.setBounds (r.removeFromRight (140)); r.removeFromRight (8);

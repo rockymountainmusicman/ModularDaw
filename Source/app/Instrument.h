@@ -17,6 +17,8 @@ public:
 
     // message thread
     std::shared_ptr<Vst3Unit> unit() const { return slot.published()->unit; }
+    // the session's instrument when it is not on this computer: kept (message thread) so saving again loses nothing
+    std::shared_ptr<const juce::XmlElement> missingPlugin;
     void setUnit (std::shared_ptr<Vst3Unit> u)
     {
         if (u != nullptr) u->prepare (sr, block);

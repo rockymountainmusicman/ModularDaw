@@ -428,6 +428,7 @@ public:
 
     void setInstrument (InstrumentNode& node, std::shared_ptr<Vst3Unit> u)
     {
+        node.missingPlugin.reset();   // a new instrument in its place
         if (auto old = node.unit()) dropEditors (old.get());   // the editor goes before its plugin
         node.setUnit (std::move (u));
         changed();
@@ -479,11 +480,42 @@ public:
         return u;
     }
 
+    // ---- plugins a session uses that are not on this computer (the window that opens with the session) ----
+    struct Missing { juce::String name, maker, category, where; bool instrument = false; };
+    std::vector<Missing> missing;   // filled while a session loads; the caller clears it first
+    juce::String loadingWhere;      // the track or rack being loaded, for that list
+    void noteMissing (const juce::String& name, const juce::String& maker, const juce::String& category, bool instrument)
+    {
+        missing.push_back ({ name, maker, category, loadingWhere.isNotEmpty() ? loadingWhere : juce::String ("the session"), instrument });
+    }
+
+    // every control of a plugin as it reads now (name and shown value): kept with the session, so if the plugin is
+    // missing on another computer, a stand-in of ours can start from the same settings
+    static void saveKnobs (juce::AudioPluginInstance& p, juce::XmlElement& x)
+    {
+        auto* kx = x.createNewChildElement ("Knobs");
+        int n = 0;
+        for (auto* prm : p.getParameters())
+        {
+            if (prm == nullptr || ++n > 256) break;
+            auto* k = kx->createNewChildElement ("K");
+            k->setAttribute ("n", prm->getName (64));
+            k->setAttribute ("t", prm->getCurrentValueAsText());
+            k->setAttribute ("v", (double) prm->getValue());
+        }
+    }
+
     // ---- sessions ----
     // NAM and IR files are copied into the session's Assets folder, so a session folder can move to another PC.
     // sessionDir empty: keep the file where it is (track copy / paste) instead of copying it into the session's Assets
     std::unique_ptr<juce::XmlElement> saveUnit (const InsertUnit& u, const juce::File& sessionDir)
     {
+        if (auto* m = dynamic_cast<const MissingUnit*> (&u))   // not on this computer: saved as it came
+        {
+            auto x = std::make_unique<juce::XmlElement> (*m->saved);
+            x->setAttribute ("bypassed", u.bypassed.load());
+            return x;
+        }
         auto x = std::make_unique<juce::XmlElement> ("Insert");
         x->setAttribute ("kind", u.kind());
         x->setAttribute ("bypassed", u.bypassed.load());
@@ -501,6 +533,7 @@ public:
             v->plugin->getStateInformation (state);
             x->setAttribute ("state", state.toBase64Encoding());
             if (v->latencyFix.load() >= 0) x->setAttribute ("latencyFix", v->latencyFix.load());
+            saveKnobs (*v->plugin, *x);
         }
         else if (u.file() == juce::File())
         {
@@ -524,6 +557,12 @@ public:
             x->setAttribute ("levelsFolded", nam->levelsFolded.load());
             x->setAttribute ("eqFolded", nam->eqFolded.load());
         }
+        if (u.standInFor != nullptr)   // a stand-in: the plugin it stands in for goes with it
+        {
+            auto* o = new juce::XmlElement (*u.standInFor);
+            o->setTagName ("Original");
+            x->addChildElement (o);
+        }
         return x;
     }
 
@@ -546,7 +585,14 @@ public:
         {
             juce::String err;
             unit = makeVst3 (x, rack.sampleRate(), rack.blockSize(), err);
-            if (unit == nullptr) return err;
+            if (unit == nullptr)
+            {
+                auto m = std::make_shared<MissingUnit> (x);
+                m->bypassed = x.getBoolAttribute ("bypassed");
+                noteMissing (m->plugName, m->maker, m->category, false);
+                rack.set (slot, m);
+                return err;
+            }
         }
         else if (kind == "Workshop")
         {
@@ -583,6 +629,12 @@ public:
         unit->autoGain = x.getBoolAttribute ("autoGain");
         unit->inDb = (float) x.getDoubleAttribute ("inDb"); unit->outDb = (float) x.getDoubleAttribute ("outDb");
         unit->mix = (float) x.getDoubleAttribute ("mix", 1.0);
+        if (auto* o = x.getChildByName ("Original"))
+        {
+            auto c = std::make_shared<juce::XmlElement> (*o);
+            c->setTagName ("Insert");
+            unit->standInFor = c;
+        }
         rack.set (slot, unit);
         return {};
     }
@@ -599,6 +651,17 @@ public:
     // caller must call release() when it closes the editor itself
     std::unique_ptr<juce::Component> makeEditor (InsertUnit& unit)
     {
+        if (auto* m = dynamic_cast<MissingUnit*> (&unit))
+        {
+            auto l = std::make_unique<juce::Label> (juce::String(), m->plugName + (m->maker.isNotEmpty() ? " by " + m->maker : juce::String())
+                + " is not installed on this computer, so this slot passes the sound through untouched.\n\n"
+                  "Its settings are kept with the session. Install the plugin and open the session again to have it back, "
+                  "or pick another plugin for this slot.");
+            l->setJustificationType (juce::Justification::centredLeft);
+            l->setColour (juce::Label::textColourId, juce::Colour (0xffe8dcc0));
+            l->setSize (420, 130);
+            return l;
+        }
         if (auto* v = dynamic_cast<Vst3Unit*> (&unit))
         {
             crashlog::step (v->name() + ": opening its window");

@@ -229,6 +229,8 @@ namespace session
                     ix->addChildElement (px.release());
                 }
             }
+            else if (t.src->missingPlugin != nullptr && live == nullptr)
+                ix->addChildElement (new juce::XmlElement (*t.src->missingPlugin));   // not on this computer: kept as it came
             t.strip->visit (Writer { *ix->createNewChildElement ("Strip") });
             writeFader (t, *ix);
             saveInserts (*t.rack, host, dir, *ix, live);
@@ -322,6 +324,16 @@ namespace session
 
     inline bool isAudioFile (const juce::File& f) { return f.hasFileExtension ("wav;aif;aiff;flac;w64"); }
 
+    // every saved version of the session in its folder (Session.mdaw and any other .mdaw there), as text: a recording
+    // whose name is in one of them is never cleaned up, so opening a saved version always finds its takes
+    inline juce::String namedInSavedSessions (Console& c)
+    {
+        juce::String all;
+        const auto dir = c.deck.reelFolder().getParentDirectory();
+        for (auto& f : dir.findChildFiles (juce::File::findFiles, false, "*.mdaw")) all << f.loadFileAsString();
+        return all;
+    }
+
     // Recordings in the session's reel folder that nothing uses: not a take on the reel, and not one an undo or a redo
     // would bring back. (Frozen renders, bounces and assets are left alone.)
     inline juce::Array<juce::File> unusedRecordings (Console& c)
@@ -330,8 +342,24 @@ namespace session
         const auto reel = c.deck.reelFolder();
         if (! reel.isDirectory()) return out;
         const auto used = c.deck.filesInUse();
+        const auto saved = namedInSavedSessions (c);
         for (auto& f : reel.findChildFiles (juce::File::findFiles, false))
-            if (isAudioFile (f) && used.count (f.getFullPathName()) == 0) out.add (f);
+            if (isAudioFile (f) && used.count (f.getFullPathName()) == 0 && ! saved.contains (f.getFileName())) out.add (f);
+        return out;
+    }
+
+    // Recordings that no take on the tracks uses, but that an undo or a redo would bring back (the separate takes
+    // after a join, a discarded punch...): Clean Up can take these too at the end of a session, which ends undo and
+    // redo for the tape
+    inline juce::Array<juce::File> undoOnlyRecordings (Console& c)
+    {
+        juce::Array<juce::File> out;
+        const auto reel = c.deck.reelFolder();
+        if (! reel.isDirectory()) return out;
+        const auto all = c.deck.filesInUse(), now = c.deck.filesOnTape();
+        const auto saved = namedInSavedSessions (c);
+        for (auto& f : reel.findChildFiles (juce::File::findFiles, false))
+            if (isAudioFile (f) && all.count (f.getFullPathName()) != 0 && now.count (f.getFullPathName()) == 0 && ! saved.contains (f.getFileName())) out.add (f);
         return out;
     }
 
@@ -384,6 +412,43 @@ namespace session
                 if (! b.copyDirectoryTo (newDir.getChildFile ("Bounces"))) { err = "Could not copy the bounces (is the disk full?)"; return false; }
         if (! xml->writeTo (newDir.getChildFile (kFileName))) { err = "Could not write the session in " + newDir.getFullPathName(); return false; }
         return true;
+    }
+
+    // ---- a whole session in one file (.mdawpack, Umberto, December 26): the exported folder (exportProject) zipped,
+    // with the paths inside it relative, so it opens on any computer. Sessions still save in their own folder in
+    // Documents as always; the pack is only a copy to carry.
+    inline const char* kPackExtension = ".mdawpack";
+
+    inline bool pack (const juce::File& folder, const juce::File& out, juce::String& err)
+    {
+        juce::ZipFile::Builder zip;
+        for (auto& f : folder.findChildFiles (juce::File::findFiles, true))
+            zip.addFile (f, isAudioFile (f) ? 1 : 6, folder.getFileName() + "/" + f.getRelativePathFrom (folder).replaceCharacter ('\\', '/'));
+        out.deleteFile();
+        juce::FileOutputStream os (out);
+        if (! os.openedOk()) { err = "Could not write " + out.getFullPathName(); return false; }
+        double progress = 0;
+        if (! zip.writeToStream (os, &progress)) { err = "Could not write " + out.getFullPathName() + " (is the disk full?)"; return false; }
+        return true;
+    }
+
+    // unpacks a .mdawpack into a new folder under parent; returns the session file in it (or an empty File and err)
+    inline juce::File unpack (const juce::File& packFile, const juce::File& parent, juce::String& err)
+    {
+        juce::ZipFile zip (packFile);
+        if (zip.getNumEntries() == 0) { err = packFile.getFileName() + " is not a session pack."; return {}; }
+        const auto dir = parent.getNonexistentChildFile (packFile.getFileNameWithoutExtension(), {}, true);
+        const auto tmp = dir.getSiblingFile (dir.getFileName() + " unpacking");
+        tmp.deleteRecursively();
+        if (const auto r = zip.uncompressTo (tmp, false); r.failed()) { tmp.deleteRecursively(); err = r.getErrorMessage(); return {}; }
+        // the pack holds one top folder: that becomes the session's folder
+        auto inner = tmp;
+        if (const auto kids = tmp.findChildFiles (juce::File::findDirectories, false); kids.size() == 1
+            && tmp.findChildFiles (juce::File::findFiles, false).isEmpty()) inner = kids[0];
+        if (! inner.getChildFile (kFileName).existsAsFile()) { tmp.deleteRecursively(); err = packFile.getFileName() + " has no session in it."; return {}; }
+        if (! inner.moveFileTo (dir)) { tmp.deleteRecursively(); err = "Could not unpack into " + dir.getFullPathName(); return {}; }
+        tmp.deleteRecursively();
+        return dir.getChildFile (kFileName);
     }
 
     // Puts a session's console in place. build: from scratch (the caller has stopped the tape and closed the plugin
@@ -442,6 +507,7 @@ namespace session
                 ++channelIndex;
                 readStrip (ch, *cx);
                 readFader (ch, *cx);
+                host.loadingWhere = ch.label.empty() ? juce::String ("a track") : juce::String (ch.label);
                 restoreInserts (*ch.rack, host, dir, *cx, warnings, live);
                 readSends (ch, *cx);
                 if (live != nullptr) continue;
@@ -477,6 +543,7 @@ namespace session
             b.name = bx->getStringAttribute ("name").toStdString();
             readStrip (b, *bx);
             readFader (b, *bx);
+            host.loadingWhere = juce::String (b.name);
             restoreInserts (*b.rack, host, dir, *bx, warnings, live);
             if (build && bx->hasAttribute ("frozen"))
             {
@@ -516,13 +583,23 @@ namespace session
                 else
                 {
                     juce::String e;
-                    if (auto u = host.makeVst3 (*px, t.src->sampleRate(), t.src->blockSize(), e)) t.src->setUnit (u);
-                    else warnings.add (e);
+                    host.loadingWhere = juce::String (t.name);
+                    if (auto u = host.makeVst3 (*px, t.src->sampleRate(), t.src->blockSize(), e)) { t.src->setUnit (u); t.src->missingPlugin.reset(); }
+                    else
+                    {
+                        warnings.add (e);
+                        t.src->missingPlugin = std::make_shared<juce::XmlElement> (*px);
+                        juce::String name, maker, cat;
+                        if (auto* d = px->getChildByName ("PLUGIN")) { name = d->getStringAttribute ("name"); maker = d->getStringAttribute ("manufacturer"); cat = d->getStringAttribute ("category"); }
+                        host.noteMissing (name, maker, cat, true);
+                    }
                 }
             }
             else if (t.src->unit() != nullptr) t.src->setUnit (nullptr);
             readStrip (t, *ix);
             readFader (t, *ix);
+            if (live == nullptr && t.src->unit() == nullptr && t.src->missingPlugin != nullptr) t.dsp->mute = true;   // its instrument is missing
+            host.loadingWhere = juce::String (t.name);
             restoreInserts (*t.rack, host, dir, *ix, warnings, live);
             readSends (t, *ix);
         }
@@ -533,6 +610,7 @@ namespace session
             {
                 if (build) { if (! c.addOutboard()) break; }
                 else if (u >= (int) c.outboard.size()) break;
+                host.loadingWhere = "the outboard rack";
                 restoreInserts (*c.outboard[(size_t) (build ? (int) c.outboard.size() - 1 : u)].rack, host, dir, *ux, warnings, live);
                 ++u;
             }
@@ -542,6 +620,7 @@ namespace session
             const juce::XmlElement empty ("Slot");
             std::vector<const juce::XmlElement*> slots;
             if (auto* lx = root.getChildByName ("Lunchbox")) for (auto* sx : lx->getChildWithTagNameIterator ("Slot")) slots.push_back (sx);
+            host.loadingWhere = "the 500 lunchbox";
             for (size_t k = 0; k < c.lunchbox.size(); ++k)
                 restoreInserts (*c.lunchbox[k].rack, host, dir, k < slots.size() ? *slots[k] : empty, warnings, live);
         }
@@ -577,6 +656,7 @@ namespace session
         {
             c.master->faderDb = (float) x->getDoubleAttribute ("db");
             c.masterAuto->load (*x);
+            host.loadingWhere = "the master";
             restoreInserts (*c.masterRack, host, dir, *x, warnings, live);
         }
 
@@ -616,7 +696,9 @@ namespace session
 
         c.deck.stop();
         host.closeAll();
+        host.missing.clear();
         fromXml (c, host, *root, dir, warnings);
+        host.loadingWhere.clear();
         c.deck.transport.loopOn = false;
         c.deck.transport.loopEnd = std::max<int64_t> (0, root->getStringAttribute ("loopEnd").getLargeIntValue());
         c.deck.transport.loopStart = std::clamp<int64_t> (root->getStringAttribute ("loopStart").getLargeIntValue(), 0, c.deck.transport.loopEnd.load());

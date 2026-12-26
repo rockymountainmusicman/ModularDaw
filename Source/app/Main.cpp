@@ -68,7 +68,7 @@ public:
     void openFromCommandLine (const juce::String& commandLine)
     {
         const auto path = commandLine.trim().unquoted();
-        if (! path.endsWithIgnoreCase (".mdaw")) return;
+        if (! path.endsWithIgnoreCase (".mdaw") && ! path.endsWithIgnoreCase (".mdawpack")) return;
         const juce::File f (path);
         juce::MessageManager::callAsync ([this, f]
         {

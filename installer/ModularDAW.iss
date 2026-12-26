@@ -72,6 +72,7 @@ Name: "{autodesktop}\{#MyApp}"; Filename: "{app}\{#MyExe}"; Tasks: desktopicon
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\.mdaw"; ValueType: string; ValueName: ""; ValueData: "uFxAudio.ModularDAW.Session"; Flags: uninsdeletevalue; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.mdawpack"; ValueType: string; ValueName: ""; ValueData: "uFxAudio.ModularDAW.Session"; Flags: uninsdeletevalue; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\uFxAudio.ModularDAW.Session"; ValueType: string; ValueName: ""; ValueData: "Modular DAW session"; Flags: uninsdeletekey; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\uFxAudio.ModularDAW.Session\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyExe},0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\uFxAudio.ModularDAW.Session\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyExe}"" ""%1"""; Tasks: assoc

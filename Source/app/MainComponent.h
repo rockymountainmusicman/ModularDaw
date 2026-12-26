@@ -12,6 +12,7 @@
 #include "ClickPanel.h"
 #include "InsertHost.h"
 #include "ReelView.h"
+#include "MissingPlugins.h"
 #include "MidiEditor.h"
 #include "RackView.h"
 #include "Session.h"
@@ -1517,6 +1518,7 @@ private:
         m.addSeparator();
         m.addItem ("Clean up unused recordings...", [this] { cleanUpRecordings(); });
         m.addItem ("Export the project to a new folder...", [this] { exportProjectFolder(); });
+        m.addItem ("Export the session as one file (to carry to another computer)...", [this] { exportProjectPack(); });
         m.addSeparator();
         m.addItem ("Bounce...", [this] { bounceMenu(); });
         m.addItem ("Bounce stems...  (each track on its own, the whole song)", [this] { bounceStems (false); });
@@ -1711,27 +1713,52 @@ private:
     {
         if (console.deck.isRecording()) { info ("Clean up", "Stop recording first."); return; }
         const auto unused = session::unusedRecordings (console);
-        if (unused.isEmpty()) { info ("Clean up", "Every recording in the reel folder is in use. Nothing to clean up."); return; }
-        juce::int64 bytes = 0;
-        for (auto& f : unused) bytes += f.getSize();
-        juce::String list;
-        for (int i = 0; i < std::min (12, unused.size()); ++i) list << "\n  " << unused[i].getFileName();
-        if (unused.size() > 12) list << "\n  ... and " << (unused.size() - 12) << " more";
-        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Clean up unused recordings",
-            juce::String (unused.size()) + (unused.size() == 1 ? " recording" : " recordings") + " (" + juce::File::descriptionOfSizeInBytes (bytes)
-                + ") in " + console.deck.reelFolder().getFileName() + " are not used by any take, or by any step you could undo or redo:" + list
-                + "\n\nMove them to the Recycle Bin? You can restore them from there.",
-            "Move to the Recycle Bin", "Cancel", this,
-            juce::ModalCallbackFunction::create ([this, unused] (int r)
+        const auto undoOnly = session::undoOnlyRecordings (console);
+        if (unused.isEmpty() && undoOnly.isEmpty()) { info ("Clean up", "Every recording in the reel folder is in use. Nothing to clean up."); return; }
+        auto sizeOf = [] (const juce::Array<juce::File>& a) { juce::int64 b = 0; for (auto& f : a) b += f.getSize(); return juce::File::descriptionOfSizeInBytes (b); };
+        auto listOf = [] (const juce::Array<juce::File>& a)
+        {
+            juce::String list;
+            for (int i = 0; i < std::min (8, a.size()); ++i) list << "\n  " << a[i].getFileName();
+            if (a.size() > 8) list << "\n  ... and " << (a.size() - 8) << " more";
+            return list;
+        };
+        auto count = [] (int n) { return juce::String (n) + (n == 1 ? " recording" : " recordings"); };
+        auto trash = [this] (juce::Array<juce::File> files, bool endUndo)
+        {
+            if (endUndo) console.deck.clearHistory(), history.reset();
+            const auto keep = console.deck.filesOnTape();
+            const auto stillUsed = endUndo ? std::set<juce::String>() : console.deck.filesInUse();
+            int moved = 0;
+            for (auto& f : files)
             {
-                if (r == 0) return;
-                int moved = 0;
-                for (auto& f : unused)
-                {
-                    if (console.deck.filesInUse().count (f.getFullPathName()) != 0) continue;   // used again since the question
-                    if (f.moveToTrash()) ++moved;
-                }
-                flash (juce::String (moved) + (moved == 1 ? " unused recording" : " unused recordings") + " moved to the Recycle Bin");
+                if (keep.count (f.getFullPathName()) != 0 || stillUsed.count (f.getFullPathName()) != 0) continue;   // used again since the question
+                if (f.moveToTrash()) ++moved;
+            }
+            flash (juce::String (moved) + (moved == 1 ? " recording" : " recordings") + " moved to the Recycle Bin");
+        };
+        juce::String text;
+        if (! unused.isEmpty())
+            text << count (unused.size()) << " (" << sizeOf (unused) << ") in " << console.deck.reelFolder().getFileName()
+                 << " are not used by any take, by any step you could undo, or by a saved version of the session:" << listOf (unused) << "\n\n";
+        if (undoOnly.isEmpty())
+        {
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Clean up unused recordings",
+                text + "Move them to the Recycle Bin? You can restore them from there.", "Move to the Recycle Bin", "Cancel", this,
+                juce::ModalCallbackFunction::create ([unused, trash] (int r) { if (r != 0) trash (unused, false); }));
+            return;
+        }
+        text << count (undoOnly.size()) << " (" << sizeOf (undoOnly) << ") are off the tracks but kept for undo: the separate takes from before a join, "
+                "a punch you threw away, takes you deleted." << listOf (undoOnly)
+             << "\n\nTaking those too ends undo and redo for the tape: once they are gone, Ctrl Z cannot bring those takes back. "
+                "Everything goes to the Recycle Bin, so files can still be restored from there by hand.";
+        juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Clean up the session", text,
+            unused.isEmpty() ? juce::String ("Clean up all of it") : juce::String ("All of it"),
+            unused.isEmpty() ? juce::String ("Keep them for now") : juce::String ("Only the unused ones"), "Cancel", this,
+            juce::ModalCallbackFunction::create ([unused, undoOnly, trash] (int r)
+            {
+                if (r == 1) { auto all = unused; all.addArray (undoOnly); trash (all, true); }
+                else if (r == 2 && ! unused.isEmpty()) trash (unused, false);
             }));
     }
 
@@ -1758,6 +1785,54 @@ private:
                     if (! session::exportProject (console, inserts, dir, r == 1, err, copied)) { info ("Export", err); return; }
                     flash ("Exported " + juce::String (copied) + " files to " + dir.getFullPathName() + " (you are still working in this session)");
                     dir.revealToUser();
+                }));
+        });
+    }
+
+    // Export as one file: the export above, packed into a .mdawpack that opens on any computer with the DAW installed
+    // (Open, or a double-click). The session keeps saving in its own folder as always; this is a copy to carry.
+    void exportProjectPack()
+    {
+        if (console.deck.isRecording()) { info ("Export", "Stop recording first."); return; }
+        const auto start = edition::documents().getChildFile ("Exports");
+        start.createDirectory();
+        const auto name = sessionNamed ? sessionFile.getParentDirectory().getFileName() : juce::String ("Project");
+        sessionChooser = std::make_unique<juce::FileChooser> ("Export the session as one file", start.getChildFile (name + session::kPackExtension), juce::String ("*") + session::kPackExtension);
+        sessionChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                     [this] (const juce::FileChooser& fc)
+        {
+            auto out = fc.getResult();
+            if (out == juce::File()) return;
+            out = out.withFileExtension (session::kPackExtension);
+            const auto unused = session::unusedRecordings (console).size() + session::undoOnlyRecordings (console).size();
+            auto go = [safe = juce::Component::SafePointer<MainComponent> (this), out]
+            {
+                if (safe == nullptr) return;
+                safe->flash ("Packing the session into " + out.getFileName() + "...");
+                juce::MessageManager::callAsync ([safe, out]
+                {
+                    if (safe == nullptr) return;
+                    const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("mdaw-pack", {}, false)
+                                         .getChildFile (out.getFileNameWithoutExtension());
+                    juce::String err; int copied = 0;
+                    const bool ok = session::exportProject (safe->console, safe->inserts, tmp, false, err, copied) && session::pack (tmp, out, err);
+                    tmp.getParentDirectory().deleteRecursively();
+                    if (! ok) { info ("Export", err); return; }
+                    safe->flash ("Exported the session to " + out.getFullPathName() + " (" + juce::File::descriptionOfSizeInBytes (out.getSize())
+                                 + "; you are still working in this session)");
+                    out.revealToUser();
+                });
+            };
+            if (unused == 0) { go(); return; }
+            juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::QuestionIcon, "Export",
+                "Only what the session uses goes into the file, so unused recordings are left out either way.\n\n"
+                "Clean up the session folder first as well? (You can do that any time from the menu.)",
+                "Export", "Clean up first", "Cancel", this,
+                juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), go] (int r)
+                {
+                    if (safe == nullptr || r == 0) return;
+                    if (r == 2) safe->cleanUpRecordings();
+                    else go();
                 }));
         });
     }
@@ -1820,7 +1895,7 @@ private:
     {
         if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
         const auto start = edition::documents().getChildFile ("Sessions");
-        sessionChooser = std::make_unique<juce::FileChooser> ("Open a session", start, "*.mdaw");
+        sessionChooser = std::make_unique<juce::FileChooser> ("Open a session", start, juce::String ("*.mdaw;*") + session::kPackExtension);
         sessionChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
         {
             openSessionFile (fc.getResult());
@@ -1835,6 +1910,15 @@ public:
     {
         if (! f.existsAsFile()) return;
         if (console.deck.isRecording()) { info ("Open", "Stop recording before opening a session."); return; }
+        if (f.hasFileExtension (session::kPackExtension))   // a session in one file: unpacked into Sessions, then opened there
+        {
+            juce::String err;
+            const auto inner = session::unpack (f, edition::documents().getChildFile ("Sessions"), err);
+            if (inner == juce::File()) { info ("Open", err); return; }
+            flash ("Unpacked " + f.getFileName() + " into " + inner.getParentDirectory().getFullPathName());
+            openSessionFile (inner);
+            return;
+        }
         int mixedOn = -1;
         {
             juce::XmlDocument doc (f);
@@ -1875,6 +1959,7 @@ private:
             for (auto& u : console.lunchbox) used = used || (u.rack != nullptr && ! u.rack->empty());
             if (used) warnings.add ("It has modules in the 500 lunchbox from Ridgeline 16. They are kept and still play where they are patched, but you can only change them in Ridgeline 16.");
         }
+        if (welcome != nullptr && welcome->isVisible() && welcome->onClose) welcome->onClose();   // a double-clicked session: the opening card goes
         matchSessionRate();
         history.reset();
         sessionFile = f;
@@ -1882,7 +1967,9 @@ private:
         addRecent (f);
         structureChanged();
         if (auto* w = getTopLevelComponent()) w->setName (edition::title() + " - " + f.getParentDirectory().getFileName());
-        if (! warnings.isEmpty()) info ("Opened with problems", warnings.joinIntoString ("\n"));
+        if (! inserts.missing.empty()) showMissing();   // its own window says what is missing and the ways on
+        if (warnings.size() > (int) inserts.missing.size()) info ("Opened with problems", warnings.joinIntoString ("\n"));
+        offerOriginalsBack();
         if (! deskMode()) juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this), f]
         {
             if (safe != nullptr) safe->reopenDesks (f);   // a linked project: its other desks open again
@@ -4055,6 +4142,90 @@ private:
                          + (r.inverted ? " (it came back upside down: one of the cables or the interface flips polarity)" : "") + ".\n"
                          "The driver reports " + ms (reported) + ".\n\nNew takes now move earlier by " + ms (r.lag + console.engine.latency())
                          + " (round trip plus the console's plugin delay). This is kept for this interface at this rate and buffer size.");
+    }
+
+    // ---- plugins a session uses that are not on this computer (MissingPlugins.h) ----
+    void showMissing()
+    {
+        int swappable = 0;
+        forEachRack ([&] (InsertRack& r)
+        {
+            for (auto& u : r.units())
+                if (auto* m = dynamic_cast<MissingUnit*> (u.get()); m != nullptr && missing::standInKind (m->plugName, m->category).isNotEmpty()) ++swappable;
+        });
+        auto w = std::make_unique<missing::Window> (missing::group (inserts.missing),
+            [safe = juce::Component::SafePointer<MainComponent> (this)] { return safe != nullptr ? safe->swapInOurs() : 0; }, swappable);
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (w.release());
+        o.dialogTitle = "Plugins not on this computer";
+        o.componentToCentreAround = this;
+        o.useNativeTitleBar = true;
+        o.resizable = false;
+        o.escapeKeyTriggersCloseButton = true;
+        o.launchAsync();
+    }
+
+    // our closest plugin in every slot whose plugin is missing and has a real match; returns how many
+    int swapInOurs()
+    {
+        int n = 0, carried = 0;
+        forEachRack ([&] (InsertRack& r)
+        {
+            for (int s = 0; s < InsertRack::kSlots; ++s)
+                if (auto* m = dynamic_cast<MissingUnit*> (r.units()[(size_t) s].get()))
+                {
+                    int c = 0;
+                    if (auto u = missing::standIn (*m, c)) { r.set (s, u); ++n; carried += c; }
+                }
+        });
+        if (n > 0)
+        {
+            if (inserts.onChanged) inserts.onChanged();
+            flash (juce::String (n) + (n == 1 ? " stand-in" : " stand-ins") + " of ours put in, " + juce::String (carried)
+                   + " settings carried over (adjust by ear; Ctrl Z takes them out)");
+        }
+        return n;
+    }
+
+    // a stand-in of ours whose original plugin is on this computer now: offer to put the original back
+    void offerOriginalsBack()
+    {
+        auto find = [this]
+        {
+            std::vector<std::pair<InsertRack*, int>> back;
+            forEachRack ([&] (InsertRack& r)
+            {
+                for (int s = 0; s < InsertRack::kSlots; ++s)
+                    if (auto& u = r.units()[(size_t) s]; u != nullptr && u->standInFor != nullptr)
+                        if (auto* p = u->standInFor->getChildByName ("PLUGIN"))
+                        {
+                            juce::PluginDescription d;
+                            if (d.loadFromXml (*p) && vst3find::isThere (d)) back.push_back ({ &r, s });
+                        }
+            });
+            return back;
+        };
+        const auto back = find();
+        if (back.empty()) return;
+        juce::StringArray names;
+        for (auto& [r, s] : back)
+            if (auto* p = r->units()[(size_t) s]->standInFor->getChildByName ("PLUGIN")) names.addIfNotAlreadyThere (p->getStringAttribute ("name"));
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "Put the originals back",
+            names.joinIntoString (", ") + (names.size() == 1 ? " is" : " are") + " installed on this computer now. This session has our stand-in"
+            + (back.size() == 1 ? "" : "s") + " in " + (back.size() == 1 ? "its place" : "their places") + ".\n\nPut the original back, with the settings it was saved with? Ctrl Z brings ours back.",
+            "Put back", "Keep ours", this,
+            juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), find] (int r)
+            {
+                if (safe == nullptr || r == 0) return;
+                int n = 0;
+                for (auto& [rack, s] : find())
+                {
+                    const auto x = *rack->units()[(size_t) s]->standInFor;
+                    if (safe->inserts.restoreUnit (*rack, s, x, safe->sessionFile.getParentDirectory()).isEmpty()) ++n;
+                }
+                if (safe->inserts.onChanged) safe->inserts.onChanged();
+                safe->flash (juce::String (n) + (n == 1 ? " original plugin" : " original plugins") + " back in place");
+            }));
     }
 
     template <class F> void forEachRack (F&& f)

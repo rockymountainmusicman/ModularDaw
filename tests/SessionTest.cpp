@@ -17,6 +17,7 @@
 #include "app/WorkshopUnit.h"
 #include "app/ReelView.h"
 #include "app/ConvertRate.h"
+#include "app/MissingPlugins.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -1376,6 +1377,103 @@ static void undoRedo (const juce::File& dir, const juce::File& take)
 // every move on the console is a step too: knobs and faders, cords, inserts, tracks coming and going
 // a track moved in the reel takes everything on it to its new place, and an undo puts it back; a track deleted from
 // the middle goes with its strip, and the strips to its right move up
+// December 26: a punch over an old take crossfaded across a highlight, the track joined into one take (and undone),
+// a missing plugin kept with its settings and swapped for ours, and a session packed into one file and unpacked
+static void punchJoinMissingPack (const juce::File& dir)
+{
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, 256);
+        c.deck.transport.sampleRate = 48000.0;
+        c.deck.setFolder (dir.getChildFile ("Reel P"));
+        dir.getChildFile ("Reel P").createDirectory();
+        auto& tr = *c.sections[0].channels[0].tape;
+        const auto oldF = writeWav (dir.getChildFile ("Reel P/old.wav"), 48000, 0.5f);
+        const auto newF = writeWav (dir.getChildFile ("Reel P/punch.wav"), 24000, 0.25f);
+        auto old = c.deck.restoreTake (oldF, 0, 0, 48000, 0, 0, false);
+        auto pun = c.deck.restoreTake (newF, 12000, 2000, 10000, 0, 0, false);   // 2000 samples recorded before the punch-in
+        auto list = std::make_shared<TakeList>(); list->takes = { old, pun }; tr.publish (list);
+        tr.collect();
+        const int n = c.deck.crossfadeRange (tr, 11000, 13000, 0);
+        c.deck.endEdit();
+        const auto& now = tr.takes->takes;
+        CHECK (n >= 1 && now.size() == 2 && now[1]->start == 11000 && now[1]->fadeIn == 2000 && now[1]->offset == 1000,
+               "crossfade over the punch-in (%d joins, start %lld, fade %lld)", n, (long long) now[1]->start, (long long) now[1]->fadeIn);
+        auto one = c.deck.consolidate (tr);
+        c.deck.endEdit();
+        CHECK (one != nullptr && tr.takes->takes.size() == 1 && one->start == 0 && one->length == 48000, "joined into one take");
+        if (one != nullptr)
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (one->file.createInputStream().release(), true));
+            juce::AudioBuffer<float> b (2, 48000);
+            rd->read (&b, 0, 48000, 0, true, true);
+            const float before = b.getSample (0, 5000), mid = b.getSample (0, 12000), in = b.getSample (0, 17000), after = b.getSample (0, 30000);
+            CHECK (std::abs (before - 0.5f) < 1e-4f && std::abs (in - 0.25f) < 1e-4f && std::abs (after - 0.5f) < 1e-4f && mid < 0.5f && mid > 0.25f,
+                   "the joined take plays as the reel did (%g %g %g %g)", before, mid, in, after);
+        }
+        CHECK (c.deck.undo() && tr.takes->takes.size() == 2, "undo brings the separate takes back");
+        CHECK (session::undoOnlyRecordings (c).size() == 1, "the joined take is kept for redo");
+        CHECK (c.deck.redo() && tr.takes->takes.size() == 1, "redo joins again");
+        CHECK (session::undoOnlyRecordings (c).size() == 2, "the separate takes are kept for undo (%d)", session::undoOnlyRecordings (c).size());
+    }
+    {
+        InsertHost host; Console c;
+        c.engine.prepare (48000.0, 256);
+        auto x = juce::parseXML (R"(<Insert kind="VST3" bypassed="0"><PLUGIN name="Fake Comp" manufacturer="Nobody" category="Fx|Dynamics"
+              format="VST3" fileOrIdentifier="/nowhere/Fake Comp.vst3" uniqueId="1234"/><Knobs><K n="Threshold" t="-18.0 dB" v="0.4"/>
+              <K n="Ratio" t="4.0:1" v="0.3"/><K n="Mix" t="50 %" v="0.5"/></Knobs></Insert>)");
+        auto& rack = *c.sections[0].channels[0].rack;
+        host.loadingWhere = "Vocal";
+        const auto err = host.restoreUnit (rack, 1, *x, dir);
+        auto* m = dynamic_cast<MissingUnit*> (rack.units()[1].get());
+        CHECK (err.isNotEmpty() && m != nullptr && host.missing.size() == 1 && host.missing[0].where == "Vocal", "a missing plugin keeps its slot");
+        auto back = host.saveUnit (*rack.units()[1], dir);
+        CHECK (back->getChildByName ("PLUGIN") != nullptr && back->getChildByName ("PLUGIN")->getStringAttribute ("name") == "Fake Comp"
+               && back->getChildByName ("Knobs") != nullptr, "saved again as it came");
+        if (m != nullptr)
+        {
+            int carried = 0;
+            auto u = missing::standIn (*m, carried);
+            CHECK (u != nullptr && u->kind() == "Dynamo" && carried >= 2 && u->standInFor != nullptr, "TheDynamo stands in (%d carried)", carried);
+            if (u != nullptr)
+            {
+                float thr = 0, ratio = 0, mix = 0;
+                for (auto& p : u->params())
+                {
+                    if (p.label.containsIgnoreCase ("thresh")) thr = p.value->load();
+                    if (p.label.containsIgnoreCase ("ratio")) ratio = p.value->load();
+                    if (p.label.equalsIgnoreCase ("mix")) mix = p.value->load();
+                }
+                CHECK (std::abs (thr + 18.0f) < 1e-3f && std::abs (ratio - 4.0f) < 1e-3f, "threshold and ratio carried (%g, %g, mix %g)", thr, ratio, mix);
+                rack.set (1, u);
+                auto sx = host.saveUnit (*u, dir);
+                InsertRack other;
+                host.restoreUnit (other, 0, *sx, dir);
+                CHECK (other.units()[0] != nullptr && other.units()[0]->standInFor != nullptr
+                       && other.units()[0]->standInFor->getChildByName ("PLUGIN")->getStringAttribute ("name") == "Fake Comp", "the original goes with the stand-in");
+            }
+        }
+        CHECK (missing::standInKind ("Big Hall", "Fx|Reverb") == "UltimateFX" && missing::standInKind ("Synth One", "Instrument|Synth").isEmpty(), "stand-ins only where we have a match");
+    }
+    {
+        const auto src = dir.getChildFile ("Pack me");
+        src.getChildFile ("Reel 1").createDirectory();
+        src.getChildFile (session::kFileName).replaceWithText ("<ModularDawSession/>");
+        writeWav (src.getChildFile ("Reel 1/a.wav"), 4800, 0.1f);
+        const auto out = dir.getChildFile ("Pack me.mdawpack");
+        juce::String err;
+        CHECK (session::pack (src, out, err) && out.existsAsFile(), "packed: %s", err.toRawUTF8());
+        const auto where = dir.getChildFile ("Unpacked");
+        where.createDirectory();
+        const auto inner = session::unpack (out, where, err);
+        CHECK (inner.existsAsFile() && inner.getParentDirectory().getChildFile ("Reel 1/a.wav").getSize() == src.getChildFile ("Reel 1/a.wav").getSize(),
+               "unpacked: %s", err.toRawUTF8());
+        const auto again = session::unpack (out, where, err);
+        CHECK (again.existsAsFile() && again != inner, "a second unpack goes beside the first");
+    }
+}
+
 static void moveAndDeleteTracks()
 {
     InsertHost host;
@@ -2983,6 +3081,7 @@ int main()
     cleanupAndExport (dir);
     renderInstrument (dir);
     moveAndDeleteTracks();
+    punchJoinMissingPack (dir);
     consoleUndo (take);
     latencyCorrection (dir);
     otherSystems (dir);

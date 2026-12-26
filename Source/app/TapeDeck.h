@@ -428,6 +428,14 @@ public:
         return in;
     }
 
+    // only the recordings the takes on the tracks use now
+    std::set<juce::String> filesOnTape() const
+    {
+        std::set<juce::String> in;
+        for (auto& r : tracks) if (auto l = r.track->takes) for (auto& t : l->takes) in.insert (t->file.getFullPathName());
+        return in;
+    }
+
     bool canUndo() const { return ! undoStack.empty() && ! isRecording(); }
     bool canRedo() const { return ! redoStack.empty() && ! isRecording(); }
     int undoSteps() const { return (int) undoStack.size(); }

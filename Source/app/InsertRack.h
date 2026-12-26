@@ -93,6 +93,10 @@ struct InsertUnit
     const float* keyL = nullptr;
     const float* keyR = nullptr;
 
+    // one of ours put in for a plugin that was missing (MissingPlugins.h): the original, as the session saved it, so it
+    // can go back once that plugin is installed (message thread)
+    std::shared_ptr<const juce::XmlElement> standInFor;
+
     std::atomic<bool> bypassed { false };
     std::atomic<float> inDb { 0.0f }, outDb { 0.0f }, mix { 1.0f };   // what each kind uses is listed in its settings
 
@@ -513,6 +517,30 @@ private:
 };
 
 // ------------------------------------------------------------------------------------------------------------------ IR
+// A plugin a session uses that is not on this computer (or would not start): it keeps the session's copy of the
+// plugin's name and settings, so saving again loses nothing, and passes the sound through untouched until the plugin is
+// installed and the session opened again (Umberto, December 26). knobs: the plugin's controls as they read when it was
+// last saved (name and shown value), which a stand-in of ours takes its settings from.
+struct MissingUnit final : InsertUnit
+{
+    explicit MissingUnit (const juce::XmlElement& x) : saved (std::make_unique<juce::XmlElement> (x))
+    {
+        if (auto* p = x.getChildByName ("PLUGIN"))
+        {
+            plugName = p->getStringAttribute ("name");
+            maker = p->getStringAttribute ("manufacturer");
+            category = p->getStringAttribute ("category");
+        }
+        if (plugName.isEmpty()) plugName = "a plugin";
+    }
+    std::unique_ptr<juce::XmlElement> saved;
+    juce::String plugName, maker, category;
+    juce::String kind() const override { return "Missing"; }
+    juce::String name() const override { return plugName + " (not installed)"; }
+    void prepare (double, int) override {}
+    void process (float*, float*, int) override {}
+};
+
 struct IrUnit final : InsertUnit
 {
     bool loaded = false;
