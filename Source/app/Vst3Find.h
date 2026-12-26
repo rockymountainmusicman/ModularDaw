@@ -23,11 +23,11 @@ namespace vst3find
         return path.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false);
     }
 
-    // The same plugin's file name. Six of ours were renamed: Windows and the Mac keep the old file name, on Linux the file has the new one.
+    // The same plugin's file name. Six of ours were renamed: Windows and the Mac keep the first file name, on Linux the file has the newest one.
     inline bool sameFileName (const juce::String& a, const juce::String& b)
     {
         if (a.equalsIgnoreCase (b)) return true;
-        static const char* const renamed[][2] = { { "uFEQ", "The Scalpel" }, { "uF76", "The Black and Blue" }, { "uFx Tuner", "The U-Tuner" },
+        static const char* const renamed[][2] = { { "uFEQ", "TheNoseHare" }, { "The Scalpel", "TheNoseHare" }, { "uFEQ", "The Scalpel" }, { "uF76", "The Black and Blue" }, { "uFx Tuner", "The U-Tuner" },
                                                   { "The King", "The Unicycle" }, { "The Horseman", "The Unicorn" }, { "TheDarkOne", "The Dual" } };
         for (auto& r : renamed)
         {
