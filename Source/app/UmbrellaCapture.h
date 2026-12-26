@@ -446,6 +446,7 @@ namespace umbrella
             o->setProperty ("peakDb", toDb (peakOf (after)));
             if (! o->hasProperty ("editedFrom")) o->setProperty ("editedFrom", this->name());
             o->setProperty ("edit", settings);
+            if (auto* d = o->getProperty ("details").getDynamicObject()) d->setProperty ("name", wanted);
             for (auto* gone : { "side", "pairedWith" }) o->removeProperty (gone);
             if (! p.original().getParentDirectory().createDirectory() || ! writeWav (p.original(), before) || ! writeWav (p.recording(), after) || ! p.notes().replaceWithText (juce::JSON::toString (info)))
             {

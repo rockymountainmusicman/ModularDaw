@@ -14,6 +14,7 @@
 // One recording by itself goes from Capture straight to Train.
 // The ring takes as many passes as there are mics to go round it: one mic moved through eight spots, or eight at once.
 // It can be saved as a left and a right capture that belong together: two trainings, heard as one stereo pair.
+#include "UmbrellaDetails.h"
 #include "UmbrellaEditPanel.h"
 #include "DarkTitle.h"
 
@@ -141,6 +142,9 @@ namespace umbrella
             for (auto* b : { &trainB, &colabB, &filesB, &originalB, &capturedB, &editB }) addChildComponent (*b);
             editB.setTooltip ("EQ, a compressor and a normalizer, into a new capture. This one stays as it is.");
             editB.onClick = [this] { openEdit(); };
+            detailsB.setTooltip ("The name, maker, make and model that players and libraries show. The sound isn't touched.");
+            detailsB.onClick = [this] { openDetails(); };
+            addChildComponent (detailsB); addChildComponent (sheet);
             addChildComponent (editPlate); addChildComponent (editControls);
             editPlate.changed = [this] { setEdit (editPlate.settings()); };
             editControls.changed = [this] { setEdit (editControls.settings()); };
@@ -538,8 +542,12 @@ namespace umbrella
             auto buttons = r.removeFromBottom (80);
             trainB.setBounds (buttons.withY (buttons.getY() - 44).withHeight (36));
             colabB.setBounds (buttons.removeFromTop (36)); buttons.removeFromTop (8); filesB.setBounds (buttons.removeFromTop (36));
-            editB.setBounds (filesB.getBounds().removeFromLeft (112));
-            if (! isIr()) filesB.setBounds (filesB.getBounds().withTrimmedLeft (120));
+            {
+                auto b = filesB.getBounds();
+                editB.setBounds (b.removeFromLeft (72)); b.removeFromLeft (6); detailsB.setBounds (b.removeFromLeft (86)); b.removeFromLeft (6);
+                if (! isIr()) filesB.setBounds (b);
+            }
+            sheet.setBounds (getLocalBounds());
             auto ab = colabB.getBounds();
             originalB.setBounds (ab.removeFromLeft (ab.getWidth() / 2).withTrimmedRight (4)); capturedB.setBounds (ab.withTrimmedLeft (4));
 
@@ -603,7 +611,7 @@ namespace umbrella
         std::array<juce::TextButton, 3> makeB { juce::TextButton ("NAM"), juce::TextButton ("Cabinet IR"), juce::TextButton ("Reverb IR") };
         juce::TextButton templatesB { "Templates..." };
         juce::TextButton outboardB { "Outboard" }, pluginsB { "Plugin chain" }, dawB { "From a DAW" }, signalB { "Save the signal..." }, copyB { "Copy from a track..." }, mainB, otherB,
-                         trainB { "Train on this computer..." }, colabB { "Open Google Colab" }, filesB { "Show the files" }, editB { "Edit..." }, originalB { "Original" }, capturedB { "Capture" };
+                         trainB { "Train on this computer..." }, colabB { "Open Google Colab" }, filesB { "Show the files" }, editB { "Edit..." }, detailsB { "Details..." }, originalB { "Original" }, capturedB { "Capture" };
         std::array<juce::TextButton, Chain::kSlots> slots;
         struct Mic { juce::ComboBox name, input; juce::Rectangle<int> disc; };
         static constexpr int kOff = 1000;      // the "Off" item's id
@@ -659,6 +667,7 @@ namespace umbrella
         juce::ComboBox guitarC;
 
         // the Edit step: the capture as it was made (both sides of a pair), the settings, and what comes out of them
+        look::DetailsSheet sheet;
         look::EditPlate editPlate;
         look::EditControls editControls;
         EditSettings edits;
@@ -1181,9 +1190,21 @@ namespace umbrella
         // the training notebook, with the capture's name filled in
         static void putNotebook (const Package& p)
         {
-            const auto name = p.name().removeCharacters ("\"\\");
-            p.notebook().replaceWithText (juce::String::fromUTF8 (MdawAssets::TheUmbrella_ipynb, MdawAssets::TheUmbrella_ipynbSize)
-                                              .replace ("capture_name = \\\"My capture\\\"", "capture_name = \\\"" + name + "\\\""), false, false, nullptr);
+            p.notebook().replaceWithText (notebookFor (p), false, false, nullptr);
+        }
+        static juce::String notebookFor (const Package& p)
+        {
+            auto text = juce::String::fromUTF8 (MdawAssets::TheUmbrella_ipynb, MdawAssets::TheUmbrella_ipynbSize);
+            const auto d = detailsOf (p);
+            // each field of its form, as `field = \"what it says there\"`
+            const std::array<const char*, 6> form { "capture_name", "modeled_by", "gear_make", "gear_model", "gear_type", "tone_type" };
+            for (size_t i = 0; i < form.size(); ++i)
+            {
+                const auto start = juce::String (form[i]) + " = \\\"";
+                const int at = text.indexOf (start), from = at + start.length(), to = at < 0 ? -1 : text.indexOf (from, "\\\"");
+                if (to >= 0 && d.values[i].isNotEmpty()) text = text.replaceSection (from, to - from, d.values[i].removeCharacters ("\"\\\n\r"));
+            }
+            return text;
         }
 
         // a pair's two recordings side by side under their own names, to be picked together in Colab; the problem, if there is one
@@ -1192,9 +1213,73 @@ namespace umbrella
             const auto to = p.forColab(), other = p.partner().folder;
             to.getChildFile ("TheUmbrella.ipynb").deleteFile();
             if (! to.createDirectory() || ! p.recording().copyFileTo (to.getChildFile (p.name() + ".wav")) || ! p.partner().recording().copyFileTo (to.getChildFile (other.getFileName() + ".wav"))
-                || ! to.getChildFile ("TheUmbrella.ipynb").replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize))
+                || ! to.getChildFile ("TheUmbrella.ipynb").replaceWithText (notebookFor (p), false, false, nullptr))
                 return "Couldn't save to " + to.getFullPathName();
             return {};
+        }
+
+        // ---- what a .nam says about itself ----
+    public:
+        // this capture's, kept for its training and written into its .nam if that is here
+        void openDetails()
+        {
+            const bool two = partner.folder != juce::File();
+            const Package a = two ? leftOf() : package;
+            auto d = detailsOf (a);
+            juce::String score;
+            NamDetails there;
+            if (a.model().existsAsFile() && NamDetails::read (a.model(), there, score)) { there.fillFrom (d); d = there; }
+            if (two && d.name().endsWith (" L")) d.name() = d.name().dropLastCharacters (2);
+            sheet.saved = [this] (const NamDetails& n) { saveDetails (n); };
+            sheet.open (d, "Save", score.isNotEmpty() ? score : a.model().existsAsFile() ? juce::String ("The sound stays exactly as it is.") : juce::String ("Kept with this capture. Training writes them into the .nam."));
+        }
+        // any other .nam: the changes go into a copy
+        void openDetails (const juce::File& f)
+        {
+            NamDetails d; juce::String score;
+            if (! NamDetails::read (f, d, score)) { fail ("That isn't a .nam file, or it is damaged."); return; }
+            sheet.saved = [this, f] (const NamDetails& n)
+            {
+                const auto name = juce::File::createLegalFileName (n.values[0]).trim();
+                chooser = std::make_unique<juce::FileChooser> ("Save the copy", f.getParentDirectory().getNonexistentChildFile (name.isEmpty() ? f.getFileNameWithoutExtension() : name, ".nam", true), "*.nam");
+                chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting, [this, f, n] (const juce::FileChooser& fc)
+                {
+                    if (fc.getResult() == juce::File()) return;
+                    const auto to = fc.getResult().withFileExtension ("nam");
+                    if (const auto problem = n.write (f, to); problem.isNotEmpty()) { fail (problem); return; }
+                    bad = false; message = to.getFileName() + " is saved. It sounds exactly the same."; repaint (foot());
+                });
+            };
+            sheet.open (d, "Save a copy...", score.isNotEmpty() ? score : juce::String ("The sound stays exactly as it is, and so does the file you opened."));
+        }
+    private:
+        void saveDetails (const NamDetails& d)
+        {
+            const bool two = partner.folder != juce::File();
+            juce::String problem;
+            for (auto& p : two ? std::vector<Package> { leftOf(), rightOf() } : std::vector<Package> { package })
+            {
+                auto n = d;
+                if (two && n.name().isNotEmpty()) n.name() += p.isRight() ? " R" : " L";
+                if (! keepDetails (p, n)) problem = "Couldn't save to " + p.folder.getFullPathName();
+                putNotebook (p);
+                if (p.model().existsAsFile()) if (const auto e = n.write (p.model(), p.model()); e.isNotEmpty()) problem = e;
+            }
+            if (two && problem.isEmpty()) problem = packForColab (leftOf());
+            if (problem.isNotEmpty()) { fail (problem); return; }
+            bad = false; refresh();
+            message = package.model().existsAsFile() ? "The details are in the .nam. It sounds exactly the same." : "The details are kept. Training writes them into the .nam."; repaint (foot());
+        }
+        // what was filled in for a capture, into a .nam that has come back from its training
+        static void fillModel (const Package& p, bool trainedHere)
+        {
+            const auto kept = juce::JSON::parse (p.notes())["details"];
+            NamDetails there; juce::String score;
+            if (! p.model().existsAsFile() || ! NamDetails::read (p.model(), there, score)) return;
+            auto d = NamDetails::from (kept);
+            if (trainedHere) { if (d.name().isEmpty()) d.name() = p.name(); there = d; }   // the trainer's own words for the gear are only guesses
+            else there.fillFrom (d);
+            there.write (p.model(), p.model());
         }
 
         // ---- the Edit step ----
@@ -1416,7 +1501,7 @@ namespace umbrella
             trainB.setVisible (step == Step::train); trainB.setEnabled (free && signal != nullptr);
             colabB.setVisible (step == Step::train); colabB.setEnabled (free);
             filesB.setVisible (step >= Step::train);
-            editB.setVisible (step >= Step::train && ! isIr()); editB.setEnabled (free);
+            for (auto* b : { &editB, &detailsB }) { b->setVisible (step >= Step::train && ! isIr()); b->setEnabled (free); }
             for (auto* c : std::initializer_list<juce::Component*> { &editPlate, &editControls }) { c->setVisible (step == Step::edit); c->setEnabled (free); }
             editPlate.listen.setButtonText (io.active() && step == Step::edit ? "Stop" : "Listen");
             const bool heard = step == Step::listen && ! result.original.empty();
@@ -1874,6 +1959,11 @@ namespace umbrella
             m.addSubMenu ("Lay on the X-ray", x, ! all.empty() && ! ringOn);
             m.addItem ("X-ray a .nam file...", ! ringOn, false, [this] { chooseNam(); });
             m.addSeparator();
+            m.addItem ("Edit a .nam's details...", [this]
+            {
+                chooser = std::make_unique<juce::FileChooser> ("The .nam", juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Downloads"), "*.nam");
+                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc) { if (fc.getResult() != juce::File()) openDetails (fc.getResult()); });
+            });
             m.addItem ("Open a capture from another folder...", [this] { chooseCapture(); });   // brought here to be trained, on a USB stick say
             m.addItem ("Open the captures folder", [] { Package::home().createDirectory(); Package::home().revealToUser(); });
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (otherB));
@@ -1953,6 +2043,7 @@ namespace umbrella
                     trainer = nullptr;
                     if (problem == "Stopped.") { fail ("Training stopped. The recording is still here, so you can start it again."); return; }
                     if (problem.isNotEmpty()) { fail ("The training didn't work: " + problem); return; }
+                    for (auto* p : { &package, &partner }) if (p->folder != juce::File()) fillModel (*p, true);
                     loadModel (package.model());
                 };
             });
@@ -1987,6 +2078,7 @@ namespace umbrella
                     if (sc->problem.isNotEmpty()) { fail (sc->problem); return; }
                     busy = Busy::no; result = passage = *sc; side = passageSide = *sd; step = Step::listen;
                     if (f != package.model() && ! f.copyFileTo (package.model())) { fail ("Couldn't copy the .nam into the capture's folder."); return; }
+                    if (f != package.model()) fillModel (package, false);
                     if (partner.folder != juce::File() && sd->original.empty()) { openPackage (partner); return; }   // the other side's turn
                     refresh();
                     if (dry != nullptr) listenAgain();

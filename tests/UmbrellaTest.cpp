@@ -268,6 +268,17 @@ static void panel (const juce::File& signal, const juce::File& namFile)
         picture (v, "4 train");
         const auto all = Package::all();
         check (all.size() == 1 && all[0].notebook().loadFileAsString().contains ("capture_name = \\\"" + all[0].name() + "\\\"") && ! juce::JSON::parse (all[0].notebook()).isVoid() && all[0].notes().loadFileAsString().contains ("\"delayRemoved\": 60"), "with its notebook, its notes and the delay taken out");
+        // its details, filled in before training: kept with it, and in its notebook's form
+        v.openDetails(); picture (v, "4a details");
+        for (auto* c : v.getChildren()) if (auto* s = dynamic_cast<look::DetailsSheet*> (c); s != nullptr && s->isVisible())
+        {
+            auto d = s->details(); d.values = { all[0].name(), "Someone", "Fender", "Mustang \"III\"", "amp_cab", "clean" };
+            s->open (d, "Save", ""); press (*s, "Save");
+        }
+        {
+            const auto book = all[0].notebook().loadFileAsString();
+            check (juce::JSON::parse (all[0].notes())["details"]["gear_model"] == "Mustang \"III\"" && ! juce::JSON::parse (book).isVoid() && book.contains ("gear_model = \\\"Mustang III\\\"") && book.contains ("gear_type = \\\"amp_cab\\\"") && book.contains ("modeled_by = \\\"Someone\\\""), "its details are kept with it, and in the notebook");
+        }
         // the real trainer takes minutes, so only where one is given; two rounds of it
         if (Trainer::installed())
         {
@@ -280,6 +291,8 @@ static void panel (const juce::File& signal, const juce::File& namFile)
             v.trainFor (2);
             runFor (3000); picture (v, "4c training");
             check (waitFor (v, "Play", 400) && all[0].model().existsAsFile(), "and trains the capture, which then plays");
+            NamDetails d; juce::String score;
+            check (NamDetails::read (all[0].model(), d, score) && d.values[2] == "Fender" && d.values[4] == "amp_cab" && score.contains ("added together"), "and the .nam says what was filled in");
             picture (v, "4d trained here");
         }
         press (v, "New capture");
@@ -1265,6 +1278,32 @@ int main()
         check (wrong.error > 0.05, "the wrong one doesn't: " + juce::String (wrong.error * 100, 1) + "%");
         const auto junk = temp.getChildFile ("junk.nam"); junk.replaceWithText ("{}");
         check (score (junk, x, back).problem.isNotEmpty(), "a broken .nam is explained");
+    }
+
+    // ---- what a .nam says about itself ----
+    {
+        auto details = [&] (const juce::File& f, const juce::String& what)
+        {
+            const auto to = temp.getChildFile ("details.nam");
+            NamDetails d, back; juce::String score;
+            const bool read = NamDetails::read (f, d, score);
+            auto n = d; n.values = { juce::String::fromUTF8 ("Caf\xc3\xa9 \"6\" \\ {clean}"), "Someone", "Fender", "Mustang III", "amp_cab", "" };
+            const auto problem = n.write (f, to);
+            check (read && problem.isEmpty() && NamDetails::read (to, back, score) && back.values == n.values, what + ": the details are written and read back" + problem);
+            auto was = juce::JSON::parse (f), is = juce::JSON::parse (to);
+            check (juce::JSON::toString (was["weights"]) == juce::JSON::toString (is["weights"]) && juce::JSON::toString (was["config"]) == juce::JSON::toString (is["config"]) && was["metadata"]["loudness"] == is["metadata"]["loudness"] && juce::JSON::toString (was["metadata"]["training"]) == juce::JSON::toString (is["metadata"]["training"]), "and nothing else in it changes");
+            // back to what it said: then the file is what it was, letter for letter, where it had them all
+            d.write (to, to);
+            if (was["metadata"].hasProperty ("gear_make") && ! f.loadFileAsString().contains ("\\u")) check (to.loadFileAsString() == f.loadFileAsString(), "and back again, letter for letter");
+        };
+        details (juce::File (MDAW_NAM_EXAMPLE), "the example");
+        if (const auto real = juce::SystemStats::getEnvironmentVariable ("MDAW_TEST_DETAILS", {}); real.isNotEmpty()) details (juce::File (real), "a trained A2");
+        const auto odd = temp.getChildFile ("odd.nam");
+        for (auto* text : { R"({"architecture": "WaveNet", "config": {"metadata": {"name": "not this"}}, "weights": [1.5e-3, -2]})", R"({ "metadata": null, "architecture":"LSTM","config":{},"weights":[]})", R"({"config":{"a":"}\"{"},"metadata":{},"weights":[1],"architecture":"Linear"})" })
+        { odd.replaceWithText (text); details (odd, "an odd one"); }
+        odd.replaceWithText (R"({"architecture": "WaveNet", "config": {)");
+        NamDetails d; juce::String score;
+        check (! NamDetails::read (odd, d, score) && d.write (odd, odd).isNotEmpty() && odd.getSize() > 0, "a broken one is left alone");
     }
 
     { double r = 0; check (readWav (temp.getChildFile ("gone.wav"), r).empty(), "a recording that is gone is no trouble"); }

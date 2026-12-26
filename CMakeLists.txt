@@ -146,6 +146,7 @@ set(MDAW_APP_SOURCES
     Source/app/UmbrellaIr.h
     Source/app/UmbrellaGuitar.h
     Source/app/UmbrellaCapture.h
+    Source/app/UmbrellaDetails.h
     Source/app/UmbrellaLook.h
     Source/app/UmbrellaView.h
     Source/app/Loupe.h
