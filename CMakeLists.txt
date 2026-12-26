@@ -25,6 +25,11 @@ if(MSVC)
     target_compile_definitions(StripTest PRIVATE _USE_MATH_DEFINES)
 endif()
 
+# the U47 microphone amplifier as an output stage
+add_executable(U47AmpTest tests/U47AmpTest.cpp)
+target_include_directories(U47AmpTest PRIVATE Source)
+add_test(NAME U47AmpTest COMMAND U47AmpTest)
+
 add_executable(ConsoleBench bench/ConsoleBench.cpp)
 target_include_directories(ConsoleBench PRIVATE Source)
 target_link_libraries(ConsoleBench PRIVATE Threads::Threads)
