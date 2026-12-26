@@ -1893,7 +1893,12 @@ namespace umbrella
         // ---- training on this computer ----
         void trainHere()
         {
-            if (! Trainer::installed()) { fail ("The trainer isn't installed on this computer yet. Install TheUmbrella Trainer, or use Google Colab."); return; }
+            if (! Trainer::installed())
+            {
+                if (isShowing()) juce::URL ("https://github.com/rockymountainmusicman/TheUmbrella/releases").launchInDefaultBrowser();
+                fail ("The trainer isn't installed on this computer yet. Its download page is open in your browser. Install it, then press this again.");
+                return;
+            }
             trainer = std::make_shared<Trainer>();
             later (Busy::training, "Timing the real training on this computer, about a minute...", [this, t = trainer]
             {
