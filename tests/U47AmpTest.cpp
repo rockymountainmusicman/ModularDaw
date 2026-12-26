@@ -108,6 +108,26 @@ int main (int argc, char** argv)
         CHECK (std::abs (l.back()) < 1.0e-4f, "%.0f: falls silent afterwards (%.1e)", sr, std::abs (l.back()));
     }
 
+    // mix: left out it is 1; 0 is the dry sound; halfway does not comb, and in the lowest octave only dips a little, because the
+    // capsule and the coupling capacitor turn the phase there, as blending the real microphone would; turning it does not click
+    {
+        auto play = [&] (double hz, double mix, bool give)
+        {
+            Amp a; a.prepare (48000); std::vector<float> x (48000), y; for (size_t i = 0; i < x.size(); ++i) x[i] = 0.05f * (float) std::sin (kTwoPi * hz * (double) i / 48000.0); y = x;
+            for (int d = 0; d < 48000; d += 240) { if (give) a.run (x.data() + d, y.data() + d, 240, true, 3.0, mix); else a.run (x.data() + d, y.data() + d, 240, true, 3.0); }
+            return x;
+        };
+        auto rms = [] (const std::vector<float>& x) { double s = 0; for (size_t i = 24000; i < x.size(); ++i) s += (double) x[i] * x[i]; return std::sqrt (s / 24000.0); };
+        CHECK (play (100, 1.0, true) == play (100, 1.0, false), "mix 1 is exactly the stage without a mix");
+        double worst = 0, low = 0; for (double hz : { 20.0, 30.0, 40.0, 60.0, 100.0, 1000.0, 5000.0, 10000.0, 15000.0, 20000.0 }) { const double g = dB (rms (play (hz, 0.5, true)) / (0.05 / std::sqrt (2.0))); std::printf ("      mix at half, %5.0f Hz %+.2f dB\n", hz, g); double& w = hz < 100.0 ? low : worst; if (hz >= 40.0) w = std::max (w, std::abs (g)); }
+        CHECK (worst < 0.15 && low < 0.7, "mix at half: within %.2f dB from 100 Hz to 20 kHz, %.2f dB down to 40 Hz", worst, low);
+        const auto none = play (1000, 0.0, true); double off = 0; for (size_t i = 24000; i < none.size(); ++i) { const double t = (double) i - 0.6; off = std::max (off, std::abs (none[i] - 0.05 * std::sin (kTwoPi * 1000.0 * t / 48000.0))); }
+        CHECK (off < 0.0005, "mix 0 is the dry sound, about 0.6 samples later (largest difference %.5f of 0.05)", off);
+        Amp a; a.prepare (48000); double ph = 0; float last = 0, step = 0;
+        for (int b = 0; b < 700; ++b) { float x[64], y[64]; for (int i = 0; i < 64; ++i) { x[i] = y[i] = 0.25f * (float) std::sin (ph); ph += kTwoPi * 100.0 / 48000.0; } a.run (x, y, 64, true, 6.0, b % 40 < 20 ? 0.0 : 1.0); for (float v : x) { step = std::max (step, std::abs (v - last)); last = v; } }
+        CHECK (step < 1.6 * 0.25 * kTwoPi * 100.0 / 48000.0, "turning the mix does not click (steepest step %.2f of the tone's own)", step / (0.25 * kTwoPi * 100.0 / 48000.0));
+    }
+
     Amp a; a.prepare (48000); std::vector<float> l (48000), r (48000); for (auto& v : l) v = 0.3f * u (gen); r = l;
     const auto t0 = std::chrono::steady_clock::now();
     for (int k = 0; k < 10; ++k) for (int d = 0; d < 48000; d += 250) a.run (l.data() + d, r.data() + d, 250, true, 0);

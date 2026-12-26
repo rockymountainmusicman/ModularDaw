@@ -19,7 +19,8 @@
 // The omni capsule is used, because its low end reaches an octave lower: a whole mix needs it.
 //
 // The tube is alias-suppressed without oversampling (second-order ADAA, Adaa.h), about 0.6 samples of delay.
-// Off, it is a plain wire. drive is in dB: 0 puts a mix at -18 dBFS RMS where a 110 dB sound puts the microphone.
+// Off, it is a plain wire. mix blends it with the dry sound: 1 is the amplifier alone, 0 the dry sound, both in step with each other.
+// drive is in dB: 0 puts a mix at -18 dBFS RMS where a 110 dB sound puts the microphone.
 #include "Adaa.h"
 #include <algorithm>
 #include <cmath>
@@ -94,7 +95,7 @@ namespace mdaw::u47
         // true while there is something to hear, so the caller may skip it otherwise
         bool active (bool on) const { return on || w > 0.0; }
 
-        void run (float* l, float* r, int n, bool on, double drive)
+        void run (float* l, float* r, int n, bool on, double drive, double mix = 1.0)
         {
             if (! active (on)) return;                                  // off: a plain wire
             if (w <= 0.0)
@@ -109,11 +110,13 @@ namespace mdaw::u47
                 inTarget = capsuleVolts() * std::pow (10.0, drive / 20.0);
                 lossTarget = makeup (inTarget) * inTarget;
             }
-            if (fresh) { inGain = inTarget; loss = lossTarget; fresh = false; }
+            mix = std::isfinite (mix) ? std::clamp (mix, 0.0, 1.0) : 1.0;
+            if (fresh) { mixNow = mix; inGain = inTarget; loss = lossTarget; fresh = false; }
             float* ch[2] = { l, r };
             for (int i = 0; i < n; ++i)
             {
                 w = on ? std::min (1.0, w + fadeStep) : std::max (0.0, w - fadeStep);
+                mixNow += (mix - mixNow) * glide;
                 inGain += (inTarget - inGain) * glide; loss += (lossTarget - loss) * glide;
                 const double outGain = loss / inGain;               // always what the way in took off, also while the drive is moving
                 for (int c = 0; c < 2; ++c)
@@ -123,7 +126,7 @@ namespace mdaw::u47
                     const double plate = s.comp.process (s.tube.process (grid (s, x * inGain), ref()));
                     const double wet = transformer (s, plate) * outGain;
                     const double dry = s.dry.process (x);
-                    ch[c][i] = (float) (dry + (wet - dry) * w);
+                    ch[c][i] = (float) (dry + (wet - dry) * w * mixNow);
                 }
             }
         }
@@ -200,6 +203,7 @@ namespace mdaw::u47
 
         double sr = 48000.0, dt = 1.0 / 48000.0, fadeStep = 1.0, glide = 1.0, sourceR = 13.0e3;
         double w = 0.0, driveDb = 1.0e9, inTarget = 0.0, lossTarget = 1.0, inGain = 1.0, loss = 1.0;
+        double mixNow = 1.0;
         bool fresh = true;
         Side side[2];
     };
