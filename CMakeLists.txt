@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(ModularDAW VERSION 0.2.0 LANGUAGES C CXX)
+project(ModularDAW VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -74,7 +74,7 @@ endif()
 # Dynamo, RaQ and UltimateFX inserts (Source/app/*Unit.h include them from its effects folder).
 FetchContent_Declare(TheWorkshop
     GIT_REPOSITORY https://github.com/rockymountainmusicman/theworkshop.git
-    GIT_TAG 7506a624cd5d43de07ee97b63e06c8ffc6bd8715)
+    GIT_TAG 6dd88fb46980a98e88ccca486a23eafd3907c347)
 FetchContent_GetProperties(TheWorkshop)
 if(NOT theworkshop_POPULATED)
     FetchContent_Populate(TheWorkshop)

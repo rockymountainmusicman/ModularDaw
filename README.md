@@ -953,6 +953,8 @@ MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit ye
 - **Duplicate track** (with its recordings, or settings only) puts the copy right next to the track, with its strip,
   pan, fader, plugins, sends and cords. **Delete this track** removes any track, not just the last one; Ctrl Z brings
   it back with its plugins and takes.
+- Version 0.3.0 for Modular DAW and the desks, with The Workshop 0.3.0 (Space Mod, Cabby, The Direct Line) and
+  TheUmbrella 0.5.0.
 - Instrument tracks get the same: duplicate (the same instrument and sound, with or without its MIDI) and delete.
 
 ## December 25 (later)
