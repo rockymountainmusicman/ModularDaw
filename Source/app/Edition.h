@@ -17,6 +17,12 @@ namespace edition
 {
     inline constexpr bool ridgeline = MDAW_EDITION == 2;
     inline constexpr bool umbrella = MDAW_EDITION == 7;
+    // TheUmbrella loaded in a DAW, where the interface belongs to the DAW
+   #ifdef MDAW_PLUGIN
+    inline constexpr bool plugin = true;
+   #else
+    inline constexpr bool plugin = false;
+   #endif
     // one of the desks as a program of its own: it opens on that desk, and its projects stay on it
     // (Ridgeline 16 too, since December 25: every desk's own program is that desk alone, so all five work alike)
     inline constexpr bool singleDesk = MDAW_EDITION >= 2 && MDAW_EDITION <= 6;

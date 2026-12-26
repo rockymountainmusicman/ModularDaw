@@ -48,7 +48,8 @@ namespace umbrella
             addAndMakeVisible (templatesB);
 
             for (auto* b : { &outboardB, &pluginsB, &dawB }) { b->setClickingTogglesState (true); b->setRadioGroupId (1); addAndMakeVisible (*b); }
-            outboardB.setTooltip ("Real gear: out of the interface, through your amp or pedal, and back in");
+            outboardB.setTooltip (edition::plugin ? "Out of this track, through another channel or your real gear, and back into this track" : "Real gear: out of the interface, through your amp or pedal, and back in");
+            if (edition::plugin) { outboardB.setButtonText ("This DAW"); dawB.setButtonText ("From files"); }
             pluginsB.setTooltip ("Plugins, NAMs and IRs, played through inside the app");
             outboardB.onClick = [this] { if (outboardB.getToggleState()) setFrom (From::outboard); };
             pluginsB.onClick = [this] { if (pluginsB.getToggleState()) setFrom (From::plugins); };
@@ -58,9 +59,9 @@ namespace umbrella
             signalB.onClick = [this] { chooseSignalCopy(); };
             addChildComponent (signalB);
 
-            sendC.onChange = [this] { changed(); };
+            sendC.onChange = [this] { if (edition::plugin) levelForSource(); changed(); };
             addChildComponent (sendC);
-            sendC.setTooltip ("The output your gear is plugged into");
+            sendC.setTooltip (edition::plugin ? "Where the test signal comes out: this track, or a second TheUmbrella in front of the amp, for a DAW that doesn't allow a loop" : "The output your gear is plugged into");
             for (size_t i = 0; i < (size_t) kMics; ++i)
             {
                 auto& m = mics[i];
@@ -97,7 +98,7 @@ namespace umbrella
             sendDb.setDoubleClickReturnValue (true, -20.0);
             sendDb.setTextValueSuffix (" dB");
             sendDb.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 22);
-            sendDb.setTooltip ("How loud the test signal leaves the interface. Start low and come up.");
+            sendDb.setTooltip (edition::plugin ? "How loud the test signal is. For real gear start low and come up. For plugins on another channel, 0 dB is right." : "How loud the test signal leaves the interface. Start low and come up.");
             sendDb.onValueChange = [this] { changed(); };
             addChildComponent (sendDb);
 
@@ -302,10 +303,16 @@ namespace umbrella
                 { "Reverb plugin", 2, false, 0, {}, "Load a reverb, fully wet, with its modulation off." },
                 { "Reverb in any DAW", 2, false, 0, {}, "Only the reverb on the track, fully wet, modulation off.", false, true } };
             std::vector<std::unique_ptr<juce::XmlElement>> v;
-            for (auto& t : all)
+            for (auto t : all)
             {
+                if (edition::plugin && t.daw)   // here it is a loop between two channels, not files
+                {
+                    t.outboard = true; t.daw = false; t.send = 0; t.mics = { "Line" };
+                    t.hint = t.make == 0 ? "This track's output to a bus, that bus into the amp's channel, and that channel's output to this track's input."
+                                         : "This track's output to a bus, that bus into the other channel, and that channel's output to this track's input.";
+                }
                 auto x = std::make_unique<juce::XmlElement> ("UmbrellaTemplate");
-                x->setAttribute ("name", t.name); x->setAttribute ("make", t.make); x->setAttribute ("outboard", t.outboard);
+                x->setAttribute ("name", edition::plugin ? juce::String (t.name).replace ("in any DAW", "on another channel") : juce::String (t.name)); x->setAttribute ("make", t.make); x->setAttribute ("outboard", t.outboard);
                 x->setAttribute ("sendDb", t.send); x->setAttribute ("hint", t.hint); if (t.ring) x->setAttribute ("ring", 1); if (t.daw) x->setAttribute ("daw", 1);
                 for (size_t i = 0; i < t.mics.size(); ++i) { auto* m = x->createNewChildElement ("Mic"); m->setAttribute ("name", t.mics[i]); m->setAttribute ("index", (int) i); }
                 v.push_back (std::move (x));
@@ -716,7 +723,7 @@ namespace umbrella
             auto label = [&] (juce::Rectangle<int> under, const juce::String& t) { g.setColour (look::soft); g.setFont (look::text (13.5f)); g.drawText (t, under.translated (0, -18).withHeight (17), juce::Justification::centredLeft); };
             if (from == From::outboard)
             {
-                label (sendC.getBounds(), "Send to your gear"); label (sendDb.getBounds(), "Send level");
+                label (sendC.getBounds(), edition::plugin ? "Send the signal from" : "Send to your gear"); label (sendDb.getBounds(), "Send level");
                 label (left().withY (mics[0].name.getY()), ringOn ? "The mic, and its first input" : "What comes back");
                 if (ringOn) label (ringC.getBounds(), "How many of it do you have?");
                 else for (size_t i = 0; i < mics.size(); ++i) { const bool open = step <= Step::capture && kept.size() + i < (size_t) kMaxLayers; look::disc (g, mics[i].disc.toFloat(), open ? kept.size() + i : i, open && inputOf (i) >= 0); }
@@ -728,7 +735,8 @@ namespace umbrella
                                                       + (ringOn ? "4. One recording for each spot, all from the same start. Name them 1 to 8, then bring them in together." : "4. Bring it in here. Several mics can come in together, if they all start at the same point."), look::soft, 13.5f);
             g.setColour (look::soft); g.setFont (look::text (13.5f));
             g.drawText ("Capture name", nameLabel, juce::Justification::centredLeft);
-            if (from == From::outboard && sendC.getSelectedItemIndex() >= 0 && sendC.getSelectedItemIndex() < 2)
+            if (offRate()) paragraph (g, hintArea, rateWords(), look::red, 13.5f);
+            else if (! edition::plugin && from == From::outboard && sendC.getSelectedItemIndex() >= 0 && sendC.getSelectedItemIndex() < 2)
                 paragraph (g, hintArea, "This output is usually your speakers. Turn them down, or pick another output.", look::red, 13.5f);
             else paragraph (g, hintArea, hint.isNotEmpty() ? hint : make == Make::nam ? juce::String ("Turn off reverb, delay and modulation before you capture.")
                                        : make == Make::cabinet ? juce::String ("Keep it clean: an IR holds the tone of a speaker, not distortion.") : juce::String ("Set the reverb fully wet, with its modulation off."), look::soft, 13.5f);
@@ -765,14 +773,14 @@ namespace umbrella
                 {
                     paragraph (g, r.withTrimmedBottom (88), "The left and the right are saved. Google's free computers can train both in one go:\n\n"
                                   "1. Open Google Colab, choose Upload, and pick TheUmbrella.ipynb. Everything is in the \"For Colab\" folder, which Show the files opens.\n\n"
-                                  "2. Run its steps from the top. When it asks for a recording, pick both: \"" + leftOf().name() + ".wav\" and \"" + rightOf().name() + ".wav\".\n\n"
+                                  "2. Press play there, and give it both recordings: \"" + leftOf().name() + ".wav\" and \"" + rightOf().name() + ".wav\".\n\n"
                                   "3. Load the two .nam files it gives you here, first the left (L), then the right (R).");
                     return;
                 }
                 paragraph (g, r.withTrimmedBottom (88), "Your recording is saved. Google's free computers can train it:\n\n"
                               "1. Open Google Colab, choose Upload, and pick TheUmbrella.ipynb from this capture's folder.\n\n"
-                              "2. Run its steps from the top. When it asks for a recording, give it recording.wav from the same folder.\n\n"
-                              "3. Come back here with the .nam it gives you.\n\n"
+                              "2. Press play there, and give it recording.wav from the same folder. The rest happens by itself: keep the page open until the .nam arrives.\n\n"
+                              "3. Load the .nam here.\n\n"
                               "You can close this and come back later: Earlier captures keeps your place.");
                 return;
             }
@@ -1058,7 +1066,7 @@ namespace umbrella
         void playMix (double from)
         {
             auto* d = devices.getCurrentAudioDevice();
-            if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
+            if (d == nullptr) { fail (noAudio()); return; }
             if (stopTape) stopTape();
             const int turn = ++mixing;
             worker.addJob ([this, turn, from, x = ray, set = settings, picked = dry, guitar = signal, swept = sweep, space = make == Make::space, two = wantsPair(), trim = plate.trims(), rate = d->getCurrentSampleRate(), safe = juce::Component::SafePointer<View> (this)]
@@ -1158,12 +1166,20 @@ namespace umbrella
                 {
                     if (err.isNotEmpty()) { fail (err); return; }
                     busy = Busy::no; package = p; partner = {}; report = *r;
-                    package.notebook().replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize);
+                    putNotebook (package);
                     recording = std::make_shared<const Mono> (std::move (r->aligned));
                     step = Step::train;
                     refresh();
                 };
             });
+        }
+
+        // the training notebook, with the capture's name filled in
+        static void putNotebook (const Package& p)
+        {
+            const auto name = p.name().removeCharacters ("\"\\");
+            p.notebook().replaceWithText (juce::String::fromUTF8 (MdawAssets::TheUmbrella_ipynb, MdawAssets::TheUmbrella_ipynbSize)
+                                              .replace ("capture_name = \\\"My capture\\\"", "capture_name = \\\"" + name + "\\\""), false, false, nullptr);
         }
 
         // a pair's two recordings side by side under their own names, to be picked together in Colab; the problem, if there is one
@@ -1229,7 +1245,7 @@ namespace umbrella
         void playEdit (double from)
         {
             auto* d = devices.getCurrentAudioDevice();
-            if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
+            if (d == nullptr) { fail (noAudio()); return; }
             if (edited == nullptr || unedited == nullptr) return;
             if (stopTape) stopTape();
             const auto a = at (Edited::kFrom), b = at (Edited::kTo);
@@ -1285,7 +1301,7 @@ namespace umbrella
                 {
                     if (err.isNotEmpty()) { fail (err); return; }
                     busy = Busy::no; package = p; partner = p.partner(); recording = rec; result = side = {};
-                    for (auto* q : { &package, &partner }) if (q->folder != juce::File()) q->notebook().replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize);
+                    for (auto* q : { &package, &partner }) if (q->folder != juce::File()) putNotebook (*q);
                     clearLayers(); report = {}; report.bands = bands;
                     unedited = nullptr; edited = nullptr; step = Step::train;
                     refresh();
@@ -1317,7 +1333,7 @@ namespace umbrella
                 {
                     if (err.isNotEmpty()) { fail (err); return; }
                     busy = Busy::no; package = p; partner = p.partner(); report = *l; result = side = {};
-                    for (auto* q : { &package, &partner }) q->notebook().replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize);
+                    for (auto* q : { &package, &partner }) putNotebook (*q);
                     recording = std::make_shared<const Mono> (std::move (l->aligned));
                     step = Step::train;
                     refresh();
@@ -1414,6 +1430,7 @@ namespace umbrella
                 bool any = false; for (auto& q : settings) any = any || q.on;
                 mainB.setButtonText (kept.size() > 1 ? (wantsPair() ? "Save the pair" : "Save the mix") : "Save"); mainB.setEnabled (any && kept.size() > 1); otherB.setButtonText (ringOn ? "The ring..." : "Add a layer...");
             }
+            else if (asking()) { mainB.setButtonText (canSetRate() ? "Set to 48 kHz" : step == Step::source ? startWord() : "Capture"); mainB.setEnabled (sourceReady()); otherB.setButtonText ("Go on anyway"); }
             else if (step == Step::source && onRing() && ! kept.empty()) { mainB.setButtonText (startWord()); mainB.setEnabled (sourceReady() && kept.size() < (size_t) ring::kSpots); otherB.setButtonText (kept.size() > 1 ? "To the X-ray" : "Start again"); }
             else if (step == Step::edit) { mainB.setButtonText (package.partner().folder == juce::File() ? "Save the edit" : "Save the pair"); mainB.setEnabled (edits.any() && signal != nullptr); otherB.setButtonText ("Back"); }
             else if (step == Step::train) { mainB.setButtonText ("Load the .nam"); otherB.setButtonText ("New capture"); }
@@ -1435,11 +1452,11 @@ namespace umbrella
                     message = from == From::daw ? (! kept.empty() ? juce::String ((int) kept.size()) + (onRing() ? " of 8 are in. The next ones go on from there." : " on the X-ray. The next ones join them.")
                                                      : onRing() ? "Save the signal, record it at each spot in your DAW, then bring the recordings in."
                                                                 : "Save the signal, play it through your rig in any DAW, then bring the recording in.")
-                            : from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? "Turn on your interface in Audio settings first."
+                            : from == From::outboard ? (devices.getCurrentAudioDevice() == nullptr ? noAudio()
                                                        : onRing() && inputOf (0) >= 0 && ! enoughInputs() ? juce::String (ringMics) + " mics need " + juce::String (ringMics) + " inputs in a row, and there are " + juce::String (inputsOn() - inputOf (0)) + " from " + mics[0].input.getText() + " on. Fewer mics can go round in more passes."
                                                        : onRing() && deviceReady() ? ringWords()
-                                                       : deviceReady() ? (kept.empty() ? "Plug the output into your gear and your gear, or a mic on it, into an input. Then Check." : "Move the mics, leave the gear as it was, and Check. These join the " + juce::String (kept.size()) + " on the X-ray.")
-                                                                       : "Turn on an input and an output in Audio settings first.")
+                                                       : deviceReady() ? (edition::plugin && kept.empty() ? pluginWords() : kept.empty() ? "Plug the output into your gear and your gear, or a mic on it, into an input. Then Check." : "Move the mics, leave the gear as it was, and Check. These join the " + juce::String (kept.size()) + " on the X-ray.")
+                                                                       : edition::plugin ? "Choose the input that brings the sound back." : "Turn on an input and an output in Audio settings first.")
                                                      : chain.empty() ? (edition::umbrella ? "Load the plugins to capture." : "Load the plugins to capture, or copy them from a track.")
                                                      : rights.getToggleState() ? "Ready to check the chain." : "Tick the license box when you know you may capture these plugins.";
                 else message = onRing() ? "All good at " + juce::String (ringMics == 1 ? "spot " : "spots ") + spotNumbers (ringPass()) + ". Capture it: " + playTime() + ", and the amp must stay as it is."
@@ -1449,6 +1466,11 @@ namespace umbrella
             repaint();
         }
 
+        juce::String pluginWords() const
+        {
+            return sendC.getSelectedItemIndex() >= kFirstPartner ? "The signal comes out of the other TheUmbrella, in front of the amp. This one goes after the amp, or on the bus it feeds. Then Check."
+                                                                 : "Send this track to the amp's channel or out to your gear, and bring it back into this track's input, with input monitoring on. Then Check.";
+        }
         juce::String startWord() const { return from == From::daw ? "Bring it in..." : "Check"; }
         juce::String ringWords() const
         {
@@ -1475,13 +1497,50 @@ namespace umbrella
             else if (step == Step::listen) togglePlay();
             else if (! ready()) download();
             else if (from == From::daw) chooseRecordings();
+            else if (asking() && canSetRate()) setRate();
+            else if (offRate() && std::abs (rateOf() - rateTaken) > 0.5) askRate();
             else run (step != Step::source);
         }
+
+        // ---- a NAM is made at 48 kHz ----
+        double rateOf() const { auto* d = devices.getCurrentAudioDevice(); return d != nullptr ? d->getCurrentSampleRate() : kRate; }
+        bool offRate() const { return make == Make::nam && from == From::outboard && std::abs (rateOf() - kRate) > 0.5; }
+        static juce::String kilo (double hz) { return juce::String (hz / 1000.0, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " kHz"; }
+        juce::String rateWords() const
+        {
+            return edition::plugin ? "Your DAW's project runs at " + kilo (rateOf()) + ". A NAM capture should be made at 48 kHz: set the project to 48 kHz first."
+                                   : "Your interface runs at " + kilo (rateOf()) + ". A NAM capture should be made at 48 kHz: set it" + (edition::umbrella ? " in Audio settings" : " in Settings") + " first.";
+        }
+        bool asking() const { return askedRate && offRate() && step <= Step::capture; }   // the two buttons are the answers then
+        void askRate() { askedRate = true; fail (canSetRate() ? "Your interface runs at " + kilo (rateOf()) + ", and a NAM capture should be made at 48 kHz. TheUmbrella can switch it for you." : rateWords()); }
+        // only where the interface is ours: a DAW's project has its own rate
+        bool canSetRate() const
+        {
+            auto* d = devices.getCurrentAudioDevice();
+            return edition::umbrella && ! edition::plugin && d != nullptr && d->getAvailableSampleRates().contains (kRate);
+        }
+    public:
+        void setRate()
+        {
+            askedRate = false;
+            auto set = devices.getAudioDeviceSetup();
+            set.sampleRate = kRate;
+            const auto problem = devices.setAudioDeviceSetup (set, true);
+            followDevice();
+            if (problem.isNotEmpty() || offRate()) { fail ("The interface stayed at " + kilo (rateOf()) + ". Set it to 48 kHz in its own control panel."); return; }
+            changed();   // the check waits for a press: the hint may have more to say, such as that this output goes to the speakers
+            message = "Your interface is at 48 kHz now. Then Check."; repaint (foot());
+        }
+        void takeRate() { askedRate = false; rateTaken = rateOf(); mainAction(); }   // until the rate changes again
+    private:
+        double rateTaken = 0.0;
+        bool askedRate = false;
 
         void otherAction()
         {
             bad = false;
-            if (step == Step::edit) { io.stop(); ++mixing; redo = 0; unedited = nullptr; edited = nullptr; openPackage (package); }
+            if (asking()) takeRate();
+            else if (step == Step::edit) { io.stop(); ++mixing; redo = 0; unedited = nullptr; edited = nullptr; openPackage (package); }
             else if (step >= Step::train) { io.stop(); package = partner = {}; recording = nullptr; clearLayers(); result = side = {}; report = {}; step = Step::source; refresh(); }
             else if (! ready()) chooseSignal();
             else if (step == Step::source && onRing() && ! kept.empty()) { if (kept.size() > 1) step = Step::xray; else clearLayers(); refresh(); }
@@ -1629,6 +1688,17 @@ namespace umbrella
     private:
         juce::String broughtIn;   // the files' names
 
+        static juce::String noAudio() { return edition::plugin ? "Your DAW isn't running its audio." : "Turn on your interface in Audio settings first."; }
+        // straight into another plugin 0 dB is right; this track may lead to real gear, so back to it is back to low
+        void levelForSource()
+        {
+            const bool partner = sendC.getSelectedItemIndex() >= kFirstPartner;
+            if (partner != toPartner) sendDb.setValue (partner ? 0.0 : -20.0, juce::dontSendNotification);
+            toPartner = partner;
+        }
+        bool toPartner = false;
+        static constexpr int kFirstPartner = 2;   // in a plugin: the outputs from here on are other TheUmbrellas
+
         // ---- checking and capturing ----
         juce::String sourceText() const
         {
@@ -1661,7 +1731,7 @@ namespace umbrella
                 return;
             }
             auto* d = devices.getCurrentAudioDevice();
-            if (d == nullptr) { step = Step::source; fail ("The interface is off. Turn it on in Audio settings."); return; }
+            if (d == nullptr) { step = Step::source; fail (noAudio()); return; }
             if (stopTape) stopTape();
             const double rate = d->getCurrentSampleRate();
             const int out = sendC.getSelectedItemIndex();
@@ -1672,7 +1742,7 @@ namespace umbrella
             dropouts = std::max (0, d->getXRunCount());
             lastPosition = 0; stalled = 0; returnDb = -100.0f;
             started = false;
-            later (what, whole ? "Capturing. Please don't touch the gear." : "Checking. You should hear it in your gear.", [this, play, rate, out, in, db]
+            later (what, whole ? edition::plugin ? "Capturing. Leave the DAW's play and stop buttons alone." : "Capturing. Please don't touch the gear." : edition::plugin ? "Checking..." : "Checking. You should hear it in your gear.", [this, play, rate, out, in, db]
             {
                 io.record (*play, rate, out, in, db);
                 return [this] { started = true; if (cancel.load()) stopEverything(); };
@@ -1727,7 +1797,7 @@ namespace umbrella
                     auto r = examine (*play, got[i], From::outboard, start);
                     if (lost > 0)
                     {
-                        r.add (Check::problem, "Dropouts", juce::String (lost), "The computer couldn't keep up. Choose a bigger buffer in Audio settings.");
+                        r.add (Check::problem, "Dropouts", juce::String (lost), edition::plugin ? "The computer couldn't keep up. Choose a bigger buffer in your DAW." : "The computer couldn't keep up. Choose a bigger buffer in Audio settings.");
                         r.usable = false;
                     }
                     usable = usable && r.usable;
@@ -1778,7 +1848,7 @@ namespace umbrella
             partner = {};
             package = Package::save (Package::home(), nameE.getText(), r, from, sourceText(), err);
             if (err.isNotEmpty()) { fail (err); return; }
-            package.notebook().replaceWithData (MdawAssets::TheUmbrella_ipynb, (size_t) MdawAssets::TheUmbrella_ipynbSize);
+            putNotebook (package);
             recording = std::make_shared<const Mono> (r.aligned);
             step = Step::train;
             refresh();
@@ -1843,7 +1913,7 @@ namespace umbrella
         void play (double from)
         {
             auto* d = devices.getCurrentAudioDevice();
-            if (d == nullptr) { fail ("The interface is off. Turn it on in Audio settings."); return; }
+            if (d == nullptr) { fail (noAudio()); return; }
             if (stopTape) stopTape();
             io.choose (capturedB.getToggleState());
             const DevicePass::Right other { side.original, side.captured };
@@ -1872,9 +1942,9 @@ namespace umbrella
         }
 
         // ---- the clock ----
-        void timerCallback() override
+    public:
+        void followDevice()   // a plugin calls it too, before it puts a session's setup in
         {
-            chain.collect();
             // the interface's channels, when it changes
             juce::String now;
             auto* d = devices.getCurrentAudioDevice();
@@ -1884,11 +1954,12 @@ namespace umbrella
             {
                 outs = names (d->getOutputChannelNames(), d->getActiveOutputChannels());
                 ins = names (d->getInputChannelNames(), d->getActiveInputChannels());
-                now = d->getName() + "|" + outs.joinIntoString ("|") + "||" + ins.joinIntoString ("|");
+                now = d->getName() + "|" + juce::String (d->getCurrentSampleRate()) + "|" + outs.joinIntoString ("|") + "||" + ins.joinIntoString ("|");
             }
             if (now != deviceNow)
             {
                 deviceNow = now;
+                const auto sentTo = sendC.getText();
                 sendC.clear (juce::dontSendNotification);
                 for (int i = 0; i < outs.size(); ++i) sendC.addItem (outs[i], i + 1);
                 for (size_t m = 0; m < mics.size(); ++m)   // each keeps its input if it is still there; to begin with, the first one is on
@@ -1901,9 +1972,22 @@ namespace umbrella
                     c.setSelectedId (ins.contains (was) ? ins.indexOf (was) + 1 : m == 0 && ! ins.isEmpty() ? 1 : kOff, juce::dontSendNotification);
                 }
                 sendC.setSelectedItemIndex (outs.size() > 2 ? 2 : outs.size() - 1, juce::dontSendNotification);   // not the speakers, if there is another
+                if (edition::plugin)   // this track, until there is a second TheUmbrella to send from; then as it was chosen
+                {
+                    const int was = outs.indexOf (sentTo);
+                    sendC.setSelectedItemIndex (was >= kFirstPartner ? was : outs.size() > kFirstPartner ? kFirstPartner : 0, juce::dontSendNotification);
+                    levelForSource();
+                }
                 if (io.active() && step >= Step::xray) io.stop();
+                askedRate = false; if (std::abs (rateOf() - rateTaken) > 0.5) rateTaken = 0.0;
                 changed(); refresh();
             }
+        }
+    private:
+        void timerCallback() override
+        {
+            chain.collect();
+            followDevice();
             // the chain as loaded
             juce::StringArray c;
             for (int s = 0; s < Chain::kSlots; ++s)
@@ -1923,6 +2007,19 @@ namespace umbrella
                 if (const float p = io.takePeak(); p > 0) returnDb = std::max (toDb (p), returnDb - 2.0f);
                 stalled = io.position() == lastPosition ? stalled + 1 : 0;
                 lastPosition = io.position();
+                if (io.lostTheSong())
+                {
+                    io.stop(); started = false; step = Step::source;
+                    fail ("The song stopped, started or jumped in the middle, so the take was thrown away. Turn its loop off, and leave play and stop alone.");
+                    return;
+                }
+                if (edition::plugin && stalled > 45)
+                {
+                    io.stop(); started = false; step = Step::source;
+                    fail (sendC.getSelectedItemIndex() >= kFirstPartner ? "No audio is arriving. Both tracks have to be running: turn on input monitoring, or press play in your DAW first."
+                                                                        : "No audio is arriving: your DAW isn't running this track. Turn on its input monitoring, or press play first.");
+                    return;
+                }
                 if (stalled > 45) { io.stop(); started = false; step = Step::source; fail ("The interface stopped answering, so the take was thrown away. Check its cable and Audio settings."); return; }
             }
             if (redo > 0 && --redo == 0 && step == Step::edit) workOutEdit();

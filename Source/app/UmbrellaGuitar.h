@@ -88,7 +88,8 @@ namespace umbrella::guitar
             // a softer pick stroke has fewer of the high ones
             const double a = level * n.hard * heard / on * std::sin (pi * k * pick) / k / (1.0 + std::pow (f / (900.0 + 1500.0 * n.hard), 2.0));
             const double loss = n.muted ? 9.0 + 0.012 * f : 0.7 + 0.0024 * f;
-            std::complex<double> z = std::polar (a, 0.7 * k * k), step = std::polar (std::exp (-loss / kRate), 2 * pi * f / kRate);
+            // `a` can be negative, which std::polar doesn't take: on a Mac it gives nan
+            std::complex<double> z = a * std::polar (1.0, 0.7 * k * k), step = std::polar (std::exp (-loss / kRate), 2 * pi * f / kRate);
             const double stop = std::exp (-60.0 / kRate);
             for (size_t i = 0; i < sound + ring && from + i < out.size(); ++i)
             {
