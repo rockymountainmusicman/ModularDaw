@@ -23,6 +23,20 @@ namespace vst3find
         return path.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false);
     }
 
+    // The same plugin's file name. Six of ours were renamed: Windows and the Mac keep the old file name, on Linux the file has the new one.
+    inline bool sameFileName (const juce::String& a, const juce::String& b)
+    {
+        if (a.equalsIgnoreCase (b)) return true;
+        static const char* const renamed[][2] = { { "uFEQ", "The Scalpel" }, { "uF76", "The Black and Blue" }, { "uFx Tuner", "The U-Tuner" },
+                                                  { "The King", "The Unicycle" }, { "The Horseman", "The Unicorn" }, { "TheDarkOne", "The Dual" } };
+        for (auto& r : renamed)
+        {
+            const auto was = juce::String (r[0]) + ".vst3", now = juce::String (r[1]) + ".vst3";
+            if ((a.equalsIgnoreCase (was) && b.equalsIgnoreCase (now)) || (a.equalsIgnoreCase (now) && b.equalsIgnoreCase (was))) return true;
+        }
+        return false;
+    }
+
     // The description to load: d itself when its file is there, else the same plugin where it is installed on this computer, else d
     // (loading it then reports that the file is missing). 'installed' gives the VST3 files of this computer; it is only asked when needed.
     inline juce::PluginDescription resolve (const juce::PluginDescription& d, const juce::Array<juce::PluginDescription>& known,
@@ -35,7 +49,7 @@ namespace vst3find
         const auto wanted = fileNameOf (d.fileOrIdentifier);
         if (wanted.isEmpty()) return d;
         for (auto& path : installed())
-            if (fileNameOf (path).equalsIgnoreCase (wanted))
+            if (sameFileName (fileNameOf (path), wanted))
             {
                 juce::OwnedArray<juce::PluginDescription> found;
                 vst3.findAllTypesForFile (found, path);
