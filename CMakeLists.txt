@@ -18,6 +18,9 @@ target_link_libraries(GraphTest PRIVATE Threads::Threads)
 target_include_directories(GraphTest PRIVATE Source tests)
 add_test(NAME GraphTest COMMAND GraphTest)
 
+add_executable(RadioAmpTest tests/RadioAmpTest.cpp)   # the Telefunken radio amplifier
+add_test(NAME RadioAmpTest COMMAND RadioAmpTest)
+
 add_executable(StripTest tests/StripTest.cpp)
 target_include_directories(StripTest PRIVATE Source)
 add_test(NAME StripTest COMMAND StripTest)
