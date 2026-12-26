@@ -17,6 +17,7 @@
 #include "Graph.h"
 #include "ConsoleModules.h"
 #include "Adaa.h"
+#include "Bookends.h"
 #include "WideDesk.h"
 
 #include <cmath>
@@ -257,7 +258,12 @@ namespace mdaw
             compEnv = gateEnv = 0; compGain = gateGain = 1; holdLeft = 0; wideDyn.reset();
             driveL.reset(); driveR.reset();
             lastModel = -1; dcL = dcR = 0; lastLustre = 0;
+            boost.prepare (sampleRate);
         }
+
+        // Bookends (Bookends.h): the console points a track's strip at the switch; buses leave it null
+        const std::atomic<bool>* bookends = nullptr;
+        bookends::TrackBoost boost;
 
         void process (const StereoBuf* in, StereoBuf* out, int n) override
         {
@@ -265,11 +271,23 @@ namespace mdaw
 
             // input gain (ramped) and phase
             const float tIn = dbToGain (inputDb.load()) * (phase.load() ? -1.0f : 1.0f);
-            for (int i = 0; i < n; ++i)
+            if (bookends != nullptr)   // the booster sits in front of the strip, like a pedal before the preamp
             {
-                const float g = inGain + (tIn - inGain) * (float) (i + 1) / (float) n;
-                l[i] = in[0].l[i] * g; r[i] = in[0].r[i] * g;
+                if (l != in[0].l) std::copy (in[0].l, in[0].l + n, l);
+                if (r != in[0].r) std::copy (in[0].r, in[0].r + n, r);
+                boost.run (l, r, n, bookends->load());
+                for (int i = 0; i < n; ++i)
+                {
+                    const float g = inGain + (tIn - inGain) * (float) (i + 1) / (float) n;
+                    l[i] *= g; r[i] *= g;
+                }
             }
+            else
+                for (int i = 0; i < n; ++i)
+                {
+                    const float g = inGain + (tIn - inGain) * (float) (i + 1) / (float) n;
+                    l[i] = in[0].l[i] * g; r[i] = in[0].r[i] * g;
+                }
             inGain = tIn;
 
             const int m = std::clamp (model.load(), 0, kModels - 1);

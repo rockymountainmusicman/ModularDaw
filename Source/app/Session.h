@@ -145,6 +145,7 @@ namespace session
             root.setAttribute ("sampleRate", c.deck.transport.sampleRate.load());
             root.setAttribute ("position", juce::String (c.deck.transport.position.load()));
             root.setAttribute ("reel", portable::stored (c.deck.reelFolder(), dir));
+            if (c.bookends.load()) root.setAttribute ("bookends", true);
             root.setAttribute ("loopStart", juce::String (c.deck.transport.loopStart.load()));
             root.setAttribute ("loopEnd", juce::String (c.deck.transport.loopEnd.load()));
             root.setAttribute ("loopOn", c.deck.transport.loopOn.load());
@@ -463,6 +464,7 @@ namespace session
             if (live != nullptr) { c.commit(); c.deck.waitForAudio(); }   // the old racks are off the audio thread before their units move
         }
         HostPlayHead::get().bpm = root.getDoubleAttribute ("bpm", 120.0);
+        if (live == nullptr) c.bookends = MDAW_EDITION == 1 && root.getBoolAttribute ("bookends", false);   // a song saved before has none: off
         c.deck.transport.machine = juce::jlimit (0, (int) tape::models().size() - 1, root.getIntAttribute ("tapeMachine", 0));
         c.setModel (root.getIntAttribute ("console", Console::kDefaultModel));
         c.panLaw = juce::jlimit (0, mdaw::PlainChannel::kPanLaws - 1, root.getIntAttribute ("panLaw", 0));

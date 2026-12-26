@@ -948,6 +948,14 @@ MONO under the Main Output fader sums what you hear to mono, (L + R) / 2, lit ye
 
 ## December 26
 
+- **Bookends** (Modular DAW, a trial; the BOOKENDS key above MIX TAPE, or the Transport menu): the full pedal's two
+  stages from TremGem and MagVibe, unchanged, around the whole mix. The MOSFET booster with its fixed 5k resistor sits
+  at the input of every track (channels and instruments, not buses), brought back to the track's own level so it adds
+  only its colour; the Fetzer Valve JFET stage sits after the master fader, which works as its volume. Off (the default)
+  the mix is exactly as before, so songs saved earlier sound the same; the switch is saved with the song. Both stages
+  leave about one sample of delay, the same on every track. A silent track skips the booster, and a busy one costs
+  about half a percent of one core. Version 0.4.1.
+
 - **Move tracks in the reel:** click a track's name and the whole track lights up; drag it up or down to move it.
   Its channel strip, takes, plugins, sends and cords go with it, and Ctrl Z puts it back.
 - **Return on Stop** (the |<< key is lit while it is on; Transport menu): Stop puts the playhead back at zero, or when

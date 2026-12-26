@@ -1474,6 +1474,58 @@ static void punchJoinMissingPack (const juce::File& dir)
     }
 }
 
+// Bookends: off is a plain wire, on keeps the level with a little colour, and costs little; the switch is saved
+static void bookendsStages (const juce::File& dir)
+{
+    constexpr int N = 256, blocks = 400;
+    auto sine = [] (int i, float a) { return a * (float) std::sin (2.0 * 3.14159265358979 * 220.0 * i / 48000.0); };
+    for (float amp : { 0.05f, 0.25f, 0.7f })
+    {
+        mdaw::bookends::TrackBoost tb; tb.prepare (48000.0);
+        std::atomic<bool> on { false };
+        mdaw::bookends::MasterFetzer mf; mf.on = &on; mf.prepare (48000.0, N);
+        std::vector<float> l (N), r (N), ml (N), mr (N);
+        double eIn = 0, eBoost = 0, eFetz = 0, diffOff = 0; bool finite = true;
+        for (int b = 0; b < blocks; ++b)
+        {
+            if (b == 50) on = true;
+            for (int i = 0; i < N; ++i) l[i] = r[i] = sine (b * N + i, amp);
+            const std::vector<float> dry (l);
+            tb.run (l.data(), r.data(), N, on.load());
+            mdaw::StereoBuf in { const_cast<float*> (dry.data()), const_cast<float*> (dry.data()) }, out { ml.data(), mr.data() };
+            mf.process (&in, &out, N);
+            for (int i = 0; i < N; ++i)
+            {
+                finite = finite && std::isfinite (l[i]) && std::isfinite (ml[i]);
+                if (b < 50) diffOff = std::max (diffOff, (double) std::abs (l[i] - dry[i]) + std::abs (ml[i] - dry[i]));
+                if (b >= 200) { eIn += dry[i] * dry[i]; eBoost += l[i] * l[i]; eFetz += ml[i] * ml[i]; }
+            }
+        }
+        const double dbB = 10.0 * std::log10 (eBoost / eIn), dbF = 10.0 * std::log10 (eFetz / eIn);
+        CHECK (finite && diffOff == 0.0, "Bookends off is a plain wire (%g)", diffOff);
+        CHECK (std::abs (dbB) < 1.5 && std::abs (dbF) < 1.5, "Bookends keep the level at %g: booster %+.2f dB, Fetzer %+.2f dB", amp, dbB, dbF);
+        std::printf ("bookends at %.2f: booster %+.2f dB, Fetzer %+.2f dB\n", amp, dbB, dbF);
+    }
+    {
+        mdaw::bookends::TrackBoost tb; tb.prepare (48000.0);
+        std::vector<float> l (N), r (N);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int b = 0; b < 1875; ++b) { for (int i = 0; i < N; ++i) l[i] = r[i] = sine (b * N + i, 0.3f); tb.run (l.data(), r.data(), N, true); }
+        const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        std::printf ("bookends booster: 10 s of stereo in %.1f ms (%.2f%% of one core per track)\n", ms, ms / 100.0);
+    }
+    {
+        InsertHost host; Console c;
+        c.bookends = true;
+        const auto f = dir.getChildFile ("bookends.mdaw");
+        juce::String err;
+        CHECK (session::save (c, host, f, err), "save: %s", err.toRawUTF8());
+        Console d; juce::StringArray w;
+        CHECK (session::load (d, host, f, err, w) && d.bookends.load(), "Bookends are saved with the song");
+        CHECK (d.sections[0].channels[0].strip->bookends == &d.bookends && d.instruments.empty(), "every track's strip follows the switch");
+    }
+}
+
 static void moveAndDeleteTracks()
 {
     InsertHost host;
@@ -3082,6 +3134,7 @@ int main()
     renderInstrument (dir);
     moveAndDeleteTracks();
     punchJoinMissingPack (dir);
+    bookendsStages (dir);
     consoleUndo (take);
     latencyCorrection (dir);
     otherSystems (dir);

@@ -1019,6 +1019,12 @@ public:
         notesB.setTooltip ("Helpful notes: point at any control and a short note says what it does. Click to turn them off once you know your way around");
         notesB.onClick = [this] { setNotes (notesB.getToggleState()); };
         addAndMakeVisible (notesB);
+        bookendsB.setClickingTogglesState (true);
+        bookendsB.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffb87333));
+        bookendsB.setTooltip ("Bookends: the full pedal's booster (5k) at the input of every track, and its Fetzer Valve after the master fader, "
+                              "which works as its volume. Off, the mix is exactly as before. Saved with the song");
+        bookendsB.onClick = [this] { setBookends (bookendsB.getToggleState()); };
+        if (MDAW_EDITION == 1) mainPanel.addAndMakeVisible (bookendsB);
         setNotes (! notesOffFile().existsAsFile());
         layoutB.setTooltip ("Put the modules back in the default layout, or save the way they are now as your own and go back to it");
         layoutB.onClick = [this] { layoutMenu(); };
@@ -1439,6 +1445,9 @@ private:
         transport.addItem ("Stop", press (stopB));
         transport.addItem ("Record", press (recB));
         transport.addItem ("Back to the start  |<<", press (rtz));
+        if (MDAW_EDITION == 1)
+            transport.addItem ("Bookends  (the booster on every track, the Fetzer after the master fader)", true, console.bookends.load(),
+                               [this] { setBookends (! console.bookends.load()); });
         transport.addItem ("Return on Stop  (to zero; when punching in, to where the tape started rolling)", true, autoReturn, [this] { setAutoReturn (! autoReturn); });
         transport.addItem ("Loop on or off", press (loopB));
         transport.addItem ("Click on or off", press (clickB));
@@ -2409,6 +2418,7 @@ private:
         safetyLamp->setBounds (masterArea.removeFromBottom (20));
         masterArea.removeFromBottom (3);
         mixTapeB.setBounds (masterArea.removeFromBottom (20));
+        if (bookendsB.isVisible()) { masterArea.removeFromBottom (3); bookendsB.setBounds (masterArea.removeFromBottom (20)); }   // just after the fader, like the Fetzer
         masterArea.removeFromBottom (4);
         masterFader.setBounds (masterArea);
         mainPanel.repaint();
@@ -4612,6 +4622,7 @@ private:
 
     void structureChanged()
     {
+        bookendsB.setToggleState (console.bookends.load(), juce::dontSendNotification);   // a session opened with them on, or a new one
         console.ensureWorkshops();   // The Workshop waits in every empty slot one
         rackB.setVisible (! console.outboard.empty() || rackModule.shown);   // the retired rack, for sessions that use it
         console.applyKeys();   // keys (sidechains) a paste or a new bus brought in
@@ -4994,7 +5005,16 @@ private:
     // whole-window zoom, 70% to 200%, remembered between runs
     float zoom = 1.0f;
     juce::TextButton zoomOut { "A-" }, zoomIn { "A+" }, loupeB { "Loupe" }, layoutB { "Layout" };
-    juce::TextButton notesB { "Notes" }, menuB { "Menu" };
+    juce::TextButton notesB { "Notes" }, menuB { "Menu" }, bookendsB { "BOOKENDS" };
+
+    // Bookends on or off (Bookends.h): the booster at every track's input and the Fetzer after the master fader
+    void setBookends (bool on)
+    {
+        console.bookends = MDAW_EDITION == 1 && on;
+        bookendsB.setToggleState (console.bookends.load(), juce::dontSendNotification);
+        flash (console.bookends.load() ? juce::String ("Bookends on: the booster at every track's input, the Fetzer after the master fader (the master fader is its volume)")
+                                       : juce::String ("Bookends off: the mix is exactly as without them"));
+    }
     std::unique_ptr<juce::TooltipWindow> notes;
     static juce::File notesOffFile() { return stateFile().getSiblingFile ("notes-off"); }
 

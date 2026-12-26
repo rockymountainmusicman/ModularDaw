@@ -204,6 +204,11 @@ struct Console
     std::shared_ptr<mdaw::SafetyLimiter> safety = std::make_shared<mdaw::SafetyLimiter>();
     int safetyNode = -1;
     std::shared_ptr<mdaw::MixdownTape> mixdown = std::make_shared<mdaw::MixdownTape>();   // between the master fader and the safety
+    // Bookends (engine/Bookends.h): the booster at every track's input and the Fetzer Valve after the master fader, on
+    // one switch (Modular DAW's trial, December 26; off unless switched on, and saved with the session)
+    std::atomic<bool> bookends { false };
+    std::shared_ptr<mdaw::bookends::MasterFetzer> fetzer = std::make_shared<mdaw::bookends::MasterFetzer>();
+    int fetzerNode = -1;
     int mixdownNode = -1;
     int mixSum = -1, busCompNode = -1, masterRackNode = -1, masterNode = -1, insertPair = -1, mults = 2;
 
@@ -245,7 +250,10 @@ struct Console
         g.connect ({ { ridgeCompNode, 0 }, { masterRackNode, 0 } });
         safetyNode = engine.add (safety, "Safety limiter");
         mixdownNode = engine.add (mixdown, "Mixdown tape");
-        g.connect ({ { masterNode, 0 }, { mixdownNode, 0 } });
+        fetzer->on = &bookends;
+        fetzerNode = engine.add (fetzer, "Fetzer");
+        g.connect ({ { masterNode, 0 }, { fetzerNode, 0 } });
+        g.connect ({ { fetzerNode, 0 }, { mixdownNode, 0 } });
         g.connect ({ { mixdownNode, 0 }, { safetyNode, 0 } });
         g.connect ({ { safetyNode, 0 }, { engine.outputNode(), 0 } });
         insertPair = bay.addPair ({ "Mix ins", { masterRackNode, 0 }, { masterNode, 0 }, mdaw::Normal::halfNormal });
@@ -368,7 +376,7 @@ struct Console
         for (int i = 0; i < count; ++i)
         {
             Channel ch;
-            ch.strip = std::make_shared<mdaw::GraphiteStrip>(); ch.strip->model = model;
+            ch.strip = std::make_shared<mdaw::GraphiteStrip>(); ch.strip->model = model; ch.strip->bookends = &bookends;
             ch.rack = std::make_shared<InsertRack>();
             ch.dsp = std::make_shared<mdaw::PlainChannel>();
             ch.tape = std::make_shared<TapeTrack> (deck.transport);
@@ -765,7 +773,7 @@ struct Console
         Instrument t;
         t.name = name.empty() ? "Inst " + std::to_string (instruments.size() + 1) : name;
         t.src = std::make_shared<InstrumentNode> (deck.transport);
-        t.strip = std::make_shared<mdaw::GraphiteStrip>(); t.strip->model = model;
+        t.strip = std::make_shared<mdaw::GraphiteStrip>(); t.strip->model = model; t.strip->bookends = &bookends;
         t.rack = std::make_shared<InsertRack>();
         t.dsp = std::make_shared<mdaw::PlainChannel>();
         t.sends = std::make_shared<mdaw::SendNode>();
